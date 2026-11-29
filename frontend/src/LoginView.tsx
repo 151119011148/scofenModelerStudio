@@ -4,6 +4,7 @@ import { login, saveSession } from './api'
 import type { Session } from './types'
 import { t, useLocale } from './i18n'
 import LocaleSwitch from './LocaleSwitch'
+import ThemeSwitch from './ThemeSwitch'
 
 interface Props {
   onSuccess: (session: Session) => void
@@ -56,7 +57,7 @@ export default function LoginView({ onSuccess }: Props) {
           <span className="auth-logo" aria-hidden="true" />
           <h1>Scofen Modeler Studio</h1>
           <p>One model. Nine views.</p>
-          <LocaleSwitch />
+          <div className="appearance-controls"><LocaleSwitch /><ThemeSwitch /></div>
         </div>
         <form className="auth-form" autoComplete="off" onSubmit={(event) => void submit(event)}>
           <label>

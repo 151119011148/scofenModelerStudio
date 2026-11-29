@@ -89,6 +89,14 @@ async function waitFor(page, expr, tries = 100, gap = 250) {
 const page = await connect()
 await page.goto(APP_URL)
 
+const theme = () => page.evaluate('document.documentElement.dataset.theme')
+check('Dark theme is the default', await theme() === 'dark')
+await page.evaluate('document.querySelector(".auth .theme-switch").click()')
+check('Theme switch selects light mode', await theme() === 'light')
+await page.goto(APP_URL)
+check('Light theme survives reload', await theme() === 'light')
+await page.evaluate('document.querySelector(".auth .locale-switch button:first-child").click()')
+
 console.log('[1] 登录进入工作台')
 await waitFor(page, `!!document.querySelector('input[name="scofen-admin-username"]')`)
 const loginOnce = `(()=>{const u=document.querySelector('input[name="scofen-admin-username"]')

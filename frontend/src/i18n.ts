@@ -76,6 +76,11 @@ export function useLocale(): Locale {
  * `{占位符}` 在渲染时按传入变量替换。
  */
 export const DICTIONARY: Record<string, { zh: string; en: string }> = {
+  '深色': { zh: '深色', en: 'Dark' },
+  '浅色': { zh: '浅色', en: 'Light' },
+  '深色主题': { zh: '深色主题', en: 'Dark theme' },
+  '切换到浅色主题': { zh: '切换到浅色主题', en: 'Switch to light theme' },
+  '切换到深色主题': { zh: '切换到深色主题', en: 'Switch to dark theme' },
   /* ── 角色与权限 ── */
   '当前角色只能查看，不能编辑模型': { zh: '当前角色只能查看，不能编辑模型', en: 'Current role can only view, not edit' },
   '用户与角色': { zh: '用户与角色', en: 'Users & Roles' },

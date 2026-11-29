@@ -70,33 +70,18 @@ export function databaseGlyph({ x, y, w, h }: GlyphBox, { fill, stroke, strokeWi
 export function classifierGlyph(
   box: GlyphBox,
   style?: Partial<GlyphStyle>,
-  rows?: { attributeCount: number; operationCount: number },
+  dividers?: { header: number; attributes: number },
 ): ReactNode {
   const s = st(style)
   const { x, y, w, h } = box
-  const nameH = Math.min(METRICS.classNameH, h * METRICS.classNameHRatio)
-  const attrRows = rows?.attributeCount ?? 0
-  const opRows = rows?.operationCount ?? 0
-  // 有内容按行数给高度，没内容也留一条名义栏高，保证隔间可见。
-  const attrH = attrRows > 0
-    ? Math.min(METRICS.classLineH * attrRows, h * METRICS.classRowHRatio)
-    : Math.min(METRICS.classLineH * 0.6, h * METRICS.classEmptyHRatio)
-  const opH = opRows > 0
-    ? Math.min(METRICS.classLineH * opRows, h * METRICS.classRowHRatio)
-    : Math.min(METRICS.classLineH * 0.6, h * METRICS.classEmptyHRatio)
-  const lines: ReactNode[] = []
-  const cursor = y + nameH
-  // 名称 / 属性分隔线：恒画。
-  lines.push(<line key="d1" x1={x} y1={cursor} x2={x + w} y2={cursor}
-    stroke={s.divider ?? s.stroke} strokeWidth={s.strokeWidth * 0.75} />)
-  // 属性 / 操作分隔线：恒画（属性栏为空时落在名义栏高处）。
-  lines.push(<line key="d2" x1={x} y1={cursor + attrH} x2={x + w} y2={cursor + attrH}
-    stroke={s.divider ?? s.stroke} strokeWidth={s.strokeWidth * 0.75} />)
   return (
     <g>
       <rect x={x} y={y} width={w} height={h}
         fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
-      {lines}
+      {[dividers?.header ?? h * 0.45, dividers?.attributes ?? h * 0.72].map((offset, index) => (
+        <line key={index} data-class-divider={index + 1} x1={x} y1={y + offset} x2={x + w} y2={y + offset}
+          stroke={s.divider ?? s.stroke} strokeWidth={s.strokeWidth * 0.75} />
+      ))}
     </g>
   )
 }

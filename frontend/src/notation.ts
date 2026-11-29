@@ -310,19 +310,19 @@ export function readRoute(
 }
 
 /** 去掉重合点与共线中间点，拖拽后不留零长度段。 */
-export function simplifyRoute(points: RoutePoint[]): RoutePoint[] {
+export function simplifyRoute(points: RoutePoint[], tolerance = 0.5): RoutePoint[] {
+  const same = (a: number, b: number) => a === b || Math.abs(a - b) < tolerance
   const out: RoutePoint[] = []
   for (const point of points) {
     const last = out[out.length - 1]
-    if (last && Math.abs(last.x - point.x) < 0.5 && Math.abs(last.y - point.y) < 0.5) continue
+    if (last && same(last.x, point.x) && same(last.y, point.y)) continue
     out.push(point)
   }
   for (let i = 1; i < out.length - 1; i++) {
     const a = out[i - 1]
     const b = out[i]
     const c = out[i + 1]
-    const collinear = (Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5)
-      || (Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5)
+    const collinear = (same(a.x, b.x) && same(b.x, c.x)) || (same(a.y, b.y) && same(b.y, c.y))
     if (collinear) {
       out.splice(i, 1)
       i--
@@ -445,6 +445,21 @@ export interface RouteRect {
   y: number
   w: number
   h: number
+}
+
+/** Check whether a saved route is still attached to both nodes. */
+export function routeAnchored(route: RoutePoint[], source: RouteRect, target: RouteRect): boolean {
+  function onBorder({ x, y }: RoutePoint, box: RouteRect) {
+    const { x: left, y: top, w, h } = box
+    const right = left + w
+    const bottom = top + h
+    const tolerance = 0.1
+    return ((Math.abs(x - left) <= tolerance || Math.abs(x - right) <= tolerance)
+      && y >= top - tolerance && y <= bottom + tolerance)
+      || ((Math.abs(y - top) <= tolerance || Math.abs(y - bottom) <= tolerance)
+      && x >= left - tolerance && x <= right + tolerance)
+  }
+  return onBorder(route[0], source) && onBorder(route[route.length - 1], target)
 }
 
 /**

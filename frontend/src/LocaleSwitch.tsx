@@ -20,7 +20,7 @@ export default function LocaleSwitch({ compact = false }: { compact?: boolean })
           title={option.label}
           onClick={() => setLocale(option.code)}
         >
-          {compact ? option.short : option.label}
+          {compact && option.code === 'en' ? option.short : option.label}
         </button>
       ))}
     </div>

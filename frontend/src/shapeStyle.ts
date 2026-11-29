@@ -151,13 +151,8 @@ export const METRICS = {
   frameTabW: 54,
   frameTabH: 15,
   /** 类图三栏：名称栏高度 / 隔间内边距。 */
-  classNameH: 46,
   classPadX: 10,
   classLineH: 17,
-  /** 类三栏比例：名称栏占框高 / 有内容的属性栏 / 空属性栏。 */
-  classNameHRatio: 0.4,
-  classRowHRatio: 0.35,
-  classEmptyHRatio: 0.18,
   /** 隔间线距顶距离（无类三栏时使用）。 */
   dividerOffset: 50,
   /** 包标签页：名字写进标签页，宽度按名字长度自适应。 */

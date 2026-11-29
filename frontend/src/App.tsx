@@ -56,7 +56,8 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlGlyph, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, orthogonalRoute, readRoute, reattachRoute, relationshipStyle, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { arrowGeometry, controlGlyph, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RoutePoint, type RouteRect } from './notation'
+import { routeDiagramEdges, type DiagramEdge } from './edgeRouting'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { appearanceOf, CANVAS_GRADIENTS, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
@@ -72,6 +73,7 @@ import { DiagramIcon, FAMILIES, RelationIcon, TypeIcon, familyOfType } from './i
 import { svgUrl } from './iconAssets'
 import { pick, setLocale, t, useLocale } from './i18n'
 import LocaleSwitch from './LocaleSwitch'
+import ThemeSwitch from './ThemeSwitch'
 import LoginView from './LoginView'
 import AdminPanel from './AdminPanel'
 import { buildModelReportHtml } from './report'
@@ -104,6 +106,14 @@ const EMPTY_MODEL: ModelSnapshot = {
 
 const FALLBACK_CANVAS = { maxX: 10000, maxY: 10000, width: 640, height: 420 }
 const FALLBACK_NODE = { width: 168, height: 84 }
+function diagramRouteRect(position: RouteRect & { element: ModelElement }): RouteRect {
+  const shape = shapeOf(position.element.type)
+  if (shape !== 'port' && shape !== 'flowport') return position
+  const size = METRICS.portSize
+  return { x: position.x + (position.w - size) / 2, y: position.y + (position.h - size) / 2, w: size, h: size }
+}
+
+const canvasInk = (color: string) => `color-mix(in srgb, ${color}, var(--canvas-ink) var(--canvas-edge-tint))`
 const ROOT_KEY = '__root__'
 
 /** SysML 图框首页标签的图种色：九种图各取一个可辨识色相，边框统一中性色，避免满屏彩虹。 */
@@ -3561,21 +3571,57 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [seqLayout],
   )
 
-  /** 当前图的内容包围盒；序列图要含推导出来的消息行与生命线末端。 */
-  const contentBox = useMemo(() => {
-    if (seqLayout) {
-      return seqLayout.box
+  const positionById = useMemo(
+    () => new Map(positions.map((item) => [item.element.id, item])),
+    [positions],
+  )
+
+  const renderedRoutes = useMemo(() => {
+    const edges: DiagramEdge[] = []
+    for (const relation of model.relationships) {
+      if (seqMessageIds.has(relation.id) || isLaneMembershipRelation(relation.type, activeDiagramKind)) continue
+      const from = positionById.get(relation.sourceId)
+      const to = positionById.get(relation.targetId)
+      if (!from || !to) continue
+      const source = diagramRouteRect(from)
+      const target = diagramRouteRect(to)
+      const manual = readRoute(relation.properties, activeDiagramId)
+      const fixed = edgeDrag?.relationId === relation.id
+        ? edgeDrag.points
+        : manual
+          ? routeAnchored(manual, source, target) ? manual : reattachRoute(manual, source, target)
+          : undefined
+      edges.push({ id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId, fixed })
     }
-    if (positions.length === 0) {
+    return routeDiagramEdges([...positionById.values()].map((position) => {
+      const shape = shapeOf(position.element.type)
+      const variant = shapeVariantOf(position.element.type, position.style)
+      return { id: position.element.id, rect: diagramRouteRect(position),
+        avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container' }
+    }), edges, Boolean(drag?.moved || edgeDrag || nudge))
+  }, [activeDiagramId, activeDiagramKind, drag?.moved, edgeDrag, nudge, model.relationships, positionById, seqMessageIds])
+
+  /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
+  const contentBox = useMemo(() => {
+    if (!seqLayout && positions.length === 0) {
       return null
     }
-    return {
+    const box = seqLayout ? { ...seqLayout.box } : {
       left: Math.min(...positions.map((item) => item.x)),
       top: Math.min(...positions.map((item) => item.y)),
       right: Math.max(...positions.map((item) => item.x + item.w)),
       bottom: Math.max(...positions.map((item) => item.y + item.h)),
     }
-  }, [positions, seqLayout])
+    for (const route of renderedRoutes.values()) {
+      for (const point of route) {
+        box.left = Math.min(box.left, point.x)
+        box.top = Math.min(box.top, point.y)
+        box.right = Math.max(box.right, point.x)
+        box.bottom = Math.max(box.bottom, point.y)
+      }
+    }
+    return box
+  }, [positions, renderedRoutes, seqLayout])
 
   /**
    * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
@@ -3612,10 +3658,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const y = Math.round(box.top - margin - headerH)
     const w = Math.round(box.right - box.left + margin * 2)
     const h = Math.round(box.bottom - box.top + margin * 2 + headerH)
-    const kindColor = colorOr(frameStyle, 'frameKindColor', FRAME_KIND_COLORS[activeDiagramKind] ?? '#1890ff')
-    const border = colorOr(frameStyle, 'frameBorder', '#1c2430')
+    const kindColor = colorOr(frameStyle, 'frameKindColor', canvasInk(FRAME_KIND_COLORS[activeDiagramKind] ?? '#1890ff'))
+    const border = colorOr(frameStyle, 'frameBorder', canvasInk('#1c2430'))
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1)
-    const titleColor = colorOr(frameStyle, 'frameText', '#1c2430')
+    const titleColor = colorOr(frameStyle, 'frameText', canvasInk('#1c2430'))
     const nameSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12.5))
     const kindSize = Math.max(8, nameSize - 2)
     const kindLabel = activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : activeDiagramKind
@@ -3832,11 +3878,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     swimlaneAutoApplied.current.add(diagram.id)
     void runAutoLayout('auto', 'diagram')
   }, [activeDiagramObj, model.notations, elementById, nodeSize, busy, canEdit])
-
-  const positionById = useMemo(
-    () => new Map(positions.map((item) => [item.element.id, item])),
-    [positions],
-  )
 
   const portLinks = useMemo(() => {
     const links: { x1: number; y1: number; x2: number; y2: number }[] = []
@@ -5318,7 +5359,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     rect.setAttribute('y', String(box.y))
     rect.setAttribute('width', String(box.w))
     rect.setAttribute('height', String(box.h))
-    rect.setAttribute('fill', '#ffffff')
+    rect.setAttribute('fill', window.getComputedStyle(svg).backgroundColor)
     const styleProps = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity',
       'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-family',
       'font-size', 'font-weight', 'text-anchor', 'dominant-baseline', 'letter-spacing', 'paint-order']
@@ -5343,7 +5384,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     }
     inlineStyles(svg, clone)
-    // 白底必须在样式内联之后插入：内联按父子索引配对，提前插入会整体错位一格。
+    // 背景在样式内联之后插入，保持原图和克隆节点的索引一致。
     clone.insertBefore(rect, clone.firstChild)
     return clone
   }
@@ -5366,7 +5407,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     downloadBlob(new Blob([source], { type: 'image/svg+xml' }), `${activeDiagramObj?.name ?? 'diagram'}.svg`)
   }
 
-  /** PNG 导出：独立 SVG 栅格化到 2× 画布，白底，文字与线型与页面一致。 */
+  /** PNG 导出：独立 SVG 栅格化到 2× 画布。 */
   const exportPng = async () => {
     const clone = buildExportSvg()
     if (!clone) {
@@ -7052,8 +7093,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const fill = isLinkSource ? INTERACTIVE.linkSourceFill : selected ? INTERACTIVE.selectedFill : colorOr(style, 'fill', look.fill)
     const stroke = isLinkSource ? INTERACTIVE.linkSourceStroke : selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', look.stroke)
     const strokeW = isLinkSource || selected ? 2 : numberValue(style, 'strokeWidth', look.strokeWidth)
-    const fontSize = numberValue(style, 'fontSize', 12)
-    const smallFontSize = Math.max(8, fontSize - 2)
+    const isClass = shape === 'classifier'
+    const requestedFontSize = numberValue(style, 'fontSize', 12)
+    const fontSize = isClass ? Math.min(requestedFontSize, bh * 0.21) : requestedFontSize
+    const smallFontSize = isClass ? fontSize * 0.82 : Math.max(8, fontSize - 2)
     const fontColor = shapeVariant && (selected || isLinkSource) ? look.textColor : colorOr(style, 'fontColor', look.textColor)
     const fontWeight = style.fontWeight === 'bold' ? 700 : undefined
     // CSS 类里的 fill / font-size 会盖住 SVG presentation attribute，
@@ -7072,14 +7115,43 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const labelAnchor = centered ? 'middle' : alignAnchor(style)
     const onDown = (event: ReactPointerEvent<SVGGElement>) => handlePointerDown(event, element, bx, by)
 
-    // 类三栏：属性与操作按子元素类型分流（UML 类记法的两个隔间）。
-    const attributeChildren = children.filter((child) =>
-      ['Property', 'ValueProperty', 'ReferenceProperty', 'FlowProperty', 'Port', 'FlowPort', 'Parameter']
-        .includes(codeOf(child.type)))
-    const operationChildren = children.filter((child) => codeOf(child.type) === 'Operation')
-    const classRows = {
-      attributeCount: Math.min(attributeChildren.length, 3),
-      operationCount: Math.min(operationChildren.length, 3),
+    const classMembers = (key: string, types: string[]) => {
+      if (!isClass) return []
+      const stored = element.properties?.[key]
+      const ids = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
+      for (const child of children) if (types.includes(codeOf(child.type).toUpperCase())) ids.push(child.id)
+      return [...new Set(ids)].flatMap((id) => {
+        const member = elementById.get(id)
+        return member ? [member.name] : []
+      })
+    }
+    const attributes = classMembers('ownedAttribute', ['PROPERTY', 'PART', 'VALUE_PROPERTY', 'REFERENCE_PROPERTY', 'FLOW_PROPERTY', 'PORT', 'FLOW_PORT'])
+    const operations = classMembers('ownedOperation', ['OPERATION'])
+    const nameStep = fontSize + Math.min(2, bh * 0.05)
+    const maxHeader = bh * 0.68
+    const headerPadding = Math.min(6, bh * 0.06)
+    const classNames = isClass ? wrapLabel(element.name, Math.max(1, bw - 16), fontSize,
+      clamp(Math.floor((maxHeader - smallFontSize - 2 * headerPadding) / nameStep), 1, 3)) : []
+    const headerTextHeight = smallFontSize + classNames.length * nameStep
+    const header = Math.max(Math.min(bh * 0.49, 42), headerTextHeight + 2 * headerPadding)
+    const headerTop = by + (header - headerTextHeight) / 2
+    const body = bh - header
+    const attrWeight = clamp(attributes.length, 1, 4)
+    const opWeight = clamp(operations.length, 1, 4)
+    const attributeHeight = body * attrWeight / (attrWeight + opWeight)
+    const renderMembers = (names: string[], top: number, height: number) => {
+      if (!names.length || height < 5) return null
+      const padding = Math.min(2, height * 0.1)
+      const fontSize = Math.min(smallFontSize, (height - 2 * padding) / 1.18 - 0.01)
+      const memberStep = fontSize * 1.18
+      const count = Math.min(4, Math.floor((height - 2 * padding) / memberStep))
+      const lines = names.length <= count ? names : [...names.slice(0, count - 1), `+${names.length - count + 1}`]
+      return lines.map((name, index) => (
+        <text key={index} x={bx + METRICS.classPadX} y={top + padding + (index + 0.5) * memberStep}
+          dominantBaseline="central" className="node-child" style={{ ...smallTextStyle, fontSize }} fillOpacity={1}>
+          {wrapLabel(name, Math.max(1, bw - 2 * METRICS.classPadX), fontSize, 1)[0]}
+        </text>
+      ))
     }
 
     // 包标签页：名字写进标签页（UML 规范），标签页高度跟着字号走。
@@ -7129,7 +7201,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         const glyphH = bh * 0.7
         shapeSvg = glyphFor('actor',
           { x: bx + (bw - glyphW) / 2, y: by + bh * 0.05, w: glyphW, h: glyphH },
-          { fill, stroke, strokeWidth: strokeW })
+          { fill, stroke: colorOr(style, 'stroke', canvasInk(look.stroke)), strokeWidth: strokeW })
         break
       }
       case 'port':
@@ -7185,7 +7257,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         const cx = bx + bw / 2
         const cy = by + bh / 2
-        const ink = selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', INK)
+        const ink = selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', canvasInk(INK))
         const r = Math.min(bw, bh) / 2 - 1
         let glyphSvg: ReactNode
         switch (glyph) {
@@ -7237,7 +7309,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       case 'classifier':
         shapeSvg = classifierGlyph({ x: bx, y: by, w: bw, h: bh },
-          { fill, stroke, strokeWidth: strokeW, divider: look.dividerColor }, classRows)
+          { fill, stroke, strokeWidth: strokeW, divider: look.dividerColor }, { header, attributes: header + attributeHeight })
         break
       default:
         shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
@@ -7246,11 +7318,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const glyphKind = shape === 'control' ? controlGlyph(element.type) : null
     const isContainer = shape === 'frame'
     const isUsecase = shape === 'usecase'
-    const isClass = shape === 'classifier'
     const isEnum = shape === 'enumeration'
     const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
     const showText =
-      !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
+      !isClass && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
     const showLabel = shape === 'actor' || shape === 'pseudostate'
     // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
     const showCompartment =
@@ -7265,16 +7336,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     // 名称基线：用例 / 动作 / 对象节点按 UML 规范居中；类三栏固定在名称栏内。
     const nameBaseline = isCentredShape
       ? by + bh / 2 + fontSize / 3
-      : isClass ? by + 36 : isEnum ? by + 24 : by + TEXT.nameBaseline
+      : isEnum ? by + 24 : by + TEXT.nameBaseline
     const variantLines = shapeVariant
       ? wrapLabel(element.name, Math.max(1, bw - (shapeVariant === 'database' ? 32 : 20)), fontSize,
         shapeVariant === 'container' || shapeVariant === 'layer' ? 1 : Math.max(1, Math.floor((bh - 6) / (fontSize + 2))))
       : []
-    // 类三栏的两段隔间高度，与 classifierGlyph 的分隔线位置保持一致。
-    const classNameH = Math.min(METRICS.classNameH, bh * METRICS.classNameHRatio)
-    const classAttrH = classRows.attributeCount > 0
-      ? Math.min(METRICS.classLineH * classRows.attributeCount, bh * METRICS.classRowHRatio)
-      : Math.min(METRICS.classLineH * 0.6, bh * METRICS.classEmptyHRatio)
     // 枚举的字面量隔间线在 55% 高度处。
     const enumDividerY = by + bh * 0.55
 
@@ -7307,6 +7373,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           />
         )}
         {shapeSvg}
+        {isClass && (
+          <>
+            <title>{element.name}</title>
+            <text x={labelX} y={headerTop + smallFontSize / 2} dominantBaseline="central" textAnchor={labelAnchor}
+              className="node-type" style={smallTextStyle} fillOpacity={1}>
+              {wrapLabel(`«${info?.uml ?? element.type}»`, Math.max(1, bw - 16), smallFontSize, 1)[0]}
+            </text>
+            {classNames.map((line, index) => (
+              <text key={index} x={labelX} y={headerTop + smallFontSize + (index + 0.5) * nameStep}
+                dominantBaseline="central" textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>{line}</text>
+            ))}
+            {renderMembers(attributes, by + header, attributeHeight)}
+            {renderMembers(operations, by + header + attributeHeight, body - attributeHeight)}
+          </>
+        )}
         {variantLines.length > 0 && (
           <text x={labelX}
             y={shapeVariant === 'container' ? by + Math.min(bh / 2, fontSize + 6)
@@ -7339,7 +7420,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           </g>
         )}
         {glyphKind && (
-          <text x={labelX} y={by + bh + 15} textAnchor={labelAnchor} className="control-label" style={smallTextStyle} fillOpacity={1}>
+          <text x={labelX} y={by + bh + 15} textAnchor={labelAnchor} className="control-label"
+            style={{ ...smallTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>
             {wrapLabel(element.name, 150, smallFontSize, 2).map((line, index) => (
               <tspan key={index} x={labelX} dy={index === 0 ? 0 : smallFontSize + 1}>{line}</tspan>
             ))}
@@ -7371,7 +7453,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         {showLabel && (
           <text x={shape === 'actor' ? bx + bw / 2 : labelX} y={by + bh - 4}
             textAnchor={shape === 'actor' ? 'middle' : labelAnchor}
-            className="node-name" style={nameTextStyle} fillOpacity={1}>{element.name}</text>
+            className="node-name" style={{ ...nameTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>{element.name}</text>
         )}
         {showCompartment && (
           <>
@@ -7381,31 +7463,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             ))}
             {children.length > 3 && (
               <text x={labelX} y={by + 66 + 3 * (smallFontSize + 1)} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>+{children.length - 3}</text>
-            )}
-          </>
-        )}
-        {/* 类三栏：属性栏与操作栏分别列在各自隔间内。 */}
-        {isClass && classRows.attributeCount > 0 && (
-          <>
-            {attributeChildren.slice(0, 3).map((child, index) => (
-              <text key={child.id} x={bx + METRICS.classPadX} y={by + classNameH + 14 + index * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>{child.name}</text>
-            ))}
-            {attributeChildren.length > 3 && (
-              <text x={bx + METRICS.classPadX} y={by + classNameH + 14 + 3 * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>+{attributeChildren.length - 3}</text>
-            )}
-          </>
-        )}
-        {isClass && classRows.operationCount > 0 && (
-          <>
-            {operationChildren.slice(0, 3).map((child, index) => (
-              <text key={child.id} x={bx + METRICS.classPadX} y={by + classNameH + classAttrH + 14 + index * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>{child.name}</text>
-            ))}
-            {operationChildren.length > 3 && (
-              <text x={bx + METRICS.classPadX} y={by + classNameH + classAttrH + 14 + 3 * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>+{operationChildren.length - 3}</text>
             )}
           </>
         )}
@@ -7437,10 +7494,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const isSelected = selectedRelationId === message.relation.id || seqDrag?.relationId === message.relation.id
     // 序列消息与通用连线共用同一份「按图的连线样式」。
     const lineStyle = relationStyleOf(message.relation, activeDiagramId)
-    const lineColor = colorOr(lineStyle, 'lineColor', notation.color)
+    const lineColor = colorOr(lineStyle, 'lineColor', canvasInk(notation.color))
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
-    const dash = dashArray(lineStyle, 'lineDash') ?? (notation.dashed ? (notation.dash || '6 4') : undefined)
+    const dash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : notation.dashed ? (notation.dash || '6 4') : undefined
     const bar = message.activation
     // 箭头停在激活条边缘，不扎进条里；没有激活条才贴到生命线中心。
     // createMessage 例外：它斜指新生命线的表头顶边，终点不能被激活条挤偏。
@@ -7465,7 +7522,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     if (name) {
       // 前缀时间轴序号：读图的人据此确认「谁先谁后」，与拖动改顺序直接对应。
-      lines.push({ text: `${message.seqNo}: ${name}`, baseline: rowY - 8, color: '#2d3748' })
+      lines.push({ text: `${message.seqNo}: ${name}`, baseline: rowY - 8, color: 'var(--canvas-ink)' })
     }
     // 自消息往右折出，标签起笔在折线右侧；横向消息标签居中对齐到箭头中点。
     const anchorStart = message.self
@@ -7565,7 +7622,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         )}
         {lines.length > 0 && (
           <>
-            <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill="#ffffff" opacity={0.92} />
+            <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill="var(--canvas-paper)" opacity={0.92} />
             {lines.map((line) => (
               <text
                 key={line.text}
@@ -7648,10 +7705,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!frame) {
       return null
     }
-    const border = colorOr(frameStyle, 'frameBorder', '#9aa5b1')
+    const border = colorOr(frameStyle, 'frameBorder', canvasInk('#9aa5b1'))
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1.2)
-    const labelFill = colorOr(frameStyle, 'frameKindColor', '#eef2f7')
-    const labelColor = colorOr(frameStyle, 'frameText', '#1c2430')
+    const labelFill = colorOr(frameStyle, 'frameKindColor', 'var(--surface-2)')
+    const labelColor = colorOr(frameStyle, 'frameText', 'var(--canvas-ink)')
     const labelSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12))
     const title = frameStyle.frameTitle?.trim() ? frameStyle.frameTitle : `sd ${frame.label}`
     const tabHeight = 22 + Math.max(0, labelSize - 12)
@@ -7664,7 +7721,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           y={frame.y}
           width={frame.width}
           height={frame.height}
-          fill="#ffffff"
+          fill="var(--canvas-paper)"
           fillOpacity={0.5}
           stroke={focused ? '#1890ff' : border}
           strokeWidth={focused ? 2 : borderW}
@@ -7713,7 +7770,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           y={fragment.y}
           width={fragment.width}
           height={fragment.height}
-          fill="#f8fafc"
+          fill="var(--canvas-paper)"
           fillOpacity={0.55}
           stroke={stroke}
           strokeWidth={focused ? 1.8 : 1.1}
@@ -7739,7 +7796,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
         <path
           d={`M${fragment.x},${fragment.y} h${tabWidth - 10} l10,${tabHeight} h-${tabWidth} z`}
-          fill="#e8eef7"
+          fill="var(--surface-2)"
           stroke={stroke}
           strokeWidth={1}
           pointerEvents="auto"
@@ -8085,6 +8142,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           <button type="button" className="project-menu-button" disabled={!activeGrant?.canView}
             onClick={() => { setProjectPanel({ section: 'review' }); void refreshProjectOverview() }}>项目工作区</button>
           <LocaleSwitch compact />
+          <ThemeSwitch />
           <div className="user-chip">
             <span className="user-avatar" aria-hidden="true">{session.user.username.slice(0, 1).toUpperCase()}</span>
             <span className="user-name">{session.user.displayName}</span>
@@ -9557,7 +9615,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   y={diagramFrame.y}
                   width={diagramFrame.w}
                   height={diagramFrame.h}
-                  fill="#ffffff"
+                  fill="var(--canvas-paper)"
                   fillOpacity={0.55}
                   stroke={diagramFrame.border}
                   strokeWidth={diagramFrame.borderW}
@@ -9663,47 +9721,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               </text>
             )}
             {model.relationships.map((relation) => {
-              // 序列图里两端都是生命线的消息已按时间槽水平铺开，不再画成对角连线。
-              if (seqMessageIds.has(relation.id)) {
-                return null
-              }
-              // 泳道归属靠动作落在泳道内表达，画虚线反而把表格式泳道弄花。
-              if (isLaneMembershipRelation(relation.type, activeDiagramObj?.kind ?? '')) {
-                return null
-              }
+              const route = renderedRoutes.get(relation.id)
+              if (!route?.length) return null
               const from = positionById.get(relation.sourceId)
               const to = positionById.get(relation.targetId)
               if (!from || !to) {
                 return null
               }
-              const fromShape = shapeOf(from.element.type)
-              const toShape = shapeOf(to.element.type)
-              const fw = fromShape === 'port' ? 26 : from.w
-              const fh = fromShape === 'port' ? 26 : from.h
-              const tw = toShape === 'port' ? 26 : to.w
-              const th = toShape === 'port' ? 26 : to.h
-              const sc = { x: from.x + from.w / 2, y: from.y + from.h / 2 }
-              const tc = { x: to.x + to.w / 2, y: to.y + to.h / 2 }
-              const sourceRect = { x: sc.x - fw / 2, y: sc.y - fh / 2, w: fw, h: fh }
-              const targetRect = { x: tc.x - tw / 2, y: tc.y - th / 2, w: tw, h: th }
-              // 手动走线按图持久化；节点移动后端点自动重挂，拖拽中用实时路由。
-              const manual = readRoute(relation.properties, activeDiagramId ?? '')
-              const dragging = edgeDrag?.relationId === relation.id ? edgeDrag : null
-              const route = dragging
-                ? dragging.points
-                : manual
-                  ? reattachRoute(manual, sourceRect, targetRect)
-                  : orthogonalRoute(sourceRect, targetRect)
               const sEdge = route[0]
               const tEdge = route[route.length - 1]
               const prevPoint = route[route.length - 2] ?? sEdge
               const style = relationshipStyle(relation.type)
               // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
               const lineStyle = relationStyleOf(relation, activeDiagramId)
-              const lineColor = colorOr(lineStyle, 'lineColor', style.color)
+              const lineColor = colorOr(lineStyle, 'lineColor', canvasInk(style.color))
               const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
-              const lineDash = dashArray(lineStyle, 'lineDash') ?? (style.dashed ? '5 4' : undefined)
+              const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
               const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
+              const labelText = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
+              const labelWidth = textWidth(labelText, labelSize) + 10
               const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
               const mid = routeMidpoint(route)
               const midX = mid.x
@@ -9720,6 +9756,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                  */
                 <g
                   key={relation.id}
+                  data-canvas-relation-id={relation.id}
                   pointerEvents="none"
                   onDoubleClick={(event) => {
                     event.stopPropagation()
@@ -9755,25 +9792,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     <polygon points={arrow.points} fill={lineColor} stroke="none" />
                   )}
                   {style.arrow === 'hollow' && (
-                    <polygon points={arrow.points} fill="#ffffff" stroke={lineColor} strokeWidth={1.4} />
+                    <polygon points={arrow.points} fill="var(--canvas-paper)" stroke={lineColor} strokeWidth={1.4} />
                   )}
                   {style.arrow === 'open' && (
                     <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
                   )}
-                  {style.label && (
+                  {labelText && (
                     <g>
                       <rect
-                        x={midX - style.label.length * labelSize * 0.32 - 3}
+                        x={midX - labelWidth / 2}
                         y={midY - labelSize * 0.85}
-                        width={style.label.length * labelSize * 0.64 + 6}
+                        width={labelWidth}
                         height={labelSize + 4.5}
                         rx={3}
-                        fill="#ffffff"
+                        fill="var(--canvas-paper)"
                         opacity={0.92}
                       />
                       <text x={midX} y={midY + labelSize / 3} textAnchor="middle" className="edge-label"
                         style={{ fill: lineColor, fontSize: labelSize }}>
-                        «{style.label}»
+                        {labelText}
                       </text>
                     </g>
                   )}
@@ -9847,8 +9884,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                             orig: route,
                             points: route,
                             moved: false,
-                            sourceRect,
-                            targetRect,
+                            sourceRect: diagramRouteRect(from),
+                            targetRect: diagramRouteRect(to),
                           })
                         }}
                       />
