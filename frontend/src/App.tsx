@@ -56,8 +56,9 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlGlyph, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RoutePoint, type RouteRect } from './notation'
-import { routeDiagramEdges, type DiagramEdge } from './edgeRouting'
+import { arrowGeometry, controlGlyph, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RoutePoint, type RouteRect } from './notation'
+import { routeDiagramEdges, type DiagramEdge, type RoutingNode } from './edgeRouting'
+import { fieldStackObstacles, fieldStacks } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { appearanceOf, CANVAS_GRADIENTS, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
@@ -113,7 +114,23 @@ function diagramRouteRect(position: RouteRect & { element: ModelElement }): Rout
   return { x: position.x + (position.w - size) / 2, y: position.y + (position.h - size) / 2, w: size, h: size }
 }
 
-const canvasInk = (color: string) => `color-mix(in srgb, ${color}, var(--canvas-ink) var(--canvas-edge-tint))`
+function diagramRoutingNodes(
+  kind: string,
+  positions: (RouteRect & { element: ModelElement; style: StyleMap })[],
+): RoutingNode[] {
+  const footprints = fieldStackObstacles(fieldStacks(kind, positions))
+  return positions.map((position) => {
+    const shape = shapeOf(position.element.type)
+    const variant = shapeVariantOf(position.element.type, position.style)
+    return {
+      id: position.element.id,
+      rect: diagramRouteRect(position),
+      footprint: footprints.get(position.element.id),
+      avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
+    }
+  })
+}
+
 const ROOT_KEY = '__root__'
 
 /** SysML 图框首页标签的图种色：九种图各取一个可辨识色相，边框统一中性色，避免满屏彩虹。 */
@@ -3576,6 +3593,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [positions],
   )
 
+  const portLinks = useMemo(() => {
+    const hasOwnerRelation = new Set<string>()
+    for (const { sourceId, targetId } of model.relationships) {
+      if (positionById.get(sourceId)?.element.ownerId === targetId) hasOwnerRelation.add(sourceId)
+      if (positionById.get(targetId)?.element.ownerId === sourceId) hasOwnerRelation.add(targetId)
+    }
+    return positions.flatMap((position): DiagramEdge[] => {
+      const { element } = position
+      const shape = shapeOf(element.type)
+      if ((shape !== 'port' && shape !== 'flowport') || !element.ownerId || hasOwnerRelation.has(element.id)) return []
+      const owner = positionById.get(element.ownerId)
+      if (!owner) return []
+      const port = diagramRouteRect(position)
+      const detached = port.x > owner.x + owner.w || port.x + port.w < owner.x
+        || port.y > owner.y + owner.h || port.y + port.h < owner.y
+      return detached ? [{ id: '\u0000port:' + element.id, sourceId: element.ownerId, targetId: element.id }] : []
+    })
+  }, [model.relationships, positionById, positions])
+
   const renderedRoutes = useMemo(() => {
     const edges: DiagramEdge[] = []
     for (const relation of model.relationships) {
@@ -3585,21 +3621,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (!from || !to) continue
       const source = diagramRouteRect(from)
       const target = diagramRouteRect(to)
-      const manual = readRoute(relation.properties, activeDiagramId)
-      const fixed = edgeDrag?.relationId === relation.id
-        ? edgeDrag.points
-        : manual
-          ? routeAnchored(manual, source, target) ? manual : reattachRoute(manual, source, target)
-          : undefined
-      edges.push({ id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId, fixed })
+      const stored = readRoute(relation.properties, activeDiagramId)
+      const automatic = readLayoutRoute(relation.properties, activeDiagramId)
+      const manual = stored && (routeAnchored(stored, source, target) ? stored : reattachRoute(stored, source, target))
+      const fixed = edgeDrag?.relationId === relation.id ? edgeDrag.points : undefined
+      edges.push({ id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId, fixed, manual: manual ?? undefined, cached: automatic ?? undefined })
     }
-    return routeDiagramEdges([...positionById.values()].map((position) => {
-      const shape = shapeOf(position.element.type)
-      const variant = shapeVariantOf(position.element.type, position.style)
-      return { id: position.element.id, rect: diagramRouteRect(position),
-        avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container' }
-    }), edges, Boolean(drag?.moved || edgeDrag || nudge))
-  }, [activeDiagramId, activeDiagramKind, drag?.moved, edgeDrag, nudge, model.relationships, positionById, seqMessageIds])
+    const nodes = diagramRoutingNodes(activeDiagramKind, [...positionById.values()])
+    return routeDiagramEdges(nodes, [...edges, ...portLinks], Boolean(drag?.moved || edgeDrag || nudge))
+  }, [activeDiagramId, activeDiagramKind, drag?.moved, edgeDrag, nudge, model.relationships, portLinks, positionById, seqMessageIds])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
@@ -3658,10 +3688,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const y = Math.round(box.top - margin - headerH)
     const w = Math.round(box.right - box.left + margin * 2)
     const h = Math.round(box.bottom - box.top + margin * 2 + headerH)
-    const kindColor = colorOr(frameStyle, 'frameKindColor', canvasInk(FRAME_KIND_COLORS[activeDiagramKind] ?? '#1890ff'))
-    const border = colorOr(frameStyle, 'frameBorder', canvasInk('#1c2430'))
+    const kindColor = colorOr(frameStyle, 'frameKindColor', FRAME_KIND_COLORS[activeDiagramKind] ?? '#1890ff')
+    const border = colorOr(frameStyle, 'frameBorder', '#1c2430')
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1)
-    const titleColor = colorOr(frameStyle, 'frameText', canvasInk('#1c2430'))
+    const titleColor = colorOr(frameStyle, 'frameText', '#1c2430')
     const nameSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12.5))
     const kindSize = Math.max(8, nameSize - 2)
     const kindLabel = activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : activeDiagramKind
@@ -3878,27 +3908,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     swimlaneAutoApplied.current.add(diagram.id)
     void runAutoLayout('auto', 'diagram')
   }, [activeDiagramObj, model.notations, elementById, nodeSize, busy, canEdit])
-
-  const portLinks = useMemo(() => {
-    const links: { x1: number; y1: number; x2: number; y2: number }[] = []
-    for (const element of visibleElements) {
-      if (shapeOf(element.type) !== 'port' || !element.ownerId) {
-        continue
-      }
-      const ownerPos = positions.find((p) => p.element.id === element.ownerId)
-      const portPos = positions.find((p) => p.element.id === element.id)
-      if (!ownerPos || !portPos) {
-        continue
-      }
-      links.push({
-        x1: ownerPos.x + ownerPos.w,
-        y1: ownerPos.y + ownerPos.h / 2,
-        x2: portPos.x + portPos.w / 2,
-        y2: portPos.y + portPos.h / 2,
-      })
-    }
-    return links
-  }, [visibleElements, positions])
 
   /**
    * 华望 propertyMenu 的语义：给定宿主元素，取元模型允许包含的子元素类型。
@@ -7201,7 +7210,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         const glyphH = bh * 0.7
         shapeSvg = glyphFor('actor',
           { x: bx + (bw - glyphW) / 2, y: by + bh * 0.05, w: glyphW, h: glyphH },
-          { fill, stroke: colorOr(style, 'stroke', canvasInk(look.stroke)), strokeWidth: strokeW })
+          { fill, stroke: colorOr(style, 'stroke', look.stroke), strokeWidth: strokeW })
         break
       }
       case 'port':
@@ -7257,7 +7266,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         const cx = bx + bw / 2
         const cy = by + bh / 2
-        const ink = selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', canvasInk(INK))
+        const ink = selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', INK)
         const r = Math.min(bw, bh) / 2 - 1
         let glyphSvg: ReactNode
         switch (glyph) {
@@ -7494,7 +7503,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const isSelected = selectedRelationId === message.relation.id || seqDrag?.relationId === message.relation.id
     // 序列消息与通用连线共用同一份「按图的连线样式」。
     const lineStyle = relationStyleOf(message.relation, activeDiagramId)
-    const lineColor = colorOr(lineStyle, 'lineColor', canvasInk(notation.color))
+    const lineColor = colorOr(lineStyle, 'lineColor', notation.color)
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
     const dash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : notation.dashed ? (notation.dash || '6 4') : undefined
@@ -7705,9 +7714,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!frame) {
       return null
     }
-    const border = colorOr(frameStyle, 'frameBorder', canvasInk('#9aa5b1'))
+    const border = colorOr(frameStyle, 'frameBorder', '#9aa5b1')
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1.2)
-    const labelFill = colorOr(frameStyle, 'frameKindColor', 'var(--surface-2)')
+    const labelFill = colorOr(frameStyle, 'frameKindColor', 'var(--canvas-label-bg)')
     const labelColor = colorOr(frameStyle, 'frameText', 'var(--canvas-ink)')
     const labelSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12))
     const title = frameStyle.frameTitle?.trim() ? frameStyle.frameTitle : `sd ${frame.label}`
@@ -7796,7 +7805,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
         <path
           d={`M${fragment.x},${fragment.y} h${tabWidth - 10} l10,${tabHeight} h-${tabWidth} z`}
-          fill="var(--surface-2)"
+          fill="var(--canvas-label-bg)"
           stroke={stroke}
           strokeWidth={1}
           pointerEvents="auto"
@@ -9661,19 +9670,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 </text>
               </g>
             ) : null}
-            {portLinks.map((link, index) => (
-              <line
-                key={`pl-${index}`}
-                x1={link.x1}
-                y1={link.y1}
-                x2={link.x2}
-                y2={link.y2}
+            {portLinks.map((link) => {
+              const route = renderedRoutes.get(link.id)
+              return route && <polyline
+                key={link.id}
+                data-port-leader={link.targetId}
+                points={route.map(({ x, y }) => x + ',' + y).join(' ')}
+                fill="none"
                 stroke="#9aa5b1"
                 strokeWidth={1.2}
                 strokeDasharray="2 2"
                 pointerEvents="none"
               />
-            ))}
+            })}
             {seqLayout?.frame ? renderSeqFrame(seqLayout.frame) : null}
             {seqLayout?.fragments.map((fragment) => renderSeqFragment(fragment))}
             {positions.map(({ element, x, y, w, h, style }) => (
@@ -9734,7 +9743,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               const style = relationshipStyle(relation.type)
               // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
               const lineStyle = relationStyleOf(relation, activeDiagramId)
-              const lineColor = colorOr(lineStyle, 'lineColor', canvasInk(style.color))
+              const lineColor = colorOr(lineStyle, 'lineColor', style.color)
               const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
               const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
               const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)

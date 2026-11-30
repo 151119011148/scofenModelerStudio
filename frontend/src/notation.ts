@@ -292,7 +292,14 @@ export function readRoute(
   properties: Record<string, unknown> | undefined,
   diagramId: string,
 ): RoutePoint[] | null {
-  const raw = properties?.[`route:${diagramId}`]
+  return readRoutePoints(properties?.[`route:${diagramId}`])
+}
+
+export function readLayoutRoute(properties: Record<string, unknown> | undefined, diagramId: string): RoutePoint[] | null {
+  return readRoutePoints(properties?.[`autoRoute:${diagramId}`])
+}
+
+function readRoutePoints(raw: unknown): RoutePoint[] | null {
   if (!Array.isArray(raw) || raw.length < 2) {
     return null
   }

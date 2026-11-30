@@ -174,6 +174,28 @@ await page.evaluate(`(()=>{const t=[...document.querySelectorAll('.tb-tabs butto
 await sleep(600)
 const shot = await page.screenshot('workbench-with-hw-icons')
 console.log(`    截图：${shot}`)
+
+const canvasColors = () => page.evaluate(`(() => {
+  const canvas = document.querySelector('.canvas > svg')
+  const palette = [...canvas.querySelectorAll('rect, text, path, polygon, polyline, line, circle, ellipse, stop')]
+    .map(element => {
+      const style = getComputedStyle(element)
+      return [style.color, style.fill, style.stroke, style.stopColor]
+    })
+  return { background: getComputedStyle(canvas).backgroundColor, palette }
+})()`)
+const lightCanvas = await canvasColors()
+const toolbarColor = () => page.evaluate('getComputedStyle(document.querySelector(".topbar .toolbar")).backgroundColor')
+const lightToolbar = await toolbarColor()
+const toggleTheme = () => page.evaluate('document.querySelector(".topbar .theme-switch").click()')
+await toggleTheme()
+const darkCanvas = await canvasColors()
+check('深色主题切换工作台配色', await theme() === 'dark' && await toolbarColor() !== lightToolbar)
+check('深色主题保持画布白底和图形配色', lightCanvas.palette.length > 0
+  && darkCanvas.background === 'rgb(255, 255, 255)'
+  && JSON.stringify(darkCanvas) === JSON.stringify(lightCanvas))
+await toggleTheme()
+
 const realErrors = page.events.filter(e => !/favicon/i.test(e))
 check('无控制台错误 / 异常 / 加载失败', realErrors.length === 0, realErrors.slice(0, 5).join(' | '))
 

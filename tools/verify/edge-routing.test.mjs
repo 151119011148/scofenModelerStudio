@@ -68,3 +68,71 @@ test('a self relationship leaves and re-enters on separate sides', () => {
   assert(points.at(-2).y < points.at(-1).y)
   legs(points)
 })
+
+function shareJunction(a, b) {
+  if (a.horizontal === b.horizontal) {
+    return Math.abs(a.axis - b.axis) < 3 &&
+      Math.min(a.high, b.high) - Math.max(a.low, b.low) > 0.01
+  }
+  return b.axis >= a.low && b.axis <= a.high && a.axis >= b.low && a.axis <= b.high &&
+    (b.axis === a.low || b.axis === a.high || a.axis === b.low || a.axis === b.high)
+}
+
+test('saved manual and cached paths reserve their endpoint and occupied segments', () => {
+  const nodes = [box('origin', 100, 90, 100, 80), box('manual', 430, 90, 100, 80), box('next', 430, 225, 100, 80)]
+  const manual = [{ x: 200, y: 130 }, { x: 430, y: 130 }]
+  const cached = [{ x: 200, y: 130 }, { x: 315, y: 130 }, { x: 315, y: 265 }, { x: 430, y: 265 }]
+  const routes = routeDiagramEdges(nodes, [
+    { id: 'cached', sourceId: 'origin', targetId: 'next', cached },
+    { id: 'manual', sourceId: 'origin', targetId: 'manual', manual },
+  ])
+  assert.strictEqual(routes.get('manual'), manual)
+  const automatic = routes.get('cached')
+  assert.notDeepEqual(automatic, cached)
+  assert(Math.hypot(automatic[0].x - 200, automatic[0].y - 130) >= 7 - 0.001)
+  assert(legs(automatic).every(leg => legs(manual).every(other => !shareJunction(leg, other))))
+})
+
+test('automatic lines avoid endpoints of a crossing or touching route', () => {
+  const nodes = [box('a', 70, 220, 80, 60), box('b', 510, 220, 80, 60),
+    box('c', 255, 170, 90, 80), box('d', 255, 380, 90, 60)]
+  const manual = [{ x: 300, y: 250 }, { x: 300, y: 380 }]
+  const cached = [{ x: 150, y: 250 }, { x: 510, y: 250 }]
+  const routes = routeDiagramEdges(nodes, [
+    { id: 'tee', sourceId: 'a', targetId: 'b', cached },
+    { id: 'vertical', sourceId: 'c', targetId: 'd', manual },
+  ])
+  assert.deepEqual(routes.get('vertical'), manual)
+  assert.notDeepEqual(routes.get('tee'), cached)
+  assert(legs(routes.get('tee')).every(leg => legs(manual).every(other => !shareJunction(leg, other))))
+})
+
+test('blocked preferred sides and compact ports get distinct attachment points', () => {
+  const hub = box('hub', 100, 180, 26, 26)
+  const peers = Array.from({ length: 6 }, (_, i) => box('p' + i, 360, 33 + 70 * i, 90, 42))
+  const blocker = box('blocker', 143, 164, 100, 58)
+  const edges = peers.map(peer => ({ id: peer.id, sourceId: hub.id, targetId: peer.id }))
+  const routes = routeDiagramEdges([hub, blocker, ...peers], edges)
+  const starts = [...routes.values()].map(route => route[0])
+  assert.equal(new Set(starts.map(point => point.x + ',' + point.y)).size, edges.length)
+  assert(starts.every((point, i) => starts.slice(0, i)
+    .every(other => Math.hypot(point.x - other.x, point.y - other.y) >= 7 - 0.001)))
+  for (const route of routes.values()) {
+    assert(legs(route).every(leg => leg.horizontal
+      ? !(leg.axis > 164 && leg.axis < 222 && leg.low < 243 && leg.high > 143)
+      : !(leg.axis > 143 && leg.axis < 243 && leg.low < 222 && leg.high > 164)))
+  }
+})
+
+test('stacked BDD fields are an obstacle even when the relationship starts on their header', () => {
+  const table = box('table', 90, 95, 210, 54)
+  table.footprint = { ...table.rect, h: 186 }
+  const below = box('below', 90, 372, 210, 68)
+  const routes = routeDiagramEdges([table, below], [{ id: 'down', sourceId: 'table', targetId: 'below' }])
+  const points = routes.get('down')
+  const first = points[0]
+  assert(first.x === 90 || first.x === 300 || first.y === 95)
+  assert(legs(points).every(leg => leg.horizontal
+    ? !(leg.axis > 95 && leg.axis < 281 && leg.low < 300 && leg.high > 90)
+    : !(leg.axis > 90 && leg.axis < 300 && leg.low < 281 && leg.high > 95)))
+})
