@@ -56,7 +56,7 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
@@ -111,6 +111,7 @@ const FALLBACK_CANVAS = { maxX: 10000, maxY: 10000, width: 640, height: 420 }
 const FALLBACK_NODE = { width: 168, height: 84 }
 function diagramRouteRect(position: RouteRect & { element: ModelElement }): RouteRect {
   const shape = shapeOf(position.element.type)
+  if (shape === 'interface') return interfaceCircleBox(position)
   if (shape !== 'port' && shape !== 'flowport') return position
   const size = METRICS.portSize
   return { x: position.x + (position.w - size) / 2, y: position.y + (position.h - size) / 2, w: size, h: size }
@@ -785,19 +786,23 @@ interface ClipboardSnapshot {
 }
 
 type CanvasPosition = RouteRect & { element: ModelElement; style: StyleMap }
+const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
+type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]
+type InterfaceNamePlacement = 'above' | 'below' | InterfaceNameCorner
 
 type CanvasNodeRenderer = (position: CanvasPosition, selected: boolean, multiSelected: boolean,
-  isLinkSource: boolean, dragging: boolean) => ReactNode
+  isLinkSource: boolean, dragging: boolean, interfaceNamePlacement: InterfaceNamePlacement) => ReactNode
 
-const CanvasNode = memo(function CanvasNode({ position, selected, multiSelected, isLinkSource, dragging, render }: {
+const CanvasNode = memo(function CanvasNode({ position, selected, multiSelected, isLinkSource, dragging, interfaceNamePlacement, render }: {
   position: CanvasPosition
   selected: boolean
   multiSelected: boolean
   isLinkSource: boolean
   dragging: boolean
+  interfaceNamePlacement: InterfaceNamePlacement
   render: CanvasNodeRenderer
 }) {
-  return render(position, selected, multiSelected, isLinkSource, dragging)
+  return render(position, selected, multiSelected, isLinkSource, dragging, interfaceNamePlacement)
 })
 
 interface PendingCanvasMove {
@@ -3772,6 +3777,37 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const labelPositions = useMemo(() => placeRelationshipLabels(edgeLabels,
     baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes),
   [edgeLabels, baseRoutingNodes, baseRoutes.routes])
+  const interfaceNamePlacements = useMemo(() => {
+    const above = new Set<string>()
+    const below = new Set<string>()
+    const usedCorners = new Map<string, Set<InterfaceNameCorner>>()
+    const addEnd = (id: string, point: RoutePoint, next: RoutePoint) => {
+      const position = basePositionById.get(id)
+      if (!position || shapeOf(position.element.type) !== 'interface') return
+      const box = interfaceCircleBox(position)
+      const side = nearestRouteAnchor(point, box).side
+      if (side === 'top') above.add(id)
+      if (side === 'bottom') below.add(id)
+      const radius = box.w / 2
+      const dx = next.x - (box.x + radius)
+      const dy = next.y - (box.y + radius)
+      if (Math.abs(dx) > radius && Math.abs(dy) > radius) {
+        const corner = dx > 0 ? (dy > 0 ? 'lowerRight' : 'upperRight') : (dy > 0 ? 'lowerLeft' : 'upperLeft')
+        const occupied = usedCorners.get(id) ?? new Set<InterfaceNameCorner>()
+        occupied.add(corner)
+        usedCorners.set(id, occupied)
+      }
+    }
+    for (const relation of visibleRelations) {
+      const route = baseRoutes.routes.get(relation.id)
+      if (!route || route.length < 2) continue
+      addEnd(relation.sourceId, route[0], route[1])
+      addEnd(relation.targetId, route[route.length - 1], route[route.length - 2])
+    }
+    return new Map<string, InterfaceNamePlacement>([...below].map(id => [id, above.has(id)
+      ? INTERFACE_NAME_CORNERS.find(corner => !usedCorners.get(id)?.has(corner)) ?? 'below'
+      : 'above']))
+  }, [basePositionById, baseRoutes.routes, visibleRelations])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
@@ -7288,7 +7324,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const nodeActions = useRef({ handlePointerDown, openMenu, openQuickMenu })
   useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu, openQuickMenu } })
-  const renderNode = useCallback<CanvasNodeRenderer>(({ element, x, y, w, h, style }, selected, multiSelected, isLinkSource, dragging) => {
+  const renderNode = useCallback<CanvasNodeRenderer>(({ element, x, y, w, h, style }, selected, multiSelected, isLinkSource, dragging, interfaceNamePlacement) => {
     const shape = shapeOf(element.type)
     const code = codeOf(element.type)
     const info = typeInfo.get(code)
@@ -7300,6 +7336,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const bh = isPort ? METRICS.portSize : lifeline?.height ?? h
     const bx = isPort ? x + w / 2 - bw / 2 : lifeline?.x ?? x
     const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
+    const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
+    const quickX = interfaceBox ? interfaceBox.x + interfaceBox.w * 0.85 + 2 : bx + bw
+    const quickY = interfaceBox ? interfaceBox.y + interfaceBox.h * 0.15 - 6 : by + 10
     const children = childrenByOwner.get(element.id) ?? []
     // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
     const look = appearanceOf(shape)
@@ -7535,7 +7574,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const isEnum = shape === 'enumeration'
     const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
     const showText =
-      !isClass && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
+      !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
     const showLabel = shape === 'actor' || shape === 'pseudostate'
     // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
     const showCompartment =
@@ -7562,6 +7601,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       : []
     // 枚举的字面量隔间线在 55% 高度处。
     const enumDividerY = by + bh * 0.55
+    const interfaceLabelSize = interfaceBox ? Math.min(fontSize, Math.max(3, (bh - interfaceBox.h) / 2 - 3)) : fontSize
+    const interfaceSideRoom = interfaceBox ? (bw - interfaceBox.w) / 2 : 0
+    const interfaceNameOnRight = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Right')
+    const interfaceNameOnLeft = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Left')
+    const interfaceNameAbove = interfaceNamePlacement === 'above' || interfaceNamePlacement.startsWith('upper')
 
     return (
       <g
@@ -7592,6 +7636,23 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           />
         )}
         {shapeSvg}
+        {interfaceBox && (
+          <>
+            <title>{element.name}</title>
+            <text
+              x={interfaceNameOnRight ? interfaceBox.x + interfaceBox.w + 5
+                : interfaceNameOnLeft ? interfaceBox.x - 5 : interfaceBox.x + interfaceBox.w / 2}
+              y={interfaceNameAbove ? interfaceBox.y - 3 - interfaceLabelSize / 2
+                : interfaceBox.y + interfaceBox.h + 3 + interfaceLabelSize / 2}
+              textAnchor={interfaceNameOnRight ? 'start' : interfaceNameOnLeft ? 'end' : 'middle'}
+              dominantBaseline="central"
+              className="node-name"
+              style={{ ...nameTextStyle, fontSize: interfaceLabelSize }}
+              fillOpacity={1}
+            >{wrapLabel(element.name, Math.max(1, interfaceNameOnRight || interfaceNameOnLeft ? interfaceSideRoom - 5 : bw - 12),
+              interfaceLabelSize, 1)[0]}</text>
+          </>
+        )}
         {isClass && (
           <>
             <title>{element.name}</title>
@@ -7627,11 +7688,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           >
             <title>{t('添加子元素')}</title>
             {/* 华望 v4.6.0.1：图形右上角外侧 9×9 黑圆白十字；透明 rect 只放大点击热区，不改视觉。 */}
-            <rect x={bx + bw - 3} y={by + 7} width={15} height={15} fill="transparent" />
+            <rect x={quickX - 3} y={quickY - 3} width={15} height={15} fill="transparent" />
             <image
               href={svgUrl('Canvasiconaddh')}
-              x={bx + bw}
-              y={by + 10}
+              x={quickX}
+              y={quickY}
               width={9}
               height={9}
               pointerEvents="none"
@@ -7720,9 +7781,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const targetRect = target.rect
     const startPoint = route[0]
     const endPoint = route[route.length - 1]
-    const sEdge = shapeOf(from.type) === 'usecase' ? ellipseRoutePoint(startPoint, route[1], sourceRect) : startPoint
-    const tEdge = shapeOf(to.type) === 'usecase'
-      ? ellipseRoutePoint(endPoint, route[route.length - 2], targetRect) : endPoint
+    const clipEnd = (type: string, point: RoutePoint, next: RoutePoint, rect: RouteRect) => {
+      const shape = shapeOf(type)
+      if (shape === 'interface') return interfaceRoutePoint(point, next, rect)
+      return shape === 'usecase' ? ellipseRoutePoint(point, next, rect) : point
+    }
+    const sEdge = clipEnd(from.type, startPoint, route[1], sourceRect)
+    const tEdge = clipEnd(to.type, endPoint, route[route.length - 2], targetRect)
     const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
     const style = relationshipStyle(relation.type)
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
@@ -10096,7 +10161,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               if (seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
               return <CanvasNode key={id} position={position} render={renderNode}
                 selected={selectedId === id} multiSelected={selectedIds.size > 1 && selectedIds.has(id)}
-                isLinkSource={relationSource === id} dragging={moving?.elementId === id} />
+                isLinkSource={relationSource === id} dragging={moving?.elementId === id}
+                interfaceNamePlacement={interfaceNamePlacements.get(id) ?? 'below'} />
             })}
             {seqLayout?.activations.map((activation) => renderSeqActivation(activation))}
             {seqDrag?.moved && seqLayout?.messages[seqDrag.targetIndex] && (

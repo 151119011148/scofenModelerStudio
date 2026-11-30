@@ -53,8 +53,8 @@ export const ACCENT = {
   usecase: '#4c4c4c',
   /** 端口 / 插口：深灰细描边。 */
   port: '#4c4c4c',
-  /** 接口：赭石（与结构块同族）。 */
-  interface: '#ad9d85',
+  /** 接口：配合浅绿圆形的深灰绿描边。 */
+  interface: '#5c7364',
   /** 注释：深灰虚线。 */
   comment: '#4c4c4c',
 } as const
@@ -85,7 +85,7 @@ export const APPEARANCE = {
   classifier: BASE_APPEARANCE,
   component: BASE_APPEARANCE,
   node: BASE_APPEARANCE,
-  interface: { ...BASE_APPEARANCE, stroke: ACCENT.interface },
+  interface: { ...BASE_APPEARANCE, fill: '#dcefe0', stroke: ACCENT.interface },
   enumeration: BASE_APPEARANCE,
   datatype: BASE_APPEARANCE,
   artifact: BASE_APPEARANCE,

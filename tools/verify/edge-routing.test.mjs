@@ -8,13 +8,43 @@ const { build } = require('esbuild')
 const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
-    contents: "export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { moveRouteSegment, nearestRouteSegment } from './notation'",
+    contents: "export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'",
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, moveRouteSegment, nearestRouteSegment } = await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
+const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
+  interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
+  await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
+
+test('interface endpoints follow the circle and retain each lead axis', () => {
+  const circle = interfaceCircleBox({ x: 200, y: 70, w: 300, h: 80 })
+  const radius = circle.w / 2
+  const x = circle.x + radius
+  const y = circle.y + radius
+  assert.equal(x, 350)
+  assert.equal(y, 110)
+  for (const [point, outside] of [
+    [{ x: x - radius, y: y - 9 }, { x: x - 80, y: y - 9 }],
+    [{ x: x + radius, y: y + 8 }, { x: x + 75, y: y + 8 }],
+    [{ x: x + 11, y: y - radius }, { x: x + 11, y: y - 90 }],
+    [{ x: x - 12, y: y + radius }, { x: x - 12, y: y + 90 }],
+    [{ x: x - radius, y: y + 6 }, { x: x - 100, y: y + 43 }],
+  ]) {
+    const clipped = interfaceRoutePoint(point, outside, circle)
+    assert(Math.abs(Math.hypot(clipped.x - x, clipped.y - y) - radius) < 0.000001)
+    const cross = (clipped.x - outside.x) * (point.y - outside.y) - (clipped.y - outside.y) * (point.x - outside.x)
+    assert(Math.abs(cross) < 0.000001)
+  }
+})
+
+test('a saved diagonal that misses the circle still reaches its real outline', () => {
+  const circle = { x: 0, y: 0, w: 40, h: 40 }
+  const clipped = interfaceRoutePoint({ x: 0, y: 2 }, { x: -20, y: 23 }, circle)
+  assert(Math.abs(Math.hypot(clipped.x - 20, clipped.y - 20) - 20) < 0.000001)
+  assert(clipped.x < 20 && clipped.y < 20)
+})
 const legs = (points) => points.slice(1).map((point, i) => {
   const previous = points[i]
   const horizontal = point.y === previous.y

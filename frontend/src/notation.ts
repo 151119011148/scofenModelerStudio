@@ -524,6 +524,38 @@ export function ellipseRoutePoint(point: RoutePoint, next: RoutePoint, box: Rout
   return { x: point.x, y: y + (point.y < y ? -dy : dy) }
 }
 
+/** Keep room for the interface name while deriving the same circle for drawing and routing. */
+export function interfaceCircleBox({ x, y, w, h }: RouteRect): RouteRect {
+  const diameter = Math.max(1, Math.min(w, h) * 0.6)
+  return { x: x + (w - diameter) / 2, y: y + (h - diameter) / 2, w: diameter, h: diameter }
+}
+
+/** Project onto the actual circle, keeping the original axis of a straight or orthogonal lead. */
+export function interfaceRoutePoint(point: RoutePoint, next: RoutePoint, box: RouteRect): RoutePoint {
+  if (point.x === next.x || point.y === next.y) return ellipseRoutePoint(point, next, box)
+  const r = box.w / 2
+  const x = box.x + r
+  const y = box.y + r
+  const dx = point.x - next.x
+  const dy = point.y - next.y
+  const sx = next.x - x
+  const sy = next.y - y
+  const a = dx * dx + dy * dy
+  const b = sx * dx + sy * dy
+  const c = sx * sx + sy * sy - r * r
+  const discriminant = b * b - a * c
+  if (discriminant >= 0) {
+    const root = Math.sqrt(discriminant)
+    const entrance = (-b - root) / a
+    const exit = (-b + root) / a
+    const contact = entrance >= 0 ? entrance : exit
+    if (contact >= 0) return { x: next.x + contact * dx, y: next.y + contact * dy }
+  }
+  // A saved diagonal may skim the bounding square. Its chosen side still maps to the circle.
+  const distance = Math.hypot(point.x - x, point.y - y)
+  return distance ? { x: x + r * (point.x - x) / distance, y: y + r * (point.y - y) / distance } : { x: x + r, y }
+}
+
 export function matchesRouteAnchor(point: RoutePoint, box: RouteRect, anchor: RouteAnchor): boolean {
   const expected = routeAnchorPoint(anchor, box)
   return Math.hypot(expected.x - point.x, expected.y - point.y) < 0.01

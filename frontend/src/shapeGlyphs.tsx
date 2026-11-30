@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { interfaceCircleBox } from './notation'
 import { ACCENT, INK, METRICS } from './shapeStyle'
 
 /**
@@ -140,19 +141,9 @@ export function nodeGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode
 /** UML 接口：圆形 + 右侧凸出的半圆插座。 */
 export function interfaceGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode {
   const s = st(style)
-  const { x, y, w, h } = box
-  const r = Math.min(w, h) / 2 - 1
-  const cx = x + w / 2 - r * 0.35
-  const cy = y + h / 2
-  const socketR = r * 0.42
-  const chord = cx + r * 0.86
-  return (
-    <g>
-      <circle cx={cx} cy={cy} r={r} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
-      <path d={`M${chord},${cy - socketR} A${socketR},${socketR} 0 0 1 ${chord},${cy + socketR} Z`}
-        fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
-    </g>
-  )
+  const { x, y, w } = interfaceCircleBox(box)
+  const r = w / 2
+  return <circle cx={x + r} cy={y + r} r={r} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
 }
 
 /** UML 枚举：圆角矩形 + 底部隔间。 */

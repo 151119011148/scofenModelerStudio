@@ -1,7 +1,7 @@
 /**
  * 符号记法与图标同源的浏览器级实测（headless Chrome + CDP，无 puppeteer 依赖）：
  *   1) UML / SysML 规范记法到位：参与者是火柴人、用例是椭圆、类是三栏矩形、
- *      组件双缺口伸出边框、部署节点是立方体、接口有凸出半圆、枚举有隔间、
+ *      组件双缺口伸出边框、部署节点是立方体、接口是单圆、枚举有隔间、
  *      数据类型有双斜线、制品是折角纸片；
  *   2) 华望画布配色：结构块米黄渐变 + 赭石描边 #ad9d85、需求淡粉 / 用例淡黄渐变、
  *      包浅蓝渐变，深灰 #4c4c4c 描边（actor/usecase），方角、1px 细线；
@@ -323,7 +323,7 @@ if (cls) {
   check('类描边宽度为 1px', String(cls?.strokeW) === '1', String(cls?.strokeW))
 }
 const iface = await shapeOf('e-shape-iface')
-check('接口是圆 + 凸出半圆插座', iface?.circle === 1 && iface?.path === 1,
+check('接口使用一个完整圆形', iface?.circle === 1 && iface?.path === 0,
   JSON.stringify(iface))
 const comp = await shapeOf('e-shape-comp')
 check('组件是矩形 + 两个伸出缺口', comp?.rect === 3, JSON.stringify(comp))
