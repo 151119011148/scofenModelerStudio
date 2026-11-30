@@ -247,6 +247,32 @@ function overlapsOf(placements: Placement[], sizes: Map<string, { w: number; h: 
   return count
 }
 
+export function hasLayoutOverlap(
+  placements: Placement[],
+  sizeOf: (id: string) => { w: number; h: number },
+  allowContainers = false,
+): boolean {
+  const boxes = placements.map((placement) => {
+    const size = sizeOf(placement.elementId)
+    return {
+      ...placement,
+      right: placement.x + (placement.w ?? size.w),
+      bottom: placement.y + (placement.h ?? size.h),
+    }
+  }).sort((a, b) => a.x - b.x)
+  for (let i = 0; i < boxes.length; i += 1) {
+    const a = boxes[i]
+    for (let j = i + 1; j < boxes.length && boxes[j].x < a.right; j += 1) {
+      const b = boxes[j]
+      if (a.y >= b.bottom || b.y >= a.bottom) continue
+      if (allowContainers && a.w !== undefined && b.w === undefined
+        && b.right <= a.right && b.y >= a.y && b.bottom <= a.bottom) continue
+      return true
+    }
+  }
+  return false
+}
+
 /** 中心连线的两两相交数：共端点的两条线不算交叉。与渲染器的画线口径一致（两端正方形盒中心）。 */
 function crossingsOf(placements: Placement[], sizes: Map<string, { w: number; h: number }>, edges: LayoutEdge[]): number {
   const center = new Map<string, { x: number; y: number }>()

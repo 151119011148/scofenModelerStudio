@@ -24,6 +24,7 @@ type Diagonal = readonly [RoutePoint, RoutePoint]
 type Candidate = { points: RoutePoint[]; hits: number; joins: number; spacing: number; crossings: number; score: number }
 
 const CLEARANCE = 10
+const LANE_GAP = 22
 const ANCHOR_GAP = 7
 const noRoute: Candidate = { points: [], hits: Infinity, joins: Infinity, spacing: Infinity, crossings: Infinity, score: Infinity }
 const SIDES: Side[] = ['top', 'right', 'left', 'bottom']
@@ -184,6 +185,11 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
         const interaction = contact(leg, used)
         if (interaction === 2) candidate.joins += 1
         else if (interaction === 1) candidate.crossings += 1
+        else if (leg.horizontal === used.horizontal) {
+          const gap = Math.abs(leg.axis - used.axis)
+          const overlap = Math.min(leg.high, used.high) - Math.max(leg.low, used.low)
+          if (gap < LANE_GAP && overlap > CLEARANCE) candidate.score += (LANE_GAP - gap) * Math.min(overlap, 180) / 40
+        }
       }
       for (const diagonal of diagonals) {
         const interaction = diagonalContact(leg, diagonal)
@@ -210,8 +216,8 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
   }
   for (const leg of occupied) {
     const lanes = leg.horizontal ? yLanes : xLanes
-    lanes.add(leg.axis - CLEARANCE)
-    lanes.add(leg.axis + CLEARANCE)
+    lanes.add(leg.axis - LANE_GAP)
+    lanes.add(leg.axis + LANE_GAP)
   }
   const nearest = (values: Set<number>, center: number) => [...values]
     .sort((a, b) => Math.abs(a - center) - Math.abs(b - center) || a - b).slice(0, laneLimit)

@@ -1268,6 +1268,7 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
     zh: '枢纽：中心节点贴边，其余按簇分块',
     en: 'Hubs: put high-degree nodes on the margin, cluster the rest',
   },
+  '拉开间距：保留现有行列和分组': { zh: '拉开间距：保留现有行列和分组', en: 'Spread out, keeping rows, columns and groups' },
   '分组：按父子归属成块，适合结构图': {
     zh: '分组：按父子归属成块，适合结构图',
     en: 'Grouped: block by ownership, best for structure diagrams',

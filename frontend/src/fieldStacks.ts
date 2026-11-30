@@ -1,3 +1,4 @@
+import type { LayoutInput, Placement } from './layout'
 import type { RouteRect } from './notation'
 import type { ModelElement } from './types'
 
@@ -38,4 +39,32 @@ export function fieldStackObstacles(stacks: FieldStack[]): Map<string, RouteRect
     for (const { element } of [header, ...rows]) boundsById.set(element.id, bounds)
   }
   return boundsById
+}
+
+/** 将字段折叠进表头参与排布，再按原相对坐标展开。 */
+export function fieldStackLayout(input: LayoutInput, stacks: FieldStack[]) {
+  const stackByHeader = new Map(stacks.map((stack) => [stack.header.element.id, stack]))
+  const headerByRow = new Map(stacks.flatMap(({ header, rows }) => rows.map((row) => [row.element.id, header.element.id] as const)))
+  const layoutInput: LayoutInput = stacks.length === 0 ? input : {
+    ...input,
+    elements: input.elements.filter((element) => !headerByRow.has(element.id)),
+    relationships: input.relationships.map((relation) => ({
+      ...relation,
+      sourceId: headerByRow.get(relation.sourceId) ?? relation.sourceId,
+      targetId: headerByRow.get(relation.targetId) ?? relation.targetId,
+    })),
+    sizeOf: (id) => stackByHeader.get(id)?.bounds ?? input.sizeOf?.(id),
+  }
+  return {
+    input: layoutInput,
+    expand: (placements: Placement[]): Placement[] => placements.flatMap((placement) => {
+      const stack = stackByHeader.get(placement.elementId)
+      if (!stack) return [placement]
+      const { header, rows } = stack
+      return [
+        { ...placement, w: header.w, h: header.h },
+        ...rows.map((row) => ({ elementId: row.element.id, x: placement.x + (row.x - header.x), y: placement.y + (row.y - header.y) })),
+      ]
+    }),
+  }
 }

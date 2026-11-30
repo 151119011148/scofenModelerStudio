@@ -1,0 +1,123 @@
+import type { Placement } from './layout'
+import { routeMidpoint, type RoutePoint, type RouteRect } from './notation'
+
+type PositionedUnit = RouteRect & { id: string; height?: number }
+
+/** Open space between occupied rows and columns without changing their order or alignment. */
+export function spreadDiagram(units: PositionedUnit[], bounds: { maxX: number; maxY: number }): Placement[] {
+  function spread(axis: 'x' | 'y', size: 'w' | 'h', limit: number, desired: number) {
+    const bands: { start: number; end: number; units: PositionedUnit[] }[] = []
+    for (const unit of [...units].sort((a, b) => a[axis] - b[axis])) {
+      const last = bands.at(-1)
+      const end = unit[axis] + unit[size]
+      if (last && unit[axis] < last.end - 0.01) {
+        last.end = Math.max(last.end, end)
+        last.units.push(unit)
+      } else {
+        bands.push({ start: unit[axis], end, units: [unit] })
+      }
+    }
+    if (!bands.length) return new Map<string, number>()
+    const minimum = bands[0].start
+    const expandedEnds = bands.map(band => size === 'w' ? band.end
+      : Math.max(...band.units.map(unit => unit.y + (unit.height ?? unit.h))))
+    const maximum = Math.max(...expandedEnds)
+    const needs = bands.map((band, index) => index ? Math.max(0, desired - (band.start - expandedEnds[index - 1])) : 0)
+    const required = needs.reduce((sum, amount) => sum + amount, 0)
+    if (!required) return new Map(units.map(unit => [unit.id, unit[axis]]))
+    const room = Math.max(0, limit - (maximum - minimum))
+    const ratio = Math.min(1, room / required)
+    const leading = Math.max(0, Math.min(minimum, limit - maximum - required * ratio + minimum))
+    let offset = leading - minimum
+    const coordinates = new Map<string, number>()
+    for (const [index, band] of bands.entries()) {
+      offset += needs[index] * ratio
+      for (const unit of band.units) coordinates.set(unit.id, unit[axis] + offset)
+    }
+    return coordinates
+  }
+  const horizontal = spread('x', 'w', bounds.maxX, 112)
+  const vertical = spread('y', 'h', bounds.maxY, 78)
+  if (units.some(unit => horizontal.get(unit.id)! + unit.w > bounds.maxX + 0.01
+    || vertical.get(unit.id)! + (unit.height ?? unit.h) > bounds.maxY + 0.01)) return []
+  return units.map(unit => ({
+    elementId: unit.id, x: horizontal.get(unit.id)!, y: vertical.get(unit.id)!,
+    ...(unit.height === undefined ? {} : { h: unit.height }),
+  }))
+}
+
+export type RelationshipLabel = { id: string; route: RoutePoint[]; width: number; height: number }
+type Segment = { id: string; a: RoutePoint; b: RoutePoint }
+
+function overlaps(a: RouteRect, b: RouteRect, pad: number) {
+  return a.x < b.x + b.w + pad && a.x + a.w + pad > b.x
+    && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y
+}
+
+function crossesLabel({ a, b }: Segment, label: RouteRect) {
+  // Intersect the line segment with the rectangle, including user-drawn diagonal lines.
+  let enter = 0
+  let exit = 1
+  for (const [start, delta, min, max] of [
+    [a.x, b.x - a.x, label.x - 2, label.x + label.w + 2],
+    [a.y, b.y - a.y, label.y - 2, label.y + label.h + 2],
+  ]) {
+    if (delta === 0) {
+      if (start < min || start > max) return false
+      continue
+    }
+    const low = (min - start) / delta
+    const high = (max - start) / delta
+    enter = Math.max(enter, Math.min(low, high))
+    exit = Math.min(exit, Math.max(low, high))
+    if (enter > exit) return false
+  }
+  return true
+}
+
+export function placeRelationshipLabels(labels: RelationshipLabel[], nodes: RouteRect[], routes: Map<string, RoutePoint[]>) {
+  const placed: RouteRect[] = []
+  const positions = new Map<string, RoutePoint>()
+  const segments = [...routes].flatMap(([id, route]) => route.slice(1).map((b, index) => ({ id, a: route[index], b })))
+  for (const { id, route, width, height } of labels) {
+    const middle = routeMidpoint(route)
+    let best = middle
+    let lowest = Infinity
+    const consider = (center: RoutePoint, offsetCost = 0) => {
+      const rectangle = { x: center.x - width / 2, y: center.y - height / 2, w: width, h: height }
+      let cost = offsetCost + Math.hypot(center.x - middle.x, center.y - middle.y) * 0.15
+      for (const node of nodes) if (overlaps(node, rectangle, 4)) cost += 3000
+      for (const other of placed) if (overlaps(other, rectangle, 5)) cost += 4000
+      if (cost >= lowest) return
+      for (const segment of segments) {
+        if (segment.id !== id && crossesLabel(segment, rectangle)) cost += 140
+        if (cost >= lowest) return
+      }
+      lowest = cost
+      best = center
+    }
+    consider(middle)
+    if (lowest > 0) {
+      for (let index = 1; index < route.length; index++) {
+        const a = route[index - 1]
+        const b = route[index]
+        const horizontal = b.y === a.y
+        const length = Math.hypot(b.x - a.x, b.y - a.y)
+        const inset = Math.min(0.5, ((horizontal ? width : height) / 2 + 9) / Math.max(1, length))
+        for (const ratio of new Set([0.5, 0.28, 0.72, inset, 1 - inset])) {
+          const x = a.x + (b.x - a.x) * ratio
+          const y = a.y + (b.y - a.y) * ratio
+          if (horizontal) {
+            consider({ x, y })
+            for (const sign of [-1, 1]) consider({ x, y: y + sign * (height / 2 + 5) }, 14)
+          } else {
+            for (const sign of [-1, 1]) consider({ x: x + sign * (width / 2 + 5), y }, 8)
+          }
+        }
+      }
+    }
+    placed.push({ x: best.x - width / 2, y: best.y - height / 2, w: width, h: height })
+    positions.set(id, best)
+  }
+  return positions
+}

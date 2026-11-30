@@ -59,7 +59,8 @@ import type {
 import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
-import { fieldStackObstacles, fieldStacks } from './fieldStacks'
+import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
+import { fieldStackLayout, fieldStackObstacles, fieldStacks } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { appearanceOf, CANVAS_GRADIENTS, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
@@ -68,9 +69,9 @@ import {
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
-import { autoLayout, isLayoutImmutable } from './layout'
+import { autoLayout, hasLayoutOverlap, isLayoutImmutable, type LayoutInput } from './layout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
-import type { LayoutChoice } from './layout'
+import type { LayoutChoice as StandardLayoutChoice } from './layout'
 import { DiagramIcon, FAMILIES, RelationIcon, TypeIcon, familyOfType } from './icons'
 import { svgUrl } from './iconAssets'
 import { pick, setLocale, t, useLocale } from './i18n'
@@ -206,9 +207,10 @@ type LayoutScope = 'diagram' | 'all'
 const ZOOM_MIN = 0.12
 const ZOOM_MAX = 2.5
 /** 平移时始终留在视口里的画布余量，防止一路推出去后满屏空白找不到图。 */
-const PAN_KEEP = 60
 /** 适应窗口时内容四周留出的模型单位空白，免得节点贴着视口边缘。 */
 const FIT_PADDING = 20
+const PAN_EDGE_PADDING = 36
+type LayoutChoice = StandardLayoutChoice | 'spaced'
 /**
  * 一条 SET_NOTATIONS 携带的记法条数上限。服务端封顶 5000（再多整条命令被拒），
  * 留点余量按图切批：宁可多一次撤销步，也不要大项目一次排布直接失败。
@@ -808,6 +810,7 @@ interface PendingCanvasMove {
 interface CanvasEdgeGeometry {
   relation: Relationship
   route: RoutePoint[]
+  labelPosition?: RoutePoint
   source: RoutingNode
   target: RoutingNode
   from: ModelElement
@@ -824,6 +827,7 @@ const sameRect = (a?: RouteRect, b?: RouteRect): boolean => a === b
 const CanvasEdge = memo(function CanvasEdge({ render, ...geometry }: CanvasEdgeProps) {
   return render(geometry)
 }, (a, b) => a.render === b.render && a.relation === b.relation && a.route === b.route
+  && a.labelPosition === b.labelPosition
   && a.from === b.from && a.to === b.to && a.selected === b.selected
   && sameRect(a.source.rect, b.source.rect) && sameRect(a.source.footprint, b.source.footprint)
   && sameRect(a.target.rect, b.target.rect) && sameRect(a.target.footprint, b.target.footprint))
@@ -907,9 +911,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * 视口左上角的合法范围：无论怎么平移或缩放，视口与内容包围盒的可见重叠
- * 至少留 K（PAN_KEEP；内容比它还窄时按内容算）。少了这一层，图被推到几百
- * 单位外就是满屏空白，只能刷新页面找回来。
+ * 按图面边缘限制平移。大图可以滚到末端，小图保留少量顶部和底部操作空间。
  */
 function clampPanTo(
   x: number,
@@ -917,12 +919,15 @@ function clampPanTo(
   box: { left: number; top: number; right: number; bottom: number },
   viewWidth: number,
   viewHeight: number,
+  zoom: number,
 ): { x: number; y: number } {
-  const keepX = Math.min(PAN_KEEP, Math.max(box.right - box.left, 1))
-  const keepY = Math.min(PAN_KEEP, Math.max(box.bottom - box.top, 1))
+  const pad = PAN_EDGE_PADDING / zoom
+  const centerX = (box.left + box.right - viewWidth) / 2
+  const fitsX = box.right - box.left < viewWidth
   return {
-    x: clamp(x, box.left + keepX - viewWidth, box.right - keepX),
-    y: clamp(y, box.top + keepY - viewHeight, box.bottom - keepY),
+    x: fitsX ? clamp(x, centerX - pad, centerX + pad)
+      : clamp(x, box.left - pad, box.right + pad - viewWidth),
+    y: clamp(y, box.top - pad, Math.max(box.top, box.bottom + pad - viewHeight)),
   }
 }
 
@@ -1937,10 +1942,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }, [model.diagrams, model.elements])
 
-  // 切项目后视口回到 100%：两个项目的画布尺寸可能不同，沿用旧缩放会落在空白处。
+  // 新项目的视口由首张图的自动适应初始化。
   useEffect(() => {
-    setZoom(1)
-    setPan({ x: 0, y: 0 })
     setTreeElementSelectionId(null)
   }, [activeProjectId])
 
@@ -3758,6 +3761,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return previewDiagramRoutes({ nodes: routingNodes, edges: [...edges, ...portLinks] }, previewReference)
   }, [routingNodes, baseRoutingNodes, movingEdge, pendingGeometry.routes, previewReference, diagramEdges, portLinks])
 
+  const edgeLabels = useMemo(() => visibleRelations.flatMap((relation) => {
+    const route = baseRoutes.routes.get(relation.id)
+    if (!route?.length) return []
+    const style = relationshipStyle(relation.type)
+    const labelSize = numberValue(relationStyleOf(relation, activeDiagramId), 'labelFontSize', 10.5)
+    const text = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
+    return text ? [{ id: relation.id, route, width: textWidth(text, labelSize) + 10, height: labelSize + 4.5 }] : []
+  }), [visibleRelations, baseRoutes.routes, activeDiagramId])
+  const labelPositions = useMemo(() => placeRelationshipLabels(edgeLabels,
+    baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes),
+  [edgeLabels, baseRoutingNodes, baseRoutes.routes])
+
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
     if (!seqLayout && positions.length === 0) {
@@ -3777,8 +3792,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         box.bottom = Math.max(box.bottom, point.y)
       }
     }
+    for (const { id, route, width, height } of edgeLabels) {
+      const point = labelPositions.get(id)
+      if (!point || renderedRoutes.get(id) !== route) continue
+      box.left = Math.min(box.left, point.x - width / 2)
+      box.top = Math.min(box.top, point.y - height / 2)
+      box.right = Math.max(box.right, point.x + width / 2)
+      box.bottom = Math.max(box.bottom, point.y + height / 2)
+    }
     return box
-  }, [positions, renderedRoutes, seqLayout])
+  }, [positions, renderedRoutes, seqLayout, edgeLabels, labelPositions])
 
   /**
    * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
@@ -3864,7 +3887,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   // 排布写完坐标才缩放：模型是异步刷回来的，先立个牌子，等新记法渲染出来再适应窗口。
   const fitAfterLayout = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!fitAfterLayout.current) {
       return
     }
@@ -3875,12 +3898,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // A diagram opens at its own bounds. Focus actions can explicitly position the next view.
   const positionedDiagram = useRef('')
   useLayoutEffect(() => {
-    if (!activeDiagramId || activeViewId || !viewportSize || modelProjectRef.current !== activeProjectId) return
+    if (!activeDiagramObj || activeViewId || !viewportSize || modelProjectRef.current !== activeProjectId) return
     const key = JSON.stringify([activeProjectId, activeDiagramId])
     if (positionedDiagram.current === key) return
     positionedDiagram.current = key
     fitCanvas()
-  }, [activeProjectId, activeDiagramId, activeViewId, viewportSize, drawingBounds, fitCanvas])
+  }, [activeProjectId, activeDiagramId, activeDiagramObj, activeViewId, viewportSize, fitCanvas])
 
   /**
    * 自动排布：只改写记法坐标，元素、关系与图归属一律不碰。
@@ -3908,28 +3931,56 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         continue
       }
       const ids = new Set(elements.map((item) => item.id))
-      const result = autoLayout({
+      const sizeOf = (elementId: string) => {
+        const glyph = controlSizeOf(elementById.get(elementId)?.type ?? '')
+        if (glyph) return glyph
+        const notation = notationBy.get(diagram.id + '|' + elementId)
+        return { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+      }
+      const bounds = { maxX: canvas.maxX, maxY: canvas.maxY }
+      const layoutInput: LayoutInput = {
         elements,
         relationships: model.relationships.filter((item) => ids.has(item.sourceId) && ids.has(item.targetId)),
-        bounds: { maxX: canvas.maxX, maxY: canvas.maxY },
-        nodeSize,
-        sizeOf: (elementId) => {
-          const glyph = controlSizeOf(elementById.get(elementId)?.type ?? '')
-          if (glyph) {
-            return glyph
-          }
-          const notation = notationBy.get(`${diagram.id}|${elementId}`)
-          return notation ? { w: notation.width, h: notation.height } : undefined
-        },
-        strategy,
+        bounds, nodeSize, sizeOf,
+        strategy: strategy === 'spaced' ? undefined : strategy,
         direction: layoutDirection,
         nameOrder: layoutNameOrder,
-      })
-      // 排布没覆盖到全部元素就整图放弃：写一半只会把图面弄得更乱。
-      if (result.placements.length !== elements.length) {
-        continue
       }
-      const items = result.placements
+      let placements
+      if (strategy === 'spaced') {
+        if (elements.some(element => isPartitionType(element.type))) {
+          immutable += 1
+          continue
+        }
+        const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
+          const notation = notationBy.get(diagram.id + '|' + element.id)
+          return notation ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
+        }))
+        const { input, expand } = fieldStackLayout(layoutInput, stacks)
+        const stackHeaders = new Set(stacks.map(stack => stack.header.element.id))
+        const units = spreadDiagram(input.elements.map((element, index) => {
+            const id = element.id
+            const notation = notationBy.get(`${diagram.id}|${id}`)
+            const size = input.sizeOf?.(id) ?? sizeOf(id)
+            const style = notation?.style ?? {}
+            const childCount = childrenByOwner.get(id)?.length ?? 0
+            const fontSize = numberValue(style, 'fontSize', 12)
+            const height = shapeOf(element.type) === 'block' && childCount && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
+              ? Math.max(size.h, METRICS.dividerOffset + 15 + Math.min(childCount, 4) * (Math.max(8, fontSize - 2) + 2))
+              : undefined
+            return { id, x: notation?.x ?? 36 + (index % 3) * 196,
+              y: notation?.y ?? 36 + Math.floor(index / 3) * 128, ...size, height }
+          }), bounds)
+        if (units.length !== input.elements.length || hasLayoutOverlap(units, id => input.sizeOf?.(id) ?? sizeOf(id))) {
+          immutable += 1
+          continue
+        }
+        placements = expand(units)
+      } else {
+        placements = autoLayout(layoutInput).placements
+      }
+      if (placements.length !== elements.length) continue
+      const items = placements
         .map((placement) => ({ placement, notation: notationBy.get(`${diagram.id}|${placement.elementId}`) }))
         .filter(({ placement, notation }) => {
           const glyph = controlSizeOf(elementById.get(placement.elementId)?.type ?? '')
@@ -5836,6 +5887,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       drawingBounds ?? { left: 0, top: 0, right: canvas.maxX, bottom: canvas.maxY },
       viewportWidth / level,
       viewportHeight / level,
+      level,
     ),
     [drawingBounds, canvas.maxX, canvas.maxY, viewportWidth, viewportHeight, zoom],
   )
@@ -7488,6 +7540,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
     const showCompartment =
       !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
+    const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
+    const memberStep = smallFontSize + 2
+    const memberY = memberDivider + memberStep + 2
+    const memberCapacity = Math.max(0, Math.min(4, 1 + Math.floor((bh - 5 - memberY) / memberStep)))
+    const memberCount = children.length > memberCapacity ? Math.max(0, memberCapacity - 1) : children.length
     // 有隔间的形状名字只能占隔间线以上一行；其余按框高折行，末行省略，杜绝标签跨框。
     const nameLines = wrapLabel(
       element.name,
@@ -7619,12 +7676,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         )}
         {showCompartment && (
           <>
-            <line x1={bx + 6} y1={by + METRICS.dividerOffset} x2={bx + bw - 6} y2={by + METRICS.dividerOffset} stroke={look.dividerColor} strokeWidth={1} />
-            {children.slice(0, 3).map((child, index) => (
-              <text key={child.id} x={labelX} y={by + 66 + index * (smallFontSize + 1)} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>{child.name}</text>
+            <line x1={bx + 6} y1={by + memberDivider} x2={bx + bw - 6} y2={by + memberDivider} stroke={look.dividerColor} strokeWidth={1} />
+            {children.slice(0, memberCount).map((child, index) => (
+              <text key={child.id} x={labelX} y={by + memberY + index * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
+                <title>{child.name}</title>
+                {wrapLabel(child.name, Math.max(1, bw - 24), smallFontSize, 1)[0]}
+              </text>
             ))}
-            {children.length > 3 && (
-              <text x={labelX} y={by + 66 + 3 * (smallFontSize + 1)} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>+{children.length - 3}</text>
+            {children.length > memberCount && memberCapacity > 0 && (
+              <text x={labelX} y={by + memberY + memberCount * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
+                <title>{children.slice(memberCount).map(child => child.name).join('\n')}</title>
+                +{children.length - memberCount}
+              </text>
             )}
           </>
         )}
@@ -7652,7 +7715,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    */
   const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes })
   useLayoutEffect(() => { edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes } })
-  const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, from, to, source, target, selected: isSelected }) => {
+  const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, labelPosition, from, to, source, target, selected: isSelected }) => {
     const sourceRect = source.rect
     const targetRect = target.rect
     const startPoint = route[0]
@@ -7671,7 +7734,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const labelText = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
     const labelWidth = textWidth(labelText, labelSize) + 10
     const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
-    const mid = routeMidpoint(route)
+    const mid = labelPosition ?? routeMidpoint(route)
     const midX = mid.x
     const midY = mid.y
     const routePoints = [sEdge, ...route.slice(1, -1), tEdge].map((point) => `${point.x},${point.y}`).join(' ')
@@ -7731,7 +7794,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           <g>
             <rect
               x={midX - labelWidth / 2}
-              y={midY - labelSize * 0.85}
+              y={midY - (labelSize + 4.5) / 2}
               width={labelWidth}
               height={labelSize + 4.5}
               rx={3}
@@ -10082,6 +10145,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               const target = routingById.get(relation.targetId)
               if (!route || route.length < 2 || !from || !to || !source || !target) return null
               return <CanvasEdge key={relation.id} relation={relation} route={route} from={from} to={to}
+                labelPosition={baseRoutes.routes.get(relation.id) === route ? labelPositions.get(relation.id) : undefined}
                 source={source} target={target} selected={selectedRelationId === relation.id} render={renderEdge} />
             })}
             {marquee && (
@@ -10889,12 +10953,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 <option value="layered">{t('分层：需求置顶、泛化向上，层内同父聚簇')}</option>
                 <option value="hubbed">{t('枢纽：中心节点贴边，其余按簇分块')}</option>
                 <option value="grouped">{t('分组：按父子归属成块，适合结构图')}</option>
+                <option value="spaced">{t('拉开间距：保留现有行列和分组')}</option>
               </select>
             </label>
             <label className="field">
               <span>{t('方向（华望类图布局）')}</span>
               <select
                 value={layoutDirection}
+                disabled={layoutStrategy === 'spaced'}
                 onChange={(event) => setLayoutDirection(event.target.value as LayoutDirection)}
               >
                 <option value="auto">{t('自动：按图面比例挑一个方向')}</option>
@@ -10906,6 +10972,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               <span>{t('层内次序')}</span>
               <select
                 value={layoutNameOrder}
+                disabled={layoutStrategy === 'spaced'}
                 onChange={(event) => setLayoutNameOrder(event.target.value as LayoutNameOrder)}
               >
                 <option value="none">{t('默认：减少交叉并让同父聚簇')}</option>
