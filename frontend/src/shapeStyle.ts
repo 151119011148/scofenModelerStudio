@@ -3,13 +3,15 @@
 // 配色基准对齐华望 M-Design 画布节点（m-design-graph/examples/testData.ts）：
 // 结构块米黄渐变 #DDCD9E→#FDF7DF + 赭石描边 #ad9d85，
 // 需求淡粉渐变 #FCD4D9→#FDEBEE，用例淡黄渐变 #FEF9DB→#FEEF9E，
-// 包浅蓝渐变 #D7DFFF→#FAFDFF；描边 1px、圆角 0、12px 黑字、隔间线取父描边色。
+// 包浅蓝渐变 #D7DFFF→#FAFDFF；动作浅灰黄渐变 #E6E6CA→#FEFEFD + 描边 #A39863。
+// 动作颜色取自 M-Design 4.6.0.1 随包 SysML 活动图中的动作记法。
 // 原文「MagicDraw 白底 + 深灰描边 + UML 语义色」的一套已整体让位给华望色板；
 // 仅交互态（选中 / 连线源）继续沿用交互蓝，与华望的蓝色高亮一致。
 
 /** 画布渐变定义，注入到画布 <svg> 的 <defs> 中。默认 objectBoundingBox 单位，一份定义全图复用。 */
 export const CANVAS_GRADIENTS = [
   { id: 'hw-block', from: '#DDCD9E', to: '#FDF7DF', vertical: false },
+  { id: 'hw-action', from: '#E6E6CA', to: '#FEFEFD', vertical: false },
   { id: 'hw-requirement', from: '#FCD4D9', to: '#FDEBEE', vertical: false },
   { id: 'hw-usecase', from: '#FEF9DB', to: '#FEEF9E', vertical: true },
   { id: 'hw-package', from: '#D7DFFF', to: '#FAFDFF', vertical: false },
@@ -93,7 +95,7 @@ export const APPEARANCE = {
   usecase: { ...BASE_APPEARANCE, fill: grad('hw-usecase'), stroke: ACCENT.usecase },
   state: BASE_APPEARANCE,
   pseudostate: BASE_APPEARANCE,
-  action: BASE_APPEARANCE,
+  action: { ...BASE_APPEARANCE, fill: grad('hw-action'), stroke: '#A39863' },
   control: BASE_APPEARANCE,
   object: BASE_APPEARANCE,
   actor: { ...BASE_APPEARANCE, fill: '#FFFFCC', stroke: INK },

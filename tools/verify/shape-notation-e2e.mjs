@@ -288,8 +288,8 @@ const usecase = await shapeOf('e-shape-usecase')
 check('用例是椭圆', usecase?.ellipse === 1, JSON.stringify(usecase))
 check('用例描边是华望深灰 #4c4c4c', sameColor(usecase?.stroke, '#4c4c4c'), String(usecase?.stroke))
 check('用例填充引用淡黄渐变', /url\(['"]?#hw-usecase/.test(String(usecase?.fill)), String(usecase?.fill))
-check('画布注入了华望 4 组渐变 defs',
-  ['hw-block', 'hw-requirement', 'hw-usecase', 'hw-package'].every((id) => usecase?.grads?.includes(id)),
+check('画布注入了包括动作在内的默认渐变 defs',
+  ['hw-block', 'hw-action', 'hw-requirement', 'hw-usecase', 'hw-package'].every((id) => usecase?.grads?.includes(id)),
   JSON.stringify(usecase?.grads))
 
 // 用例图打开时，工具箱白名单里含参与者与用例。
