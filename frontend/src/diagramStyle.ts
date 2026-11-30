@@ -81,6 +81,8 @@ export const LINE_STYLE_GROUPS: Array<{ label: string; fields: StyleField[] }> =
   {
     label: '连线',
     fields: [
+      { key: 'lineRouting', label: '走线方式', kind: 'enum',
+        options: [{ value: 'straight', label: '直线' }, { value: 'orthogonal', label: '折线' }] },
       { key: 'lineColor', label: '连线颜色', kind: 'color' },
       { key: 'lineWidth', label: '连线粗细', kind: 'number', min: 0.5, max: 8, step: 0.5, fallback: 1.4 },
       { key: 'lineDash', label: '连线线型', kind: 'enum', options: DASH_OPTIONS },

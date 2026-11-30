@@ -56,8 +56,9 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
-import { routeDiagramEdges, type DiagramEdge, type RoutingNode } from './edgeRouting'
+import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
+import { useDiagramRoutes } from './useDiagramRoutes'
 import { fieldStackObstacles, fieldStacks } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { appearanceOf, CANVAS_GRADIENTS, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
@@ -780,6 +781,52 @@ interface ClipboardSnapshot {
   notations: { elementId: string; x: number; y: number; w: number; h: number }[]
 }
 
+type CanvasPosition = RouteRect & { element: ModelElement; style: StyleMap }
+
+type CanvasNodeRenderer = (position: CanvasPosition, selected: boolean, multiSelected: boolean,
+  isLinkSource: boolean, dragging: boolean) => ReactNode
+
+const CanvasNode = memo(function CanvasNode({ position, selected, multiSelected, isLinkSource, dragging, render }: {
+  position: CanvasPosition
+  selected: boolean
+  multiSelected: boolean
+  isLinkSource: boolean
+  dragging: boolean
+  render: CanvasNodeRenderer
+}) {
+  return render(position, selected, multiSelected, isLinkSource, dragging)
+})
+
+interface PendingCanvasMove {
+  id: number
+  scope: string
+  positions?: Map<string, RoutePoint>
+  routes?: Map<string, RoutePoint[]>
+}
+
+interface CanvasEdgeGeometry {
+  relation: Relationship
+  route: RoutePoint[]
+  source: RoutingNode
+  target: RoutingNode
+  from: ModelElement
+  to: ModelElement
+  selected: boolean
+}
+
+type CanvasEdgeRenderer = (geometry: CanvasEdgeGeometry) => ReactNode
+type CanvasEdgeProps = CanvasEdgeGeometry & { render: CanvasEdgeRenderer }
+
+const sameRect = (a?: RouteRect, b?: RouteRect): boolean => a === b
+  || (a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h)
+
+const CanvasEdge = memo(function CanvasEdge({ render, ...geometry }: CanvasEdgeProps) {
+  return render(geometry)
+}, (a, b) => a.render === b.render && a.relation === b.relation && a.route === b.route
+  && a.from === b.from && a.to === b.to && a.selected === b.selected
+  && sameRect(a.source.rect, b.source.rect) && sameRect(a.source.footprint, b.source.footprint)
+  && sameRect(a.target.rect, b.target.rect) && sameRect(a.target.footprint, b.target.footprint))
+
 type AlignMode = 'left' | 'right' | 'top' | 'bottom' | 'centerH' | 'centerV' | 'distH' | 'distV'
 
 /** 连线走线拖拽：按住某一段沿垂直方向平移，orig 保留起手路由供增量计算。 */
@@ -787,6 +834,7 @@ interface EdgeDragState {
   relationId: string
   segment: number
   endpoint?: 'source' | 'target'
+  straight?: boolean
   sourceAnchor?: RouteAnchor
   targetAnchor?: RouteAnchor
   startX: number
@@ -972,6 +1020,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 当前打开的需求表 / 通用表 / 通用矩阵视图；与 activeDiagramId 并存，切回图标签即恢复画布。 */
   const [activeViewId, setActiveViewId] = useState<TableViewId | ''>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [treeElementSelectionId, setTreeElementSelectionId] = useState<string | null>(null)
   const [selectedDiagramId, setSelectedDiagramId] = useState<string | null>(null)
   // 关系是独立模型对象：选中连线后在属性窗口按关系类型的元类链编辑属性。
   const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null)
@@ -1054,6 +1103,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [joinDiagram, setJoinDiagram] = useState(true)
   const [drag, setDrag] = useState<DragState | null>(null)
   const [edgeDrag, setEdgeDrag] = useState<EdgeDragState | null>(null)
+  const [pendingCanvasMoves, setPendingCanvasMoves] = useState<PendingCanvasMove[]>([])
+  const canvasMoveId = useRef(0)
+  const gestureFrame = useRef(0)
+  const latestPointer = useRef<{ x: number; y: number } | null>(null)
+  const gestureRoutes = useRef<RoutingReference | null>(null)
+  useEffect(() => () => cancelAnimationFrame(gestureFrame.current), [])
   /**
    * 序列图消息拖动改序：按下消息线即进入候选拖动，移动超过 4px 才算拖，
    * 松手落到的时间槽下标由 seqLayout 换算。没拖动就还是「点选消息」。
@@ -1885,6 +1940,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   useEffect(() => {
     setZoom(1)
     setPan({ x: 0, y: 0 })
+    setTreeElementSelectionId(null)
   }, [activeProjectId])
 
   // 菜单栏点击外部收起：用 ref 判断是否点在菜单区域内部，避免下拉项 click 前被卸载。
@@ -3521,7 +3577,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return model.elements.filter((element) => ids.has(element.id))
   }, [model.elements, activeDiagramObj])
 
-  const positions = useMemo(() => {
+  const basePositions = useMemo(() => {
     const paintOrder = (element: ModelElement, style: StyleMap) => {
       const variant = shapeVariantOf(element.type, style)
       if (variant === 'layer' || isBackdropShape(shapeOf(element.type))) return 0
@@ -3540,22 +3596,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       // 控制节点图形用规范尺寸；旧的大框记法按中心居中收缩，图形不会漂到旧框角落。
       const baseX = (notation?.x ?? 36 + (index % 3) * 196) + (glyph && notation ? (oldW - glyph.w) / 2 : 0)
       const baseY = (notation?.y ?? 36 + Math.floor(index / 3) * 128) + (glyph && notation ? (oldH - glyph.h) / 2 : 0)
-      const active = drag?.elementId === element.id ? drag : null
-      const groupMember = !active && drag?.group ? drag.group.find((member) => member.id === element.id) : undefined
-      let px = active?.x ?? baseX
-      let py = active?.y ?? baseY
-      if (groupMember && drag) {
-        px = clamp(groupMember.originX + (drag.x - drag.originX), 0, canvas.maxX)
-        py = clamp(groupMember.originY + (drag.y - drag.originY), 0, canvas.maxY)
-      }
-      if (nudge && selectionSet.has(element.id)) {
-        px += nudge.dx
-        py += nudge.dy
-      }
-      return {
-        element,
-        x: px,
-        y: py,
+      return { element, x: baseX, y: baseY,
         w: glyph?.w ?? oldW,
         h: glyph?.h ?? oldH,
         // 记法样式（字号 / 颜色 / 线型）由服务端保存，渲染时逐节点取出。
@@ -3563,26 +3604,69 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     // 垫底形状（泳道、生命线）先画：SVG 后画的盖在先画的上面，不透明底必须垫在动作/消息之下。
     }).sort((a, b) => paintOrder(a.element, a.style) - paintOrder(b.element, b.style))
-  }, [visibleElements, model.notations, activeDiagramId, drag, nodeSize.width, nodeSize.height, selectionSet, nudge, canvas.maxX, canvas.maxY])
+  }, [visibleElements, model.notations, activeDiagramId, nodeSize.width, nodeSize.height])
+
+  const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
+  useLayoutEffect(() => {
+    cancelAnimationFrame(gestureFrame.current)
+    gestureFrame.current = 0
+    latestPointer.current = null
+    gestureRoutes.current = null
+    setDrag(null)
+    setEdgeDrag(null)
+  }, [canvasScope, activeViewId])
+  const pendingGeometry = useMemo(() => {
+    const positions = new Map<string, RoutePoint>()
+    const routes = new Map<string, RoutePoint[]>()
+    for (const move of pendingCanvasMoves) {
+      if (move.scope !== canvasScope) continue
+      move.positions?.forEach((point, id) => positions.set(id, point))
+      move.routes?.forEach((route, id) => routes.set(id, route))
+    }
+    return { positions, routes }
+  }, [canvasScope, pendingCanvasMoves])
+
+  const moving = drag?.moved ? drag : null
+  const nudged = nudge ? selectionSet : null
+  const positions = useMemo(() => {
+    if (!moving && !nudge && !pendingGeometry.positions.size) return basePositions
+    const moves = new Map(pendingGeometry.positions)
+    if (moving) {
+      moves.set(moving.elementId, { x: moving.x, y: moving.y })
+      for (const member of moving.group ?? []) {
+        moves.set(member.id, {
+          x: clamp(member.originX + moving.x - moving.originX, 0, canvas.maxX),
+          y: clamp(member.originY + moving.y - moving.originY, 0, canvas.maxY),
+        })
+      }
+    }
+    return basePositions.map((position) => {
+      const point = moves.get(position.element.id) ?? position
+      const nudgeNode = nudge && nudged?.has(position.element.id)
+      const x = point.x + (nudgeNode ? nudge.dx : 0)
+      const y = point.y + (nudgeNode ? nudge.dy : 0)
+      return x === position.x && y === position.y ? position : { ...position, x, y }
+    })
+  }, [basePositions, moving, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
 
   /**
    * 序列图的图面计算：生命线列、消息时间槽、激活条与内容盒。
    * 记法坐标（含未落库的拖动实时值）是唯一输入，缩放/平移/适应窗口都据它取范围。
    */
-  const seqLayout = useMemo(
-    () => (activeDiagramKind === 'seq'
-      ? layoutSequence(positions, model.relationships, {
-          elements: model.elements,
-          interactionId: activeDiagramObj?.ownerId ?? null,
-        })
-      : null),
-    [activeDiagramKind, positions, model.relationships, model.elements, activeDiagramObj?.ownerId],
-  )
+  const sequenceFor = useCallback((items: CanvasPosition[]) => activeDiagramKind === 'seq'
+    ? layoutSequence(items, model.relationships, {
+        elements: model.elements,
+        interactionId: activeDiagramObj?.ownerId ?? null,
+      })
+    : null, [activeDiagramKind, model.relationships, model.elements, activeDiagramObj?.ownerId])
+  const baseSequence = useMemo(() => sequenceFor(basePositions), [sequenceFor, basePositions])
+  const seqLayout = useMemo(() => positions === basePositions ? baseSequence : sequenceFor(positions),
+    [positions, basePositions, baseSequence, sequenceFor])
 
   /** 已在图面上按时间槽铺开、不再走通用「对角连线」渲染的消息。 */
   const seqMessageIds = useMemo(
-    () => new Set((seqLayout?.messages ?? []).map((message) => message.relation.id)),
-    [seqLayout],
+    () => new Set((baseSequence?.messages ?? []).map((message) => message.relation.id)),
+    [baseSequence],
   )
 
   /** 组合片段已画成 UML 片段框，节点层不要再画一个普通方块。 */
@@ -3602,55 +3686,76 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [positions],
   )
 
-  const portLinks = useMemo(() => {
-    const hasOwnerRelation = new Set<string>()
+  const basePositionById = useMemo(() => new Map(basePositions.map(item => [item.element.id, item])), [basePositions])
+  const ownershipRelations = useMemo(() => {
+    const links = new Set<string>()
     for (const { sourceId, targetId } of model.relationships) {
-      if (positionById.get(sourceId)?.element.ownerId === targetId) hasOwnerRelation.add(sourceId)
-      if (positionById.get(targetId)?.element.ownerId === sourceId) hasOwnerRelation.add(targetId)
+      if (basePositionById.get(sourceId)?.element.ownerId === targetId) links.add(sourceId)
+      if (basePositionById.get(targetId)?.element.ownerId === sourceId) links.add(targetId)
     }
-    return positions.flatMap((position): DiagramEdge[] => {
+    return links
+  }, [model.relationships, basePositionById])
+  const detachedPorts = useCallback((items: CanvasPosition[], byId: Map<string, CanvasPosition>) =>
+    items.flatMap((position): DiagramEdge[] => {
       const { element } = position
       const shape = shapeOf(element.type)
-      if ((shape !== 'port' && shape !== 'flowport') || !element.ownerId || hasOwnerRelation.has(element.id)) return []
-      const owner = positionById.get(element.ownerId)
+      if ((shape !== 'port' && shape !== 'flowport') || !element.ownerId || ownershipRelations.has(element.id)) return []
+      const owner = byId.get(element.ownerId)
       if (!owner) return []
       const port = diagramRouteRect(position)
       const detached = port.x > owner.x + owner.w || port.x + port.w < owner.x
         || port.y > owner.y + owner.h || port.y + port.h < owner.y
       return detached ? [{ id: '\u0000port:' + element.id, sourceId: element.ownerId, targetId: element.id }] : []
-    })
-  }, [model.relationships, positionById, positions])
+    }), [ownershipRelations])
+  const basePortLinks = useMemo(() => detachedPorts(basePositions, basePositionById), [detachedPorts, basePositions, basePositionById])
+  const portLinks = useMemo(() => positions === basePositions ? basePortLinks : detachedPorts(positions, positionById),
+    [positions, basePositions, basePortLinks, detachedPorts, positionById])
 
-  const routingNodes = useMemo(() => diagramRoutingNodes(activeDiagramKind, positions), [activeDiagramKind, positions])
+  const baseRoutingNodes = useMemo(() => diagramRoutingNodes(activeDiagramKind, basePositions), [activeDiagramKind, basePositions])
+  const routingNodes = useMemo(() => positions === basePositions ? baseRoutingNodes : diagramRoutingNodes(activeDiagramKind, positions),
+    [activeDiagramKind, positions, basePositions, baseRoutingNodes])
   const routingById = useMemo(() => new Map(routingNodes.map(node => [node.id, node])), [routingNodes])
-
-  const renderedRoutes = useMemo(() => {
-    const edges: DiagramEdge[] = []
-    for (const relation of model.relationships) {
-      if (seqMessageIds.has(relation.id) || isLaneMembershipRelation(relation.type, activeDiagramKind)) continue
-      const from = positionById.get(relation.sourceId)
-      const to = positionById.get(relation.targetId)
-      if (!from || !to) continue
-      const source = routingById.get(relation.sourceId)?.rect
-      const target = routingById.get(relation.targetId)?.rect
-      if (!source || !target) continue
+  const visibleRelations = useMemo(() => model.relationships.filter(relation =>
+    basePositionById.has(relation.sourceId) && basePositionById.has(relation.targetId)
+    && !seqMessageIds.has(relation.id) && !isLaneMembershipRelation(relation.type, activeDiagramKind)),
+    [model.relationships, basePositionById, activeDiagramKind, seqMessageIds])
+  const diagramEdges = useMemo(() => {
+    const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
+    return visibleRelations.flatMap((relation): DiagramEdge[] => {
+      const source = byId.get(relation.sourceId)
+      const target = byId.get(relation.targetId)
+      if (!source || !target) return []
       const stored = readRoute(relation.properties, activeDiagramId)
-      const automatic = readLayoutRoute(relation.properties, activeDiagramId)
-      const editing = edgeDrag?.relationId === relation.id && (!edgeDrag.endpoint || edgeDrag.moved) ? edgeDrag : null
-      const hasAnchors = stored?.[0].anchor || stored?.at(-1)?.anchor
-      const adjusted = stored && !hasAnchors && !routeAnchored(stored, source, target)
+      const sourceAnchor = stored?.[0].anchor
+      const targetAnchor = stored?.at(-1)?.anchor
+      const adjusted = stored && !sourceAnchor && !targetAnchor && !routeAnchored(stored, source, target)
         ? reattachRoute(stored, source, target) : stored
-      edges.push({
+      return [{
         id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId,
-        fixed: editing && !editing.endpoint ? editing.points : undefined,
-        manual: editing?.endpoint ? undefined : adjusted ?? undefined,
-        cached: automatic ?? undefined,
-        sourceAnchor: editing?.sourceAnchor ?? stored?.[0].anchor,
-        targetAnchor: editing?.targetAnchor ?? stored?.at(-1)?.anchor,
-      })
-    }
-    return routeDiagramEdges(routingNodes, [...edges, ...portLinks], Boolean(drag?.moved || (edgeDrag && !edgeDrag.endpoint) || nudge))
-  }, [activeDiagramId, activeDiagramKind, drag?.moved, edgeDrag, nudge, model.relationships, portLinks, positionById, routingById, routingNodes, seqMessageIds])
+        straight: relationStyleOf(relation, activeDiagramId).lineRouting === 'straight',
+        manual: adjusted ?? undefined,
+        cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
+        sourceAnchor, targetAnchor,
+      }]
+    })
+  }, [activeDiagramId, baseRoutingNodes, visibleRelations])
+  const committedRouting = useMemo(() => ({ nodes: baseRoutingNodes, edges: [...diagramEdges, ...basePortLinks] }),
+    [baseRoutingNodes, diagramEdges, basePortLinks])
+  const baseRoutes = useDiagramRoutes(canvasScope, committedRouting)
+  const movingEdge = edgeDrag?.moved ? edgeDrag : null
+  const previewReference = (moving || movingEdge ? gestureRoutes.current : null) ?? baseRoutes
+  const renderedRoutes = useMemo(() => {
+    if (routingNodes === baseRoutingNodes && !movingEdge && !pendingGeometry.routes.size) return baseRoutes.routes
+    const edges = diagramEdges.map((edge): DiagramEdge => {
+      if (movingEdge?.relationId === edge.id) {
+        if (!movingEdge.endpoint) return { ...edge, fixed: movingEdge.points }
+        return { ...edge, manual: undefined, sourceAnchor: movingEdge.sourceAnchor, targetAnchor: movingEdge.targetAnchor }
+      }
+      const fixed = pendingGeometry.routes.get(edge.id)
+      return fixed ? { ...edge, fixed } : edge
+    })
+    return previewDiagramRoutes({ nodes: routingNodes, edges: [...edges, ...portLinks] }, previewReference)
+  }, [routingNodes, baseRoutingNodes, movingEdge, pendingGeometry.routes, baseRoutes, previewReference, diagramEdges, portLinks])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
@@ -5136,6 +5241,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setSelectedDiagramId(null)
     } else {
       setSelectedId(id)
+      setTreeElementSelectionId(id)
       setSelectedDiagramId(null)
       setSelectedRelationId(null)
     }
@@ -5144,7 +5250,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     say('已在模型树中定位「{name}」', { name: referenceDetails({ kind, id }, 14)?.name ?? id })
   }
 
-  /** 兼容旧调用点（属性面板引用 / 画布点选）：按元素树上高亮。 */
+  /** 属性面板和菜单显式定位元素时高亮树行。 */
   const locateInTree = (elementId: string) => selectOnTree({ kind: 'element', id: elementId })
 
   /**
@@ -5201,6 +5307,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setSelectedId(elementId)
     setSelectedDiagramId(null)
     setSelectedRelationId(null)
+    setTreeElementSelectionId(elementId)
     revealInTree(elementId)
     if (!diagram) {
       return
@@ -5345,7 +5452,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const clone = svg.cloneNode(true) as SVGSVGElement
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
     // 导出的是整张图，不是当前视口：缩放平移后的 viewBox 必须还原成完整内容。
-    // 名义画布只有 640×420，自动排布后的图面远超它，按内容包围盒取导出区域才不会裁切。
+    // 画布基准只用于空图。按实际图面取导出范围，避免裁切长连线和扩展后的图框。
     const pad = 32
     // 选中环 / 拖拽手柄等标记不参与包围盒：先临时隐藏再量，导出区域才不受选择状态影响。
     const omitted = Array.from(svg.querySelectorAll('[data-export="omit"]')) as SVGElement[]
@@ -5646,6 +5753,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     y: number,
   ) => {
     event.preventDefault()
+    if (event.button === 0) setTreeElementSelectionId(null)
     // 连线模式下节点点击不再进入拖拽，而是依次作为关系的起点 / 终点。
     if (relationTool) {
       event.stopPropagation()
@@ -5679,9 +5787,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     setSelectedDiagramId(null)
     setSelectedRelationId(null)
-    // 点选画布图形即静默定位到模型树：切到「项目」页让树可见，展开祖先链并高亮该行。
-    setLeftTab('project')
-    revealInTree(element.id)
     // 未落库的方向键微调并进本次拖拽：起手坐标已含偏移，松手一次写回，避免两条命令竞态。
     if (nudge) {
       if (nudgeTimer.current !== null) {
@@ -5695,6 +5800,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         .filter((item) => selectionSet.has(item.element.id) && item.element.id !== element.id)
         .map((item) => ({ id: item.element.id, originX: item.x, originY: item.y }))
       : undefined
+    gestureRoutes.current = baseRoutes
     setDrag({
       elementId: element.id,
       originX: x,
@@ -5866,6 +5972,54 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }
 
+  const takePointer = () => {
+    cancelAnimationFrame(gestureFrame.current)
+    gestureFrame.current = 0
+    const point = latestPointer.current
+    latestPointer.current = null
+    return point
+  }
+
+  const moveNodeTo = (gesture: DragState, point: RoutePoint): DragState => {
+    const x = clamp(gesture.originX + point.x - gesture.startX, 0, canvas.maxX)
+    const y = clamp(gesture.originY + point.y - gesture.startY, 0, canvas.maxY)
+    const moved = Math.hypot(x - gesture.originX, y - gesture.originY) > 2 / zoom
+    return x === gesture.x && y === gesture.y && moved === gesture.moved ? gesture : { ...gesture, x, y, moved }
+  }
+
+  const moveEdgeTo = (gesture: EdgeDragState, point: RoutePoint): EdgeDragState => {
+    const delta = { x: point.x - gesture.startX, y: point.y - gesture.startY }
+    if (gesture.endpoint) {
+      const source = gesture.endpoint === 'source'
+      const anchor = nearestRouteAnchor(point, source ? gesture.sourceRect : gesture.targetRect,
+        source ? gesture.sourceFootprint : gesture.targetFootprint)
+      const moved = Math.hypot(delta.x, delta.y) > 2 / zoom
+      const previous = source ? gesture.sourceAnchor : gesture.targetAnchor
+      return previous?.side === anchor.side && previous.ratio === anchor.ratio && moved === gesture.moved
+        ? gesture : { ...gesture, [source ? 'sourceAnchor' : 'targetAnchor']: anchor, moved }
+    }
+    const points = Math.hypot(delta.x, delta.y) <= 2 / zoom ? gesture.orig :
+      moveRouteSegment(gesture.orig, gesture.segment, delta,
+        { rect: gesture.sourceRect, footprint: gesture.sourceFootprint },
+        { rect: gesture.targetRect, footprint: gesture.targetFootprint }, gesture.straight)
+    const moved = gesture.orig.length !== points.length || points.some(({x, y}, i) =>
+      Math.hypot(x - gesture.orig[i].x, y - gesture.orig[i].y) > 0.05)
+    if (gesture.moved === moved && gesture.points.length === points.length && points.every(({x, y}, i) =>
+      x === gesture.points[i].x && y === gesture.points[i].y)) return gesture
+    return { ...gesture, points, moved }
+  }
+
+  const saveCanvasMove = async (type: string, payload: Record<string, unknown>,
+    geometry: Omit<PendingCanvasMove, 'scope' | 'id'>) => {
+    const id = ++canvasMoveId.current
+    setPendingCanvasMoves(previous => [...previous, { ...geometry, id, scope: canvasScope }])
+    try {
+      await runCommand(type, payload)
+    } finally {
+      setPendingCanvasMoves(previous => previous.filter(move => move.id !== id))
+    }
+  }
+
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (marquee) {
       const point = toSvgPoint(event.clientX, event.clientY)
@@ -5898,42 +6052,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       return
     }
-    if (edgeDrag) {
-      const point = toSvgPoint(event.clientX, event.clientY)
-      if (edgeDrag.endpoint) {
-        const source = edgeDrag.endpoint === 'source'
-        const anchor = nearestRouteAnchor(point, source ? edgeDrag.sourceRect : edgeDrag.targetRect,
-          source ? edgeDrag.sourceFootprint : edgeDrag.targetFootprint)
-        const moved = edgeDrag.moved || Math.hypot(point.x - edgeDrag.startX, point.y - edgeDrag.startY) > 2 / zoom
-        setEdgeDrag({ ...edgeDrag, [source ? 'sourceAnchor' : 'targetAnchor']: anchor, moved })
-        return
-      }
-      const dx = point.x - edgeDrag.startX
-      const dy = point.y - edgeDrag.startY
-      const moved = edgeDrag.moved || Math.abs(dx) > 2 || Math.abs(dy) > 2
-      const shifted = moveRouteSegment(edgeDrag.orig, edgeDrag.segment, dx, dy)
-      // 拖到首/末段时端点会离开节点边界：实时重挂回去，预览与落库都保持连线贴着图形。
-      const points = shifted.length >= 3
-        ? reattachRoute(shifted, edgeDrag.sourceRect, edgeDrag.targetRect)
-        : shifted
-      setEdgeDrag({ ...edgeDrag, points, moved })
-      return
-    }
-    if (!drag) {
-      return
-    }
-    const point = toSvgPoint(event.clientX, event.clientY)
-    const nextX = clamp(drag.originX + point.x - drag.startX, 0, canvas.maxX)
-    const nextY = clamp(drag.originY + point.y - drag.startY, 0, canvas.maxY)
-    const moved =
-      drag.moved || Math.abs(nextX - drag.originX) > 2 || Math.abs(nextY - drag.originY) > 2
-    if (Math.abs(nextX - drag.x) < 0.01 && Math.abs(nextY - drag.y) < 0.01 && moved === drag.moved) {
-      return
-    }
-    setDrag({ ...drag, x: nextX, y: nextY, moved })
+    if (!edgeDrag && !drag) return
+    latestPointer.current = { x: event.clientX, y: event.clientY }
+    if (gestureFrame.current) return
+    gestureFrame.current = requestAnimationFrame(() => {
+      const pointer = takePointer()
+      if (!pointer) return
+      const point = toSvgPoint(pointer.x, pointer.y)
+      if (edgeDrag) setEdgeDrag(current => current && moveEdgeTo(current, point))
+      else setDrag(current => current && moveNodeTo(current, point))
+    })
   }
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event?: ReactPointerEvent<SVGSVGElement>) => {
+    const pointer = takePointer()
+    gestureRoutes.current = null
+    const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
     if (marquee) {
       const finished = marquee
       setMarquee(null)
@@ -5953,6 +6087,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           && item.y < bottom && item.y + item.h > top)
         .map((item) => item.element.id)
       setSelectedIds(new Set(hits))
+      setTreeElementSelectionId(null)
       setSelectedId(hits[0] ?? null)
       setSelectedRelationId(null)
       setSelectedDiagramId(null)
@@ -5962,23 +6097,31 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     if (edgeDrag) {
-      const finished = edgeDrag
+      const finished = finalPoint ? moveEdgeTo(edgeDrag, finalPoint) : edgeDrag
       setEdgeDrag(null)
       if (finished.moved && activeDiagramId) {
-        const draft = finished.endpoint ? renderedRoutes.get(finished.relationId) : finished.points
+        let draft = finished.points
+        if (finished.endpoint) {
+          // Run the obstacle-aware search once for this edge on drop, using the other visible routes as reservations.
+          const edges = [...diagramEdges, ...portLinks].map((edge): DiagramEdge => edge.id === finished.relationId
+            ? { ...edge, manual: undefined, cached: undefined, sourceAnchor: finished.sourceAnchor, targetAnchor: finished.targetAnchor }
+            : { ...edge, fixed: renderedRoutes.get(edge.id) })
+          draft = routeDiagramEdges(routingNodes, edges).get(finished.relationId) ?? []
+        }
         if (!draft || draft.length < 2) return
         const points = simplifyRoute(draft, 0)
+        if (points.length < 2) return
         const first = points[0]
         const last = points[points.length - 1]
-        const sourceAnchor = finished.endpoint ? finished.sourceAnchor : nearestRouteAnchor(first, finished.sourceRect)
-        const targetAnchor = finished.endpoint ? finished.targetAnchor : nearestRouteAnchor(last, finished.targetRect)
+        const sourceAnchor = finished.endpoint ? finished.sourceAnchor : nearestRouteAnchor(first, finished.sourceRect, finished.sourceFootprint)
+        const targetAnchor = finished.endpoint ? finished.targetAnchor : nearestRouteAnchor(last, finished.targetRect, finished.targetFootprint)
         const value = points.map(({ x, y }, i) => i === 0 ? { x, y, anchor: sourceAnchor }
           : i === points.length - 1 ? { x, y, anchor: targetAnchor } : { x, y })
-        void runCommand('UPDATE_PROPERTY', {
+        void saveCanvasMove('UPDATE_PROPERTY', {
           id: finished.relationId,
           key: `route:${activeDiagramId}`,
           value,
-        })
+        }, { routes: new Map([[finished.relationId, value]]) })
       }
       return
     }
@@ -6005,7 +6148,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!drag) {
       return
     }
-    const finished = drag
+    const finished = finalPoint ? moveNodeTo(drag, finalPoint) : drag
     setDrag(null)
     if (finished.moved && activeDiagramId) {
       const glyph = controlSizeOf(elementById.get(finished.elementId)?.type ?? '')
@@ -6029,26 +6172,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             ...(memberGlyph ? { width: memberGlyph.w, height: memberGlyph.h } : {}),
           }
         })]
-        void runCommand('SET_NOTATIONS', { items })
+        void saveCanvasMove('SET_NOTATIONS', { items }, { positions: new Map(items.map(item => [item.elementId, item])) })
       } else if (glyph) {
         // 控制节点图形宽高锁规范值：MOVE_NOTATION 会沿用旧大框，下次渲染居中收缩会再漂一次。
-        void runCommand('SET_NOTATIONS', {
-          items: [{
-            diagramId: activeDiagramId,
-            elementId: finished.elementId,
-            x: Math.round(finished.x),
-            y: Math.round(finished.y),
-            width: glyph.w,
-            height: glyph.h,
-          }],
-        })
+        const point = { x: Math.round(finished.x), y: Math.round(finished.y) }
+        void saveCanvasMove('SET_NOTATIONS', {
+          items: [{ diagramId: activeDiagramId, elementId: finished.elementId, ...point, width: glyph.w, height: glyph.h }],
+        }, { positions: new Map([[finished.elementId, point]]) })
       } else {
-        void runCommand('MOVE_NOTATION', {
-          diagramId: activeDiagramId,
-          elementId: finished.elementId,
-          x: Math.round(finished.x),
-          y: Math.round(finished.y),
-        })
+        const point = { x: Math.round(finished.x), y: Math.round(finished.y) }
+        void saveCanvasMove('MOVE_NOTATION', {
+          diagramId: activeDiagramId, elementId: finished.elementId, ...point,
+        }, { positions: new Map([[finished.elementId, point]]) })
       }
     }
   }
@@ -6648,7 +6783,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
 
     // 元素与其名下图互为父子：图 d 的宿主是 Element，d 的成员里又常包含那个 Element
-    // （包图里画包自己）。画布点选会「在模型树中定位」，把两者一起展开，递归就会在
+    // （包图里画包自己）。显式「在模型树中定位」可能一起展开两者，递归就会在
     // 元素 ↔ 图之间无限往返、把调用栈打爆。用一条路径栈拦住重复进入，行照常输出一次。
     const path = new Set<string>()
     // 同一元素可能既是项目层级的子节点、又是某张图的成员；只按路径防环挡不住这种
@@ -6688,7 +6823,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       rows.push({
         kind: 'element', id: element.id, depth,
         childCount: kids.length + diagrams.length + (relationItems ? 1 : 0), isOpen: open,
-        isSelected: selectedId === element.id,
+        isSelected: selectedId === element.id && treeElementSelectionId === element.id,
         isDropTarget: false,
       })
       emitted.add(element.id)
@@ -6742,7 +6877,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [
     childrenByOwner, collapsedRelationGroups, diagramMembersByDiagram, diagramsByOwner, expanded,
     extensionChildrenByOwner, extensionElements, extensionRoots, relationsByOwner, rootNodes, selectedDiagramId,
-    selectedId, selectedRelationId, showExtensions, treeDropTarget, treeFilterHits,
+    selectedId, selectedRelationId, showExtensions, treeDropTarget, treeFilterHits, treeElementSelectionId,
   ])
   // 定位大行号时按这份最新行表算 scrollTop（revealInTree 的定时器闭包读 ref，不读旧渲染）。
   visibleRowsRef.current = visibleRows
@@ -6901,7 +7036,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const selectTreeElement = (elementId: string) => {
     setSelectedId(elementId)
+    setTreeElementSelectionId(elementId)
     setSelectedDiagramId(null)
+    setSelectedRelationId(null)
   }
 
   const selectTreeExtensionElement = (elementId: string) => {
@@ -7096,14 +7233,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ? (activeSpec?.allowedTypes.includes(codeOf(menuElement.type)) ?? false)
     : false
 
-  const renderNode = (element: ModelElement, x: number, y: number, w: number, h: number, style: StyleMap = {}): ReactNode => {
+  const nodeActions = useRef({ handlePointerDown, openMenu, openQuickMenu })
+  useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu, openQuickMenu } })
+  const renderNode = useCallback<CanvasNodeRenderer>(({ element, x, y, w, h, style }, selected, multiSelected, isLinkSource, dragging) => {
     const shape = shapeOf(element.type)
     const code = codeOf(element.type)
     const info = typeInfo.get(code)
     const shapeVariant = shapeVariantOf(code, style)
-    const selected = selectedId === element.id
-    const multiSelected = selectedIds.size > 1 && selectedIds.has(element.id)
-    const isLinkSource = relationSource === element.id
     const isPort = shape === 'port' || shape === 'flowport'
     // 生命线以图面计算为准：表头对齐到同一行，宽度取到放得下名字，竖线一直伸到共享底边。
     const lifeline = shape === 'lifeline' ? seqLifelineById.get(element.id) : undefined
@@ -7138,7 +7274,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       && style.textAlign === undefined
     const labelX = centered ? bx + bw / 2 : alignX(style, bx, bw)
     const labelAnchor = centered ? 'middle' : alignAnchor(style)
-    const onDown = (event: ReactPointerEvent<SVGGElement>) => handlePointerDown(event, element, bx, by)
+    const onDown = (event: ReactPointerEvent<SVGGElement>) => nodeActions.current.handlePointerDown(event, element, bx, by)
 
     const classMembers = (key: string, types: string[]) => {
       if (!isClass) return []
@@ -7371,7 +7507,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
     return (
       <g
-        className={`node ${drag?.elementId === element.id && drag.moved ? 'dragging' : ''} ${isLinkSource ? 'link-source' : ''}`}
+        className={`node ${dragging ? 'dragging' : ''} ${isLinkSource ? 'link-source' : ''}`}
         data-element-id={element.id}
         data-shape-variant={shapeVariant || undefined}
         fillOpacity={numberValue(style, 'fillOpacity', 1)}
@@ -7380,7 +7516,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         onContextMenu={(event) => {
           event.preventDefault()
           event.stopPropagation()
-          openMenu(event, { kind: 'element', id: element.id })
+          nodeActions.current.openMenu(event, { kind: 'element', id: element.id })
         }}
       >
         {multiSelected && !selected && (
@@ -7429,7 +7565,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             className="node-quick-add"
             data-export="omit"
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => openQuickMenu(event, element.id)}
+            onClick={(event) => nodeActions.current.openQuickMenu(event, element.id)}
           >
             <title>{t('添加子元素')}</title>
             {/* 华望 v4.6.0.1：图形右上角外侧 9×9 黑圆白十字；透明 rect 只放大点击热区，不改视觉。 */}
@@ -7506,13 +7642,196 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         )}
       </g>
     )
-  }
+  }, [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, relationTool, locale])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
    * 激活条统一由 seqLayout 画——它们可能跨越多行，不能挂在某一条消息上。
    * 线型按 UML 规范的 messageSort：同步调用实心三角、异步开放箭头、信号/创建/删除/回复带构造型。
    */
+  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes })
+  useLayoutEffect(() => { edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes } })
+  const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, from, to, source, target, selected: isSelected }) => {
+    const sourceRect = source.rect
+    const targetRect = target.rect
+    const startPoint = route[0]
+    const endPoint = route[route.length - 1]
+    const sEdge = shapeOf(from.type) === 'usecase' ? ellipseRoutePoint(startPoint, route[1], sourceRect) : startPoint
+    const tEdge = shapeOf(to.type) === 'usecase'
+      ? ellipseRoutePoint(endPoint, route[route.length - 2], targetRect) : endPoint
+    const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
+    const style = relationshipStyle(relation.type)
+    // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
+    const lineStyle = relationStyleOf(relation, activeDiagramId)
+    const lineColor = colorOr(lineStyle, 'lineColor', style.color)
+    const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
+    const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
+    const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
+    const labelText = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
+    const labelWidth = textWidth(labelText, labelSize) + 10
+    const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
+    const mid = routeMidpoint(route)
+    const midX = mid.x
+    const midY = mid.y
+    const routePoints = [sEdge, ...route.slice(1, -1), tEdge].map((point) => `${point.x},${point.y}`).join(' ')
+    const straight = relation.sourceId !== relation.targetId && lineStyle.lineRouting === 'straight'
+    const sourceName = from.name
+    const targetName = to.name
+    return (
+      /*
+       * 连线画在节点之上保证标签可读。容器整体不接收指针事件，只有末尾一条
+       * 透明加粗线接收命中（pointerEvents="stroke"），这样关系可以点选，
+       * 又不会在连线模式下挡住节点点选。
+       */
+      <g
+        key={relation.id}
+        data-canvas-relation-id={relation.id}
+        className={isSelected ? 'canvas-edge selected' : 'canvas-edge'}
+        pointerEvents="none"
+        onDoubleClick={(event) => {
+          event.stopPropagation()
+          if (readRoute(relation.properties, activeDiagramId ?? '')) {
+            void edgeActions.current.runCommand('UPDATE_PROPERTY', {
+              id: relation.id,
+              key: `route:${activeDiagramId}`,
+              remove: true,
+            })
+            edgeActions.current.say('已恢复该连线的自动路由')
+          }
+        }}
+      >
+        <polyline
+          className="edge-hover-cue"
+          points={routePoints}
+          fill="none"
+          stroke="#1890ff"
+          strokeWidth={lineWidth + 7}
+          strokeLinecap="round"
+          data-export="omit"
+        />
+        <polyline
+          data-edge-path="true"
+          points={routePoints}
+          fill="none"
+          stroke={lineColor}
+          strokeWidth={isSelected ? lineWidth + 0.8 : lineWidth}
+          strokeDasharray={lineDash}
+        />
+        {style.arrow === 'filled' && (
+          <polygon points={arrow.points} fill={lineColor} stroke="none" />
+        )}
+        {style.arrow === 'hollow' && (
+          <polygon points={arrow.points} fill={CANVAS_PAPER} stroke={lineColor} strokeWidth={1.4} />
+        )}
+        {style.arrow === 'open' && (
+          <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
+        )}
+        {labelText && (
+          <g>
+            <rect
+              x={midX - labelWidth / 2}
+              y={midY - labelSize * 0.85}
+              width={labelWidth}
+              height={labelSize + 4.5}
+              rx={3}
+              fill={CANVAS_PAPER}
+              opacity={0.92}
+            />
+            <text x={midX} y={midY + labelSize / 3} textAnchor="middle" className="edge-label"
+              style={{ fill: lineColor, fontSize: labelSize }}>
+              {labelText}
+            </text>
+          </g>
+        )}
+        <polyline
+          data-edge-hit="true"
+          points={routePoints}
+          fill="none"
+          stroke="#000000"
+          strokeOpacity={0}
+          strokeWidth={15}
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+          pointerEvents={relationTool ? 'none' : 'stroke'}
+          data-export="omit"
+          style={{ cursor: canEdit ? 'move' : 'pointer' }}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || relationTool) return
+            event.stopPropagation()
+            if (!isSelected) {
+              edgeActions.current.say('已选中连线：拖拽线段调整走线，双击恢复自动路由')
+            }
+            setSelectedRelationId(relation.id)
+            setSelectedId(null)
+            setSelectedDiagramId(null)
+            if (!canEdit) return
+            const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
+            event.currentTarget.setPointerCapture(event.pointerId)
+            gestureRoutes.current = edgeActions.current.baseRoutes
+            setEdgeDrag({
+              relationId: relation.id,
+              segment: nearestRouteSegment([sEdge, ...route.slice(1, -1), tEdge], start),
+              straight,
+              startX: start.x, startY: start.y,
+              orig: route, points: route, moved: false,
+              sourceRect, targetRect,
+              sourceFootprint: source.footprint,
+              targetFootprint: target.footprint,
+            })
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            edgeActions.current.openMenu(event, { kind: 'relation', id: relation.id })
+          }}
+        >
+          <title>
+            {relation.name?.trim() || `«${relation.type}» ${relationLabel(relation.type)}`}
+            {'：'}{sourceName} → {targetName}{t('｜点击查看 / 编辑关系属性')}
+          </title>
+        </polyline>
+        {canEdit && isSelected && !relationTool && (['source', 'target'] as const).map((endpoint) => {
+          const point = endpoint === 'source' ? sEdge : tEdge
+          const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
+          return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
+            cx={point.x} cy={point.y} r={5 / zoom} fill="#ffffff" stroke="#1890ff" strokeWidth={1.5 / zoom}
+            pointerEvents="all" style={{ cursor: 'grab' }}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+              event.preventDefault()
+              event.stopPropagation()
+              event.currentTarget.setPointerCapture(event.pointerId)
+              const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
+              gestureRoutes.current = edgeActions.current.baseRoutes
+              setEdgeDrag({
+                relationId: relation.id, endpoint, segment: 0, startX: start.x, startY: start.y,
+                orig: route, points: route, moved: false, sourceRect, targetRect,
+                sourceFootprint: source.footprint,
+                targetFootprint: target.footprint,
+                sourceAnchor: startPoint.anchor ?? nearestRouteAnchor(startPoint, sourceRect),
+                targetAnchor: endPoint.anchor ?? nearestRouteAnchor(endPoint, targetRect),
+              })
+            }}>
+            <title>{hint}</title>
+          </circle>
+        })}
+        {isSelected && !relationTool && route.slice(1, -1).map((point, index) => (
+          <circle
+            key={`vtx-${index}`}
+            cx={point.x}
+            cy={point.y}
+            r={3.5}
+            fill="#ffffff"
+            stroke="#1890ff"
+            strokeWidth={1.4}
+            pointerEvents="none"
+            data-export="omit"
+          />
+        ))}
+      </g>
+    )
+  }, [activeDiagramId, canEdit, locale, relationLabel, relationTool, zoom])
+
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
     const notation = message.virtual ? { ...style, color: '#8a97a8' } : style
@@ -9461,6 +9780,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 selectionCount={selectedRelationId ? 1 : styleTargetIds.length}
                 nodeStyle={selectionNotation?.style ?? {}}
                 lineStyle={currentLineStyle}
+                lineRoutingDisabled={!selectedRelation || selectedRelation.sourceId === selectedRelation.targetId
+                  || !renderedRoutes.has(selectedRelation.id)}
                 frameStyle={frameStyle}
                 onApplyNode={(patch, replace, keepShape) => void applyNodeStyle(patch, replace, keepShape)}
                 onApplyLine={(patch, replace) => void applyLineStyle(patch, replace)}
@@ -9611,8 +9932,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={() => {
-              if (edgeDrag) setEdgeDrag(null)
-              else handlePointerUp()
+              takePointer()
+              if (edgeDrag || drag) {
+                setEdgeDrag(null)
+                setDrag(null)
+              } else handlePointerUp()
             }}
             onDragOver={(event) => {
               event.preventDefault()
@@ -9703,11 +10027,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             })}
             {seqLayout?.frame ? renderSeqFrame(seqLayout.frame) : null}
             {seqLayout?.fragments.map((fragment) => renderSeqFragment(fragment))}
-            {positions.map(({ element, x, y, w, h, style }) => (
-              // 序列图的交互是图框、组合片段是区间框，都不再画成画布上的普通方块。
-              (seqLayout?.frame && seqLayout.frame.element.id === element.id) || seqFragmentIds.has(element.id)
-                ? null : renderNode(element, x, y, w, h, style)
-            ))}
+            {positions.map((position) => {
+              const id = position.element.id
+              if (seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
+              return <CanvasNode key={id} position={position} render={renderNode}
+                selected={selectedId === id} multiSelected={selectedIds.size > 1 && selectedIds.has(id)}
+                isLinkSource={relationSource === id} dragging={moving?.elementId === id} />
+            })}
             {seqLayout?.activations.map((activation) => renderSeqActivation(activation))}
             {seqDrag?.moved && seqLayout?.messages[seqDrag.targetIndex] && (
               <g className="seq-drop-marker" pointerEvents="none">
@@ -9747,219 +10073,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   : t('未打开图 · 项目共 {count} 个元素，规模过大不再铺开总览', { count: projectElements.length })}
               </text>
             )}
-            {model.relationships.map((relation) => {
+            {visibleRelations.map((relation) => {
               const route = renderedRoutes.get(relation.id)
-              if (!route || route.length < 2) return null
-              const from = positionById.get(relation.sourceId)
-              const to = positionById.get(relation.targetId)
-              const sourceRect = routingById.get(relation.sourceId)?.rect
-              const targetRect = routingById.get(relation.targetId)?.rect
-              if (!from || !to || !sourceRect || !targetRect) return null
-              const startPoint = route[0]
-              const endPoint = route[route.length - 1]
-              const sEdge = shapeOf(from.element.type) === 'usecase' ? ellipseRoutePoint(startPoint, route[1], sourceRect) : startPoint
-              const tEdge = shapeOf(to.element.type) === 'usecase'
-                ? ellipseRoutePoint(endPoint, route[route.length - 2], targetRect) : endPoint
-              const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
-              const style = relationshipStyle(relation.type)
-              // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
-              const lineStyle = relationStyleOf(relation, activeDiagramId)
-              const lineColor = colorOr(lineStyle, 'lineColor', style.color)
-              const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
-              const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
-              const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
-              const labelText = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
-              const labelWidth = textWidth(labelText, labelSize) + 10
-              const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
-              const mid = routeMidpoint(route)
-              const midX = mid.x
-              const midY = mid.y
-              const routePoints = [sEdge, ...route.slice(1, -1), tEdge].map((point) => `${point.x},${point.y}`).join(' ')
-              const isSelected = selectedRelationId === relation.id
-              const sourceName = from.element.name
-              const targetName = to.element.name
-              return (
-                /*
-                 * 连线画在节点之上保证标签可读。容器整体不接收指针事件，只有末尾一条
-                 * 透明加粗线接收命中（pointerEvents="stroke"），这样关系可以点选，
-                 * 又不会在连线模式下挡住节点点选。
-                 */
-                <g
-                  key={relation.id}
-                  data-canvas-relation-id={relation.id}
-                  pointerEvents="none"
-                  onDoubleClick={(event) => {
-                    event.stopPropagation()
-                    if (readRoute(relation.properties, activeDiagramId ?? '')) {
-                      void runCommand('UPDATE_PROPERTY', {
-                        id: relation.id,
-                        key: `route:${activeDiagramId}`,
-                        remove: true,
-                      })
-                      say('已恢复该连线的自动路由')
-                    }
-                  }}
-                >
-                  {isSelected && (
-                    <polyline
-                      points={routePoints}
-                      fill="none"
-                      stroke="#1890ff"
-                      strokeWidth={lineWidth + 7}
-                      strokeOpacity={0.18}
-                      strokeLinecap="round"
-                      data-export="omit"
-                    />
-                  )}
-                  <polyline
-                    points={routePoints}
-                    fill="none"
-                    stroke={lineColor}
-                    strokeWidth={isSelected ? lineWidth + 0.8 : lineWidth}
-                    strokeDasharray={lineDash}
-                  />
-                  {style.arrow === 'filled' && (
-                    <polygon points={arrow.points} fill={lineColor} stroke="none" />
-                  )}
-                  {style.arrow === 'hollow' && (
-                    <polygon points={arrow.points} fill={CANVAS_PAPER} stroke={lineColor} strokeWidth={1.4} />
-                  )}
-                  {style.arrow === 'open' && (
-                    <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
-                  )}
-                  {labelText && (
-                    <g>
-                      <rect
-                        x={midX - labelWidth / 2}
-                        y={midY - labelSize * 0.85}
-                        width={labelWidth}
-                        height={labelSize + 4.5}
-                        rx={3}
-                        fill={CANVAS_PAPER}
-                        opacity={0.92}
-                      />
-                      <text x={midX} y={midY + labelSize / 3} textAnchor="middle" className="edge-label"
-                        style={{ fill: lineColor, fontSize: labelSize }}>
-                        {labelText}
-                      </text>
-                    </g>
-                  )}
-                  <polyline
-                    points={routePoints}
-                    fill="none"
-                    stroke="#000000"
-                    strokeOpacity={0}
-                    strokeWidth={12}
-                    strokeLinecap="round"
-                    pointerEvents={relationTool ? 'none' : 'stroke'}
-                    data-export="omit"
-                    style={{ cursor: relationTool ? 'crosshair' : 'pointer' }}
-                    onPointerDown={(event) => {
-                      event.stopPropagation()
-                      if (relationTool) {
-                        return
-                      }
-                      if (selectedRelationId !== relation.id) {
-                        say('已选中连线：拖拽线段调整走线，双击恢复自动路由')
-                      }
-                      setSelectedRelationId(relation.id)
-                      setSelectedId(null)
-                      setSelectedDiagramId(null)
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      openMenu(event, { kind: 'relation', id: relation.id })
-                    }}
-                  >
-                    <title>
-                      {relation.name?.trim() || `«${relation.type}» ${relationLabel(relation.type)}`}
-                      {'：'}{sourceName} → {targetName}{t('｜点击查看 / 编辑关系属性')}
-                    </title>
-                  </polyline>
-                  {/* 选中后线段拖拽手柄盖在主命中线之上：否则 12px 主线会盖住手柄，按下只选中却拖不动。 */}
-                  {canEdit && isSelected && !relationTool && route.slice(0, -1).map((point, index) => {
-                    const next = route[index + 1]
-                    const horizontal = Math.abs(next.x - point.x) >= Math.abs(next.y - point.y)
-                    return (
-                      <polyline
-                        key={`seg-${index}`}
-                        points={`${point.x},${point.y} ${next.x},${next.y}`}
-                        fill="none"
-                        stroke="#000000"
-                        strokeOpacity={0}
-                        strokeWidth={14}
-                        pointerEvents="stroke"
-                        data-export="omit"
-                        style={{ cursor: horizontal ? 'row-resize' : 'col-resize' }}
-                        onContextMenu={(event) => {
-                          // 选中态下这些线柄盖在主命中线之上；不给它们右键，
-                          // 用户右键已选中的连线时就弹不出「树上高亮」。
-                          event.preventDefault()
-                          event.stopPropagation()
-                          openMenu(event, { kind: 'relation', id: relation.id })
-                        }}
-                        onPointerDown={(event) => {
-                          event.stopPropagation()
-                          event.currentTarget.setPointerCapture(event.pointerId)
-                          const start = toSvgPoint(event.clientX, event.clientY)
-                          setSelectedRelationId(relation.id)
-                          setSelectedId(null)
-                          setSelectedDiagramId(null)
-                          setEdgeDrag({
-                            relationId: relation.id,
-                            segment: index,
-                            startX: start.x,
-                            startY: start.y,
-                            orig: route,
-                            points: route,
-                            moved: false,
-                            sourceRect,
-                            targetRect,
-                          })
-                        }}
-                      />
-                    )
-                  })}
-                  {canEdit && isSelected && !relationTool && (['source', 'target'] as const).map((endpoint) => {
-                    const point = endpoint === 'source' ? sEdge : tEdge
-                    const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
-                    return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
-                      cx={point.x} cy={point.y} r={5 / zoom} fill="#ffffff" stroke="#1890ff" strokeWidth={1.5 / zoom}
-                      pointerEvents="all" style={{ cursor: 'grab' }}
-                      onPointerDown={(event) => {
-                        if (event.button !== 0) return
-                        event.preventDefault()
-                        event.stopPropagation()
-                        event.currentTarget.setPointerCapture(event.pointerId)
-                        const start = toSvgPoint(event.clientX, event.clientY)
-                        setEdgeDrag({
-                          relationId: relation.id, endpoint, segment: 0, startX: start.x, startY: start.y,
-                          orig: route, points: route, moved: false, sourceRect, targetRect,
-                          sourceFootprint: routingById.get(relation.sourceId)?.footprint,
-                          targetFootprint: routingById.get(relation.targetId)?.footprint,
-                          sourceAnchor: startPoint.anchor ?? nearestRouteAnchor(startPoint, sourceRect),
-                          targetAnchor: endPoint.anchor ?? nearestRouteAnchor(endPoint, targetRect),
-                        })
-                      }}>
-                      <title>{hint}</title>
-                    </circle>
-                  })}
-                  {isSelected && !relationTool && route.slice(1, -1).map((point, index) => (
-                    <circle
-                      key={`vtx-${index}`}
-                      cx={point.x}
-                      cy={point.y}
-                      r={3.5}
-                      fill="#ffffff"
-                      stroke="#1890ff"
-                      strokeWidth={1.4}
-                      pointerEvents="none"
-                      data-export="omit"
-                    />
-                  ))}
-                </g>
-              )
+              const from = basePositionById.get(relation.sourceId)?.element
+              const to = basePositionById.get(relation.targetId)?.element
+              const source = routingById.get(relation.sourceId)
+              const target = routingById.get(relation.targetId)
+              if (!route || route.length < 2 || !from || !to || !source || !target) return null
+              return <CanvasEdge key={relation.id} relation={relation} route={route} from={from} to={to}
+                source={source} target={target} selected={selectedRelationId === relation.id} render={renderEdge} />
             })}
             {marquee && (
               <rect

@@ -54,6 +54,7 @@ public final class NotationStyle {
             "textAlign", Set.of("left", "center", "right"),
             "strokeDash", Set.of("solid", "dashed", "dotted"),
             "lineDash", Set.of("solid", "dashed", "dotted"),
+            "lineRouting", Set.of("straight", "orthogonal"),
             "shapeVariant", Set.of("layer", "container", "rectangle", "rounded", "database"),
             "frame", Set.of("on", "off"));
 

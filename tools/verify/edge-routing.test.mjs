@@ -6,10 +6,13 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(new URL('../../frontend/package.json', import.meta.url))
 const { build } = require('esbuild')
 const source = await build({
-  entryPoints: [fileURLToPath(new URL('../../frontend/src/edgeRouting.ts', import.meta.url))],
+  stdin: {
+    resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
+    contents: "export { previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { moveRouteSegment, nearestRouteSegment } from './notation'",
+  },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { routeDiagramEdges } = await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
+const { previewDiagramRoutes, routeDiagramEdges, moveRouteSegment, nearestRouteSegment } = await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
 const legs = (points) => points.slice(1).map((point, i) => {
@@ -173,4 +176,52 @@ test('a table self-association clears the border even when a cached line shares 
   const route = routeDiagramEdges([table], [{ id: 'loop', sourceId: 'table', targetId: 'table', cached }]).get('loop')
   assert.notDeepEqual(route, cached)
   assert(legs(route).every(leg => !leg.horizontal || leg.axis !== 90 || leg.high <= 95 || leg.low >= 655))
+})
+
+test('dragging a connected horizontal segment slides both endpoints down their node sides', () => {
+  const source = box('source', 20, 20, 110, 80)
+  const target = box('target', 310, 20, 110, 80)
+  const original = [{ x: 130, y: 60 }, { x: 310, y: 60 }]
+  const picked = nearestRouteSegment(original, { x: 218, y: 61 })
+  const shifted = moveRouteSegment(original, picked, { x: 10, y: 20 }, source, target)
+  assert.deepEqual(shifted, [{ x: 130, y: 80 }, { x: 310, y: 80 }])
+})
+
+test('straight mode draws the saved endpoints without discarding the orthogonal bends', () => {
+  const source = box('source', 20, 20, 110, 80)
+  const target = box('target', 310, 105, 110, 80)
+  const manual = [{ x: 130, y: 60 }, { x: 220, y: 60 }, { x: 220, y: 145 }, { x: 310, y: 145 }]
+  const link = { id: 'link', sourceId: source.id, targetId: target.id, manual }
+  const nodes = [source, target]
+  const direct = routeDiagramEdges(nodes, [{ ...link, straight: true }]).get('link')
+  assert.deepEqual(direct, [manual[0], manual[3]])
+  assert.deepEqual(routeDiagramEdges(nodes, [link]).get('link'), manual)
+  const shifted = moveRouteSegment(direct, 0, { x: 0, y: 16 }, source, target, true)
+  assert.equal(shifted.length, 2)
+  assert.equal(shifted[0].x, 130)
+  assert.equal(shifted[1].x, 310)
+  assert(shifted[0].y > direct[0].y && shifted[1].y > direct[1].y)
+})
+
+test('node movement keeps unrelated routes and reconnects the moved end to its new boundary', () => {
+  const nodes = [box('a', 20, 20), box('b', 410, 40), box('c', 20, 280), box('d', 410, 280)]
+  const edges = [{ id: 'ab', sourceId: 'a', targetId: 'b' }, { id: 'cd', sourceId: 'c', targetId: 'd' }]
+  const routes = routeDiagramEdges(nodes, edges)
+  const moved = [{ ...nodes[0], rect: { ...nodes[0].rect, y: 126 } }, ...nodes.slice(1)]
+  const preview = previewDiagramRoutes({ nodes: moved, edges }, { nodes, edges, routes })
+  assert.strictEqual(preview.get('cd'), routes.get('cd'))
+  assert.notDeepEqual(preview.get('ab'), routes.get('ab'))
+  assert.equal(preview.get('ab')[0].x, moved[0].rect.x + moved[0].rect.w)
+  assert(preview.get('ab')[0].y >= moved[0].rect.y)
+  legs(preview.get('ab'))
+})
+
+test('edge preview draws the current path first and leaves other edges untouched', () => {
+  const nodes = [box('a', 20, 20), box('b', 410, 20), box('c', 20, 280), box('d', 410, 280)]
+  const edges = [{ id: 'ab', sourceId: 'a', targetId: 'b' }, { id: 'cd', sourceId: 'c', targetId: 'd' }]
+  const routes = routeDiagramEdges(nodes, edges)
+  const moved = [{ x: 208, y: 78 }, { x: 410, y: 78 }]
+  const preview = previewDiagramRoutes({ nodes, edges: [{ ...edges[0], fixed: moved }, edges[1]] }, { nodes, edges, routes })
+  assert.strictEqual(preview.get('ab'), moved)
+  assert.strictEqual(preview.get('cd'), routes.get('cd'))
 })

@@ -1768,6 +1768,9 @@ body.row-resizing * { cursor: row-resize !important; }
 .node-child { font-size: 11px; fill: #5f6c88; font-family: var(--sans); }
 .control-label { font-size: 11px; fill: var(--canvas-ink); font-family: var(--sans); }
 .edge-label { font-size: 10.5px; font-family: var(--mono); }
+.edge-hover-cue { opacity: 0; }
+.canvas-edge:hover .edge-hover-cue { opacity: .14; }
+.canvas-edge.selected .edge-hover-cue { opacity: .18; }
 .empty { font-size: 13px; fill: #8a95a3; }
 
 .field { display: block; margin-bottom: 12px; }

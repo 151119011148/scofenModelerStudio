@@ -1,4 +1,4 @@
-import { matchesRouteAnchor, orthogonalRoute, routeAnchored, routeAnchorPoint, simplifyRoute, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { matchesRouteAnchor, nearestRouteAnchor, orthogonalRoute, routeAnchored, routeAnchorPoint, simplifyRoute, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 
 type Side = RouteAnchor['side']
 export type RoutingNode = { id: string; rect: RouteRect; avoid: boolean; footprint?: RouteRect }
@@ -6,10 +6,21 @@ export type DiagramEdge = {
   id: string; sourceId: string; targetId: string
   fixed?: RoutePoint[]; manual?: RoutePoint[]; cached?: RoutePoint[]
   sourceAnchor?: RouteAnchor; targetAnchor?: RouteAnchor
+  straight?: boolean
+}
+
+export interface RoutingInput {
+  nodes: RoutingNode[]
+  edges: DiagramEdge[]
+}
+
+export interface RoutingReference extends RoutingInput {
+  routes: Map<string, RoutePoint[]>
 }
 type Node = RoutingNode
 type End = { node: Node; other: Node; side: Side; offset: number; edgeId: string; anchor?: RouteAnchor }
 type Segment = { horizontal: boolean; axis: number; low: number; high: number }
+type Diagonal = readonly [RoutePoint, RoutePoint]
 type Candidate = { points: RoutePoint[]; hits: number; joins: number; spacing: number; crossings: number; score: number }
 
 const CLEARANCE = 10
@@ -57,6 +68,16 @@ function contact(a: Segment, b: Segment): 0 | 1 | 2 {
   return b.axis === a.low || b.axis === a.high || a.axis === b.low || a.axis === b.high ? 2 : 1
 }
 
+function diagonalContact(leg: Segment, [a, b]: Diagonal): 0 | 1 | 2 {
+  const [x, y] = leg.horizontal ? [a.y, b.y] : [a.x, b.x]
+  const ratio = (leg.axis - x) / (y - x)
+  if (ratio < 0 || ratio > 1) return 0
+  const [start, end] = leg.horizontal ? [a.x, b.x] : [a.y, b.y]
+  const along = start + ratio * (end - start)
+  if (along < leg.low || along > leg.high) return 0
+  return ratio === 0 || ratio === 1 || along === leg.low || along === leg.high ? 2 : 1
+}
+
 function routeObstacles(source: Node, target: Node, obstacles: RouteRect[]) {
   const ends = [source.footprint ?? source.rect, target.footprint ?? target.rect]
   return [...new Set([...ends, ...obstacles])]
@@ -87,6 +108,11 @@ function lead({ node: { rect }, side, offset }: End, distance: number): [RoutePo
 
 function sideSpan({ w, h }: RouteRect, side: Side) {
   return side === 'left' || side === 'right' ? h : w
+}
+
+function sideExposed({ rect, footprint }: RoutingNode, side: Side): boolean {
+  return !footprint || (side !== 'top' && side !== 'bottom')
+    || (side === 'top' ? rect.y <= footprint.y + 0.1 : rect.y + rect.h >= footprint.y + footprint.h - 0.1)
 }
 
 function anchorSpacing(point: RoutePoint, taken: RoutePoint[]) {
@@ -129,16 +155,12 @@ function better(a: Candidate, b: Candidate) {
   return (a.hits - b.hits || a.joins - b.joins || a.crossings - b.crossings || a.spacing - b.spacing || a.score - b.score) < 0
 }
 
-function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[], laneLimit: number, elbowLimit: number,
+function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[], diagonals: Diagonal[], laneLimit: number, elbowLimit: number,
   spacing: number, sideCost: number): Candidate {
   const distance = from.node === to.node ? CLEARANCE * 2 : CLEARANCE
   const [start, a] = lead(from, distance)
   const [end, b] = lead(to, distance)
-  const leadsThroughFields = ({ node: { rect, footprint }, side }: End) => footprint && (
-    (side === 'bottom' && rect.y + rect.h < footprint.y + footprint.h - 0.1)
-    || (side === 'top' && rect.y > footprint.y + 0.1)
-  )
-  if (leadsThroughFields(from) || leadsThroughFields(to)) {
+  if (!sideExposed(from.node, from.side) || !sideExposed(to.node, to.side)) {
     return noRoute
   }
   const headsOut = (anchor: RoutePoint, outside: RoutePoint, next: RoutePoint) => outside.x !== anchor.x
@@ -160,6 +182,11 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
       }
       for (const used of occupied) {
         const interaction = contact(leg, used)
+        if (interaction === 2) candidate.joins += 1
+        else if (interaction === 1) candidate.crossings += 1
+      }
+      for (const diagonal of diagonals) {
+        const interaction = diagonalContact(leg, diagonal)
         if (interaction === 2) candidate.joins += 1
         else if (interaction === 1) candidate.crossings += 1
       }
@@ -201,19 +228,100 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
   return best
 }
 
+function equalRect(a?: RouteRect, b?: RouteRect): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h)
+}
+
+function equalAnchor(a?: RouteAnchor, b?: RouteAnchor): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.side === b.side && a.ratio === b.ratio)
+}
+
+function equalPath(a?: RoutePoint[], b?: RoutePoint[]): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.length === b.length &&
+    a.every((point, i) => point.x === b[i].x && point.y === b[i].y))
+}
+
+/** Use the saved routes as a stable background during pointer gestures or a background route calculation. */
+export function previewDiagramRoutes(input: RoutingInput, reference?: RoutingReference): Map<string, RoutePoint[]> {
+  const nodes = new Map(input.nodes.map(node => [node.id, node]))
+  const beforeNodes = new Map(reference?.nodes.map(node => [node.id, node]))
+  const beforeEdges = new Map(reference?.edges.map(edge => [edge.id, edge]))
+  const changed = new Set(input.nodes.filter(node => {
+    const before = beforeNodes.get(node.id)
+    return !equalRect(node.rect, before?.rect) || !equalRect(node.footprint, before?.footprint)
+  }).map(node => node.id))
+  const routes = new Map<string, RoutePoint[]>()
+  for (const edge of input.edges) {
+    const source = nodes.get(edge.sourceId)
+    const target = nodes.get(edge.targetId)
+    if (!source || !target) continue
+    if (edge.fixed) {
+      routes.set(edge.id, edge.fixed)
+      continue
+    }
+    const previous = reference?.routes.get(edge.id)
+    const before = beforeEdges.get(edge.id)
+    const sameEdge = edge === before || (before && edge.sourceId === before.sourceId && edge.targetId === before.targetId &&
+      edge.straight === before.straight && equalAnchor(edge.sourceAnchor, before.sourceAnchor) &&
+      equalAnchor(edge.targetAnchor, before.targetAnchor) && equalPath(edge.manual, before.manual) &&
+      equalPath(edge.cached, before.cached) && equalPath(edge.fixed, before.fixed))
+    if (previous && sameEdge && !changed.has(source.id) && !changed.has(target.id)) {
+      routes.set(edge.id, previous)
+      continue
+    }
+
+    const straight = edge.straight && source !== target
+    const boxes = routeObstacles(source, target, [])
+    const manual = edge.manual
+    if (!straight && manual && clearsBoxes(manual, source, target, boxes) &&
+      (!edge.sourceAnchor || matchesRouteAnchor(manual[0], source.rect, edge.sourceAnchor)) &&
+      (!edge.targetAnchor || matchesRouteAnchor(manual[manual.length - 1], target.rect, edge.targetAnchor))) {
+      routes.set(edge.id, manual)
+      continue
+    }
+    const baseline = orthogonalRoute(source.rect, target.rect)
+    const makeEnd = (node: Node, other: Node, endIndex: number, hint: RouteAnchor | undefined, selfSide: Side): End => {
+      const beforeNode = beforeNodes.get(node.id)
+      const old = previous?.at(endIndex)
+      const anchor = hint ?? (old && beforeNode
+        ? nearestRouteAnchor(old, beforeNode.rect, beforeNode.footprint)
+        : node === other ? { side: selfSide, ratio: 0.5 }
+          : nearestRouteAnchor(baseline.at(endIndex)!, node.rect, node.footprint))
+      const exposed = sideExposed(node, anchor.side) ? anchor
+        : nearestRouteAnchor(routeAnchorPoint(anchor, node.rect), node.rect, node.footprint)
+      return { node, other, side: exposed.side, offset: exposed.ratio * sideSpan(node.rect, exposed.side), edgeId: edge.id }
+    }
+    const from = makeEnd(source, target, 0, edge.sourceAnchor, 'right')
+    const to = makeEnd(target, source, -1, edge.targetAnchor, 'top')
+    const a = lead(from, 0)[0], b = lead(to, 0)[0]
+    if (straight) {
+      routes.set(edge.id, [a, b])
+      continue
+    }
+    const candidate = routeBetween(from, to, boxes, [], [], 3, 0, 0, 0)
+    const fallback = simplifyRoute([a, { x: a.x, y: b.y }, b], 0)
+    routes.set(edge.id, candidate.points.length ? candidate.points : fallback.length >= 2 ? fallback : baseline)
+  }
+  return routes
+}
+
 /** 自动连线共享端点分配与已占用折线。固定走线也参与避让。 */
 export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview = false): Map<string, RoutePoint[]> {
   const byId = new Map(nodes.map((node) => [node.id, node]))
   const groups = new Map<string, End[]>()
   const routes = new Map<string, RoutePoint[]>()
   const occupied: Segment[] = []
+  const diagonals: Diagonal[] = []
   const anchors = new Map<string, RoutePoint[]>()
-  const pending: { id: string; from: End; to: End; cached?: RoutePoint[] }[] = []
+  const pending: { id: string; from: End; to: End; cached?: RoutePoint[]; straight: boolean }[] = []
   const obstacles = [...new Set(nodes.filter((node) => node.avoid).map((node) => node.footprint ?? node.rect))]
   const footprints = [...new Set(nodes.flatMap((node) => node.footprint ? [node.footprint] : []))]
   function record(id: string, source: Node, target: Node, route: RoutePoint[]) {
     routes.set(id, route)
     occupied.push(...segments(route))
+    if (route.length === 2 && route[0].x !== route[1].x && route[0].y !== route[1].y) {
+      diagonals.push([route[0], route[1]])
+    }
     for (const [node, point] of [[source, route[0]], [target, route[route.length - 1]]] as const) {
       const taken = anchors.get(node.id) ?? []
       taken.push(point)
@@ -229,12 +337,13 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
     groups.set(key, ends)
     return end
   }
-  for (const { id, sourceId, targetId, fixed, manual, cached, sourceAnchor, targetAnchor } of edges) {
+  for (const { id, sourceId, targetId, fixed, manual, cached, sourceAnchor, targetAnchor, straight } of edges) {
     const source = byId.get(sourceId)
     const target = byId.get(targetId)
     if (!source || !target) continue
     // 保留可用的手调路径，旧手调线压到 BDD 字段时用自动路径显示。
-    const pinned = fixed ?? (manual && clearsBoxes(manual, source, target, footprints)
+    const direct = Boolean(straight && source !== target)
+    const pinned = fixed ?? (!direct && manual && clearsBoxes(manual, source, target, footprints)
       && (!sourceAnchor || matchesRouteAnchor(manual[0], source.rect, sourceAnchor))
       && (!targetAnchor || matchesRouteAnchor(manual[manual.length - 1], target.rect, targetAnchor)) ? manual : undefined)
     if (pinned) {
@@ -244,9 +353,13 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
     const baseline = orthogonalRoute(source.rect, target.rect)
     const side = (point: RoutePoint, box: RouteRect): Side => point.x === box.x ? 'left'
       : point.x === box.x + box.w ? 'right' : point.y === box.y ? 'top' : 'bottom'
-    const from = addEnd(source, target, source === target ? 'right' : side(baseline[0], source.rect), id, sourceAnchor)
-    const to = addEnd(target, source, source === target ? 'top' : side(baseline[baseline.length - 1], target.rect), id, targetAnchor)
-    pending.push({ id, from, to, cached })
+    const originalEnds = direct && manual && routeAnchored(manual, source.rect, target.rect) ? manual : null
+    const startAnchor = sourceAnchor ?? (originalEnds ? nearestRouteAnchor(originalEnds[0], source.rect, source.footprint) : undefined)
+    const endAnchor = targetAnchor ?? (originalEnds
+      ? nearestRouteAnchor(originalEnds[originalEnds.length - 1], target.rect, target.footprint) : undefined)
+    const from = addEnd(source, target, source === target ? 'right' : side(baseline[0], source.rect), id, startAnchor)
+    const to = addEnd(target, source, source === target ? 'top' : side(baseline[baseline.length - 1], target.rect), id, endAnchor)
+    pending.push({ id, from, to, cached, straight: direct })
   }
   for (const ends of groups.values()) {
     const { node: { rect }, side } = ends[0]
@@ -260,17 +373,30 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
   // 拖动时先快速预览，松手后按最终坐标做完整避让。大图限制多拐点搜索的候选数。
   const laneLimit = preview ? 4 : pending.length > 160 ? 8 : 12
   const elbowLimit = preview ? 0 : pending.length > 160 ? 4 : laneLimit
-  for (const { id, from, to, cached } of pending) {
+  // Reserve straight edges first so the orthogonal router can avoid their actual diagonals.
+  pending.sort((a, b) => Number(b.straight) - Number(a.straight))
+  for (const { id, from, to, cached, straight } of pending) {
     const s = from.node.rect
     const t = to.node.rect
     const boxes = routeObstacles(from.node, to.node, obstacles)
     const sourceAnchors = anchors.get(from.node.id) ?? []
     const targetAnchors = anchors.get(to.node.id) ?? []
+    if (straight) {
+      const exposedSide = ({ node, side, other }: End): Side => {
+        if (sideExposed(node, side)) return side
+        const { rect } = node
+        return other.rect.x + other.rect.w / 2 < rect.x + rect.w / 2 ? 'left' : 'right'
+      }
+      const a = lead(placeOnSide(from, exposedSide(from), sourceAnchors).end, 0)[0]
+      const b = lead(placeOnSide(to, exposedSide(to), targetAnchors).end, 0)[0]
+      record(id, from.node, to.node, [a, b])
+      continue
+    }
     if (cached && !from.anchor && !to.anchor && clearsBoxes(cached, from.node, to.node, boxes)
       && anchorSpacing(cached[0], sourceAnchors) === ANCHOR_GAP
       && anchorSpacing(cached[cached.length - 1], targetAnchors) === ANCHOR_GAP
       && segments(cached).every((leg) => boxes.every(box => !followsBorder(leg, box))
-        && occupied.every(used => !contact(leg, used)))) {
+        && occupied.every(used => !contact(leg, used)) && diagonals.every(diagonal => !diagonalContact(leg, diagonal)))) {
       record(id, from.node, to.node, cached)
       continue
     }
@@ -279,7 +405,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
       const target = placeOnSide(to, targetSide, targetAnchors, targetShift)
       const spacing = 2 * ANCHOR_GAP - source.gap - target.gap
       const sideCost = (Number(sourceSide !== from.side) + Number(targetSide !== to.side)) * 25
-      return routeBetween(source.end, target.end, boxes, occupied, laneLimit, searchDepth, spacing, sideCost)
+      return routeBetween(source.end, target.end, boxes, occupied, diagonals, laneLimit, searchDepth, spacing, sideCost)
     }
     let best = candidate(from.side, to.side, elbowLimit)
     const needsAlternative = () => best.hits || best.joins || best.spacing || best.crossings

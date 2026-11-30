@@ -372,23 +372,51 @@ export function reattachRoute(points: RoutePoint[], source: RouteRect, target: R
   return simplifyRoute([...head, ...points.slice(1, -1), ...tail])
 }
 
-/** 拖拽第 index 段：沿该段垂直方向平移两个端点，直角折线整体保持正交。 */
-export function moveRouteSegment(points: RoutePoint[], index: number, dx: number, dy: number): RoutePoint[] {
+export function nearestRouteSegment(points: RoutePoint[], point: RoutePoint): number {
+  let best = 0
+  let distance = Infinity
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i], b = points[i + 1]
+    const x = b.x - a.x, y = b.y - a.y
+    const lengthSquared = x * x + y * y
+    const ratio = lengthSquared ? clampNum(((point.x - a.x) * x + (point.y - a.y) * y) / lengthSquared, 0, 1) : 0
+    const gap = Math.hypot(point.x - a.x - ratio * x, point.y - a.y - ratio * y)
+    if (gap < distance) {
+      distance = gap
+      best = i
+    }
+  }
+  return best
+}
+
+/** Translate the picked segment across its normal and keep either moved end on its node. */
+export function moveRouteSegment(
+  points: RoutePoint[], index: number, delta: RoutePoint,
+  source: { rect: RouteRect; footprint?: RouteRect }, target: { rect: RouteRect; footprint?: RouteRect },
+  straight = false,
+): RoutePoint[] {
   const a = points[index]
   const b = points[index + 1]
   if (!a || !b) return points
-  const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)
-  // 直连两点线没有可平移的中间段：拖拽时折成 Z 形（两端仍贴在节点边界），否则会整条脱离节点。
-  if (points.length === 2) {
-    return horizontal
-      ? [a, { x: a.x, y: a.y + dy }, { x: b.x, y: b.y + dy }, b]
-      : [a, { x: a.x + dx, y: a.y }, { x: b.x + dx, y: b.y }, b]
+  const length = Math.hypot(b.x - a.x, b.y - a.y)
+  if (!length) return points
+  const nx = (a.y - b.y) / length, ny = (b.x - a.x) / length
+  const distance = delta.x * nx + delta.y * ny
+  if (Math.abs(distance) < 0.001) return points
+  const shift = (point: RoutePoint): RoutePoint => ({ x: point.x + distance * nx, y: point.y + distance * ny })
+  const attach = (point: RoutePoint, node: typeof source): RoutePoint =>
+    routeAnchorPoint(nearestRouteAnchor(point, node.rect, node.footprint), node.rect)
+  const shiftedA = shift(a), shiftedB = shift(b)
+  if (straight) return [attach(shiftedA, source), attach(shiftedB, target)]
+
+  const attachOrthogonal = (point: RoutePoint, node: typeof source) => {
+    const lead = attach(point, node)
+    const corner = a.y === b.y ? { x: point.x, y: lead.y } : { x: lead.x, y: point.y }
+    return [lead, corner]
   }
-  const next = points.map((point) => ({ ...point }))
-  const delta = horizontal ? { x: 0, y: dy } : { x: dx, y: 0 }
-  next[index] = { x: a.x + delta.x, y: a.y + delta.y }
-  next[index + 1] = { x: b.x + delta.x, y: b.y + delta.y }
-  return next
+  const before = index === 0 ? attachOrthogonal(shiftedA, source) : points.slice(0, index)
+  const after = index === points.length - 2 ? attachOrthogonal(shiftedB, target).reverse() : points.slice(index + 2)
+  return simplifyRoute([...before, shiftedA, shiftedB, ...after], 0)
 }
 
 /** 估算文本像素宽：CJK 全角按字号计，拉丁/数字按 0.62 倍，供换行与截断使用。 */
@@ -487,7 +515,8 @@ export function ellipseRoutePoint(point: RoutePoint, next: RoutePoint, box: Rout
   if (box.w <= 0 || box.h <= 0) return point
   const rx = box.w / 2, ry = box.h / 2
   const x = box.x + rx, y = box.y + ry
-  if (next.y === point.y) {
+  const horizontalLead = next.y === point.y || (next.x !== point.x && (point.x === box.x || point.x === box.x + box.w))
+  if (horizontalLead) {
     const dx = rx * Math.sqrt(Math.max(0, 1 - ((point.y - y) / ry) ** 2))
     return { x: x + (point.x < x ? -dx : dx), y: point.y }
   }
@@ -507,7 +536,7 @@ export interface RouteRect {
   h: number
 }
 
-/** Check whether a saved route is still attached to both nodes. */
+/** 已排布的折线仅在两个端点仍贴住图形时使用。移动或调整图形后回到实时路由。 */
 export function routeAnchored(route: RoutePoint[], source: RouteRect, target: RouteRect): boolean {
   function onBorder({ x, y }: RoutePoint, box: RouteRect) {
     const { x: left, y: top, w, h } = box

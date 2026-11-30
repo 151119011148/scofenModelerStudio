@@ -31,6 +31,7 @@ export interface StylePanelProps {
   targetKind: 'elements' | 'relation' | 'none'
   nodeStyle: StyleMap
   lineStyle: StyleMap
+  lineRoutingDisabled?: boolean
   frameStyle: StyleMap
   onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void
   onApplyLine: (patch: StyleMap, replace?: boolean) => void
@@ -56,7 +57,7 @@ export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
     selectionLabel, selectionCount, targetKind,
-    nodeStyle, lineStyle, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
+    nodeStyle, lineStyle, lineRoutingDisabled, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
   void locale
@@ -199,6 +200,8 @@ export function StylePanel(props: StylePanelProps) {
       )
     }
     if (field.kind === 'enum') {
+      if (field.key === 'lineRouting' && lineRoutingDisabled) return null
+      const active = current || (field.key === 'lineRouting' ? 'orthogonal' : '')
       return (
         <div className="sp-row" key={field.key}>
           <span className="sp-label">{t(field.label)}</span>
@@ -207,7 +210,8 @@ export function StylePanel(props: StylePanelProps) {
               <button
                 key={option.value}
                 type="button"
-                className={`sp-enum-btn${current === option.value ? ' active' : ''}`}
+                className={`sp-enum-btn${active === option.value ? ' active' : ''}`}
+                aria-pressed={active === option.value}
                 data-style-value={option.value}
                 data-style-key={field.key}
                 data-style-scope={scope}

@@ -185,6 +185,15 @@ console.log('[3] 画布图形右键 → 树上高亮')
 await page.evaluate(`(()=>{const r=[...document.querySelectorAll('.tree-row[data-tree-id]')]
   .find(x=>x.getAttribute('data-tree-id')===${JSON.stringify(IDS.dgm)});if(r){r.click();r.click()}return !!r})()`)
 await waitFor(page, `!!document.querySelector('.canvas svg [data-element-id=${JSON.stringify(IDS.tgt)}]')`, 60, 300)
+const shapeCenter = await page.evaluate(`(() => {
+  const bounds = document.querySelector('.canvas svg [data-element-id=${JSON.stringify(IDS.tgt)}]').getBoundingClientRect()
+  return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
+})()`)
+await page.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...shapeCenter, button: 'left', buttons: 1, clickCount: 1 })
+await page.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...shapeCenter, button: 'left', clickCount: 1 })
+check('画布左键选中图形后显示该图形的属性', await waitFor(page,
+  `document.querySelector('.props-object')?.textContent.includes(${JSON.stringify(NAMES.tgt)})`))
+check('画布左键没有高亮目标树行', !await page.evaluate(treeRowSelected('data-tree-id', IDS.tgt)))
 await page.evaluate(ctxExpr(`document.querySelector('.canvas svg [data-element-id=${JSON.stringify(IDS.tgt)}]')`))
 check('画布图形右键菜单含树上高亮', await waitFor(page,
   `!!document.querySelector('.context-menu') && document.querySelector('.context-menu').innerText.includes('树上高亮')`))
@@ -225,18 +234,14 @@ if (relRowExists) {
 }
 
 console.log('[5b] 画布已选中连线 / 属性栏正文右键 → 树上高亮')
-const hitLine = `[...document.querySelectorAll('.canvas svg polyline')].find(n=>
-  n.getAttribute('stroke-opacity')==='0' && n.getAttribute('stroke-width')==='12')`
+const hitLine = `document.querySelector('[data-canvas-relation-id=${JSON.stringify(IDS.rel)}] [data-edge-hit]')`
 await page.evaluate(ctxExpr(hitLine))
 check('未选中时连线右键含树上高亮', await waitFor(page,
   `!!document.querySelector('.context-menu') && document.querySelector('.context-menu').innerText.includes('树上高亮')`))
 await page.evaluate(clickMenuItem('查看关系属性'))
 check('关系属性面板已打开', await waitFor(page, `!!document.querySelector('.rel-endpoints')`, 30, 200))
-// 选中后 14px 段拖拽手柄会盖住 12px 命中线：右键手柄也必须出菜单。
-const handleLine = `[...document.querySelectorAll('.canvas svg polyline')].find(n=>
-  n.getAttribute('stroke-opacity')==='0' && n.getAttribute('stroke-width')==='14')`
-await page.evaluate(ctxExpr(handleLine))
-check('已选中连线的线柄右键含树上高亮', await waitFor(page,
+await page.evaluate(ctxExpr(hitLine))
+check('已选中连线右键含树上高亮', await waitFor(page,
   `!!document.querySelector('.context-menu') && document.querySelector('.context-menu').innerText.includes('树上高亮')`))
 await page.evaluate(`document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`)
 await sleep(200)
