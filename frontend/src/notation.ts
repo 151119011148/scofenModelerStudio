@@ -311,7 +311,16 @@ function readRoutePoints(raw: unknown): RoutePoint[] | null {
     if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
       return null
     }
-    points.push({ x, y })
+    const rawAnchor = (item as Record<string, unknown>).anchor
+    const anchor = rawAnchor && typeof rawAnchor === 'object' ? rawAnchor as Record<string, unknown> : null
+    const side = anchor?.side
+    const ratio = anchor?.ratio
+    if ((side === 'top' || side === 'right' || side === 'bottom' || side === 'left')
+      && typeof ratio === 'number' && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1) {
+      points.push({ x, y, anchor: { side, ratio } })
+    } else {
+      points.push({ x, y })
+    }
   }
   return points
 }
@@ -442,9 +451,53 @@ export function arrowGeometry(
   }
 }
 
+export type RouteAnchor = { side: 'left' | 'right' | 'top' | 'bottom'; ratio: number }
+
 export interface RoutePoint {
   x: number
   y: number
+  anchor?: RouteAnchor
+}
+
+/** Project a pointer onto the closest point of the node perimeter. */
+export function nearestRouteAnchor(point: RoutePoint, box: RouteRect, footprint?: RouteRect): RouteAnchor {
+  const fx = clampNum((point.x - box.x) / Math.max(box.w, 0.001), 0, 1)
+  const fy = clampNum((point.y - box.y) / Math.max(box.h, 0.001), 0, 1)
+  const candidates: RouteAnchor[] = [
+    { side: 'left', ratio: fy }, { side: 'right', ratio: fy },
+    { side: 'top', ratio: fx }, { side: 'bottom', ratio: fx },
+  ]
+  const distance = (anchor: RouteAnchor) => {
+    const projected = routeAnchorPoint(anchor, box)
+    return Math.hypot(projected.x - point.x, projected.y - point.y)
+  }
+  const exposed = candidates.filter(({ side }) => !footprint
+    || (side !== 'top' && side !== 'bottom')
+    || (side === 'top' ? box.y <= footprint.y + 0.1 : box.y + box.h >= footprint.y + footprint.h - 0.1))
+  return exposed.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best)
+}
+
+export function routeAnchorPoint({ side, ratio }: RouteAnchor, box: RouteRect): RoutePoint {
+  if (side === 'left' || side === 'right') return { x: box.x + (side === 'right' ? box.w : 0), y: box.y + ratio * box.h }
+  return { x: box.x + ratio * box.w, y: box.y + (side === 'bottom' ? box.h : 0) }
+}
+
+/** Clip along the direction of the lead so an oval keeps the route orthogonal. */
+export function ellipseRoutePoint(point: RoutePoint, next: RoutePoint, box: RouteRect): RoutePoint {
+  if (box.w <= 0 || box.h <= 0) return point
+  const rx = box.w / 2, ry = box.h / 2
+  const x = box.x + rx, y = box.y + ry
+  if (next.y === point.y) {
+    const dx = rx * Math.sqrt(Math.max(0, 1 - ((point.y - y) / ry) ** 2))
+    return { x: x + (point.x < x ? -dx : dx), y: point.y }
+  }
+  const dy = ry * Math.sqrt(Math.max(0, 1 - ((point.x - x) / rx) ** 2))
+  return { x: point.x, y: y + (point.y < y ? -dy : dy) }
+}
+
+export function matchesRouteAnchor(point: RoutePoint, box: RouteRect, anchor: RouteAnchor): boolean {
+  const expected = routeAnchorPoint(anchor, box)
+  return Math.hypot(expected.x - point.x, expected.y - point.y) < 0.01
 }
 
 export interface RouteRect {

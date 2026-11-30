@@ -136,3 +136,32 @@ test('stacked BDD fields are an obstacle even when the relationship starts on th
     ? !(leg.axis > 95 && leg.axis < 281 && leg.low < 300 && leg.high > 90)
     : !(leg.axis > 90 && leg.axis < 300 && leg.low < 281 && leg.high > 95)))
 })
+
+test('a clear route detours beyond the end of a crossing line', () => {
+  const nodes = [box('left', 30, 144, 70, 72), box('right', 443, 144, 70, 72),
+    box('above', 233, 31, 80, 55), box('below', 228, 281, 80, 55)]
+  const manual = [{ x: 100, y: 180 }, { x: 443, y: 180 }]
+  const auto = routeDiagramEdges(nodes, [
+    { id: 'fixed', sourceId: 'left', targetId: 'right', manual },
+    { id: 'auto', sourceId: 'above', targetId: 'below' },
+  ]).get('auto')
+  assert.ok(auto)
+  assert(legs(auto).every(segment => segment.horizontal
+    ? segment.axis !== 180 || segment.high < 100 || segment.low > 443
+    : segment.high < 180 || segment.low > 180 || segment.axis < 100 || segment.axis > 443))
+})
+
+test('user anchors stay on the selected sides and retain relative offsets after resize', () => {
+  const source = box('table', 95, 72, 140, 260)
+  const target = box('other', 460, 210, 112, 118)
+  const routeEdge = { id: 'r', sourceId: source.id, targetId: target.id,
+    sourceAnchor: { side: 'bottom', ratio: 0.73 }, targetAnchor: { side: 'left', ratio: 0.66 } }
+  const points = routeDiagramEdges([source, target], [routeEdge]).get('r')
+  assert.deepEqual(points[0], { x: 95 + 140 * 0.73, y: 332 })
+  assert.deepEqual(points.at(-1), { x: 460, y: 210 + 118 * 0.66 })
+  const resized = box('table', 95, 95, 250, 320)
+  const stale = routeDiagramEdges([resized, target], [{ ...routeEdge, manual: points }]).get('r')
+  assert.deepEqual(stale[0], { x: 95 + 250 * 0.73, y: 415 })
+  assert.deepEqual(stale.at(-1), points.at(-1))
+  legs(stale)
+})
