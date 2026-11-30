@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { previewDiagramRoutes, routeDiagramEdges, type RoutingInput, type RoutingReference } from './edgeRouting'
+import { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, type RoutingInput, type RoutingReference } from './edgeRouting'
 import type { RoutePoint } from './notation'
 
 interface RoutingResult {
@@ -9,7 +9,12 @@ interface RoutingResult {
 }
 
 export function useDiagramRoutes(scope: string, input: RoutingInput): RoutingReference {
-  const dense = input.edges.length >= 36 || input.nodes.length * input.edges.length >= 1200
+  // Project patches can replace arrays even when only a manual path changed. Keep the worker input
+  // stable for equal geometry and topology so a saved edit does not start another full calculation.
+  const nextAutomatic = useMemo(() => automaticRoutingInput(input), [input])
+  const automaticKey = useMemo(() => JSON.stringify(nextAutomatic), [nextAutomatic])
+  const automatic = useMemo(() => nextAutomatic, [automaticKey])
+  const dense = automatic.edges.length >= 36 || automatic.nodes.length * automatic.edges.length >= 1200
   const [settled, setSettled] = useState<RoutingResult | null>(null)
 
   useEffect(() => {
@@ -21,19 +26,19 @@ export function useDiagramRoutes(scope: string, input: RoutingInput): RoutingRef
       return
     }
     worker.onmessage = (event: MessageEvent<Map<string, RoutePoint[]>>) => {
-      setSettled({ scope, input, routes: event.data })
+      setSettled({ scope, input: automatic, routes: event.data })
     }
-    worker.postMessage(input)
+    worker.postMessage(automatic)
     return () => {
       worker.onmessage = null
       worker.terminate()
     }
-  }, [scope, input, dense])
+  }, [scope, automatic, dense])
 
-  return useMemo(() => {
-    if (!dense) return { ...input, routes: routeDiagramEdges(input.nodes, input.edges) }
+  const automaticRoutes = useMemo(() => {
+    if (!dense) return routeDiagramEdges(automatic.nodes, automatic.edges)
     const reference = settled?.scope === scope ? { ...settled.input, routes: settled.routes } : undefined
-    const routes = reference && settled?.input === input ? reference.routes : previewDiagramRoutes(input, reference)
-    return { ...input, routes }
-  }, [scope, input, dense, settled])
+    return reference && settled?.input === automatic ? reference.routes : previewDiagramRoutes(automatic, reference)
+  }, [scope, automatic, dense, settled])
+  return useMemo(() => ({ ...input, routes: applyManualRoutes(input, automaticRoutes) }), [input, automaticRoutes])
 }

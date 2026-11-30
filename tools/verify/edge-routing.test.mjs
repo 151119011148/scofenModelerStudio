@@ -8,11 +8,11 @@ const { build } = require('esbuild')
 const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
-    contents: "export { previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { moveRouteSegment, nearestRouteSegment } from './notation'",
+    contents: "export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { moveRouteSegment, nearestRouteSegment } from './notation'",
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { previewDiagramRoutes, routeDiagramEdges, moveRouteSegment, nearestRouteSegment } = await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
+const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, moveRouteSegment, nearestRouteSegment } = await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
 const legs = (points) => points.slice(1).map((point, i) => {
@@ -224,4 +224,35 @@ test('edge preview draws the current path first and leaves other edges untouched
   const preview = previewDiagramRoutes({ nodes, edges: [{ ...edges[0], fixed: moved }, edges[1]] }, { nodes, edges, routes })
   assert.strictEqual(preview.get('ab'), moved)
   assert.strictEqual(preview.get('cd'), routes.get('cd'))
+})
+
+test('saving or reopening a manually moved edge preserves its parallel peer and an unrelated crossing', () => {
+  const nodes = [box('a', 0, 100, 80, 80), box('b', 440, 100, 80, 80),
+    box('c', 220, 0, 80, 40), box('d', 220, 260, 80, 40)]
+  const edges = [
+    { id: 'moved', sourceId: 'a', targetId: 'b' },
+    { id: 'peer', sourceId: 'a', targetId: 'b' },
+    { id: 'crossing', sourceId: 'c', targetId: 'd' },
+  ]
+  const initial = automaticRoutingInput({ nodes, edges })
+  const unedited = routeDiagramEdges(initial.nodes, initial.edges)
+  const manual = [{ x: 80, y: 173 }, { x: 440, y: 173 }]
+  const saved = { nodes, edges: [{ ...edges[0], manual,
+    sourceAnchor: { side: 'right', ratio: 73 / 80 }, targetAnchor: { side: 'left', ratio: 73 / 80 } }, ...edges.slice(1)] }
+
+  assert.deepEqual(automaticRoutingInput(saved), initial)
+  assert.notDeepEqual(routeDiagramEdges(nodes, saved.edges).get('peer'), unedited.get('peer'),
+    'the old shared reservation logic changes the peer for this fixture')
+  const afterSave = applyManualRoutes(saved, unedited)
+  assert.strictEqual(afterSave.get('moved'), manual)
+  assert.strictEqual(afterSave.get('peer'), unedited.get('peer'))
+  assert.strictEqual(afterSave.get('crossing'), unedited.get('crossing'))
+  const reopened = automaticRoutingInput(saved)
+  assert.deepEqual(applyManualRoutes(saved, routeDiagramEdges(reopened.nodes, reopened.edges)), afterSave)
+
+  const stale = { ...saved, edges: [{ ...saved.edges[0], manual: [{ x: 65, y: 170 }, { x: 470, y: 170 }] }, ...edges.slice(1)] }
+  const reattached = applyManualRoutes(stale, unedited)
+  assert.deepEqual(reattached.get('moved')?.[0], { x: 80, y: 173 })
+  assert.strictEqual(reattached.get('peer'), unedited.get('peer'))
+  assert.strictEqual(reattached.get('crossing'), unedited.get('crossing'))
 })

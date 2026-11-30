@@ -241,6 +241,47 @@ function equalPath(a?: RoutePoint[], b?: RoutePoint[]): boolean {
     a.every((point, i) => point.x === b[i].x && point.y === b[i].y))
 }
 
+export function automaticRoutingInput({ nodes, edges }: RoutingInput): RoutingInput {
+  // Each relationship keeps its place in automatic routing, even after its displayed path is edited.
+  return { nodes, edges: edges.map(({ id, sourceId, targetId, cached, straight }) =>
+    ({ id, sourceId, targetId, cached, straight })) }
+}
+
+function pinnedManualRoute(edge: DiagramEdge, source: Node, target: Node, footprints: RouteRect[]): RoutePoint[] | undefined {
+  const { manual, straight, sourceAnchor, targetAnchor } = edge
+  return manual && (!straight || source === target) && clearsBoxes(manual, source, target, footprints)
+    && (!sourceAnchor || matchesRouteAnchor(manual[0], source.rect, sourceAnchor))
+    && (!targetAnchor || matchesRouteAnchor(manual[manual.length - 1], target.rect, targetAnchor)) ? manual : undefined
+}
+
+/** Display saved edits over the automatic layout without moving any other relationship. */
+export function applyManualRoutes({ nodes, edges }: RoutingInput, automatic: Map<string, RoutePoint[]>): Map<string, RoutePoint[]> {
+  const edited = edges.filter(edge => edge.manual || edge.fixed || edge.sourceAnchor || edge.targetAnchor)
+  if (!edited.length) return automatic
+
+  const routes = new Map(automatic)
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const footprints = nodes.flatMap(node => node.footprint ? [node.footprint] : [])
+  for (const edge of edited) {
+    const source = byId.get(edge.sourceId)
+    const target = byId.get(edge.targetId)
+    if (!source || !target) continue
+    let route = edge.fixed ?? pinnedManualRoute(edge, source, target, footprints)
+    if (!route) {
+      // A resize or an older saved path can require reattaching this edge. Use the same automatic
+      // paths as reservations for every edit so that reattaching one edge cannot move another.
+      const reserved = edges.flatMap(peer => {
+        if (peer.id === edge.id) return [edge]
+        const fixed = automatic.get(peer.id)
+        return fixed ? [{ id: peer.id, sourceId: peer.sourceId, targetId: peer.targetId, fixed }] : []
+      })
+      route = routeDiagramEdges(nodes, reserved).get(edge.id)
+    }
+    if (route) routes.set(edge.id, route)
+  }
+  return routes
+}
+
 /** Use the saved routes as a stable background during pointer gestures or a background route calculation. */
 export function previewDiagramRoutes(input: RoutingInput, reference?: RoutingReference): Map<string, RoutePoint[]> {
   const nodes = new Map(input.nodes.map(node => [node.id, node]))
@@ -337,15 +378,14 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
     groups.set(key, ends)
     return end
   }
-  for (const { id, sourceId, targetId, fixed, manual, cached, sourceAnchor, targetAnchor, straight } of edges) {
+  for (const edge of edges) {
+    const { id, sourceId, targetId, fixed, manual, cached, sourceAnchor, targetAnchor, straight } = edge
     const source = byId.get(sourceId)
     const target = byId.get(targetId)
     if (!source || !target) continue
     // 保留可用的手调路径，旧手调线压到 BDD 字段时用自动路径显示。
     const direct = Boolean(straight && source !== target)
-    const pinned = fixed ?? (!direct && manual && clearsBoxes(manual, source, target, footprints)
-      && (!sourceAnchor || matchesRouteAnchor(manual[0], source.rect, sourceAnchor))
-      && (!targetAnchor || matchesRouteAnchor(manual[manual.length - 1], target.rect, targetAnchor)) ? manual : undefined)
+    const pinned = fixed ?? pinnedManualRoute(edge, source, target, footprints)
     if (pinned) {
       record(id, source, target, pinned)
       continue

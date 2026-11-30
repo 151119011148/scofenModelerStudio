@@ -125,9 +125,10 @@ function diagramRoutingNodes(
   return positions.map((position) => {
     const shape = shapeOf(position.element.type)
     const variant = shapeVariantOf(position.element.type, position.style)
+    const { x, y, w, h } = diagramRouteRect(position)
     return {
       id: position.element.id,
-      rect: headers.get(position.element.id) ?? diagramRouteRect(position),
+      rect: headers.get(position.element.id) ?? { x, y, w, h },
       footprint: footprints.get(position.element.id),
       avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
     }
@@ -3743,9 +3744,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [baseRoutingNodes, diagramEdges, basePortLinks])
   const baseRoutes = useDiagramRoutes(canvasScope, committedRouting)
   const movingEdge = edgeDrag?.moved ? edgeDrag : null
-  const previewReference = (moving || movingEdge ? gestureRoutes.current : null) ?? baseRoutes
+  const previewReference = (moving || edgeDrag ? gestureRoutes.current : null) ?? baseRoutes
   const renderedRoutes = useMemo(() => {
-    if (routingNodes === baseRoutingNodes && !movingEdge && !pendingGeometry.routes.size) return baseRoutes.routes
+    if (routingNodes === baseRoutingNodes && !movingEdge && !pendingGeometry.routes.size) return previewReference.routes
     const edges = diagramEdges.map((edge): DiagramEdge => {
       if (movingEdge?.relationId === edge.id) {
         if (!movingEdge.endpoint) return { ...edge, fixed: movingEdge.points }
@@ -3755,7 +3756,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return fixed ? { ...edge, fixed } : edge
     })
     return previewDiagramRoutes({ nodes: routingNodes, edges: [...edges, ...portLinks] }, previewReference)
-  }, [routingNodes, baseRoutingNodes, movingEdge, pendingGeometry.routes, baseRoutes, previewReference, diagramEdges, portLinks])
+  }, [routingNodes, baseRoutingNodes, movingEdge, pendingGeometry.routes, previewReference, diagramEdges, portLinks])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
@@ -7649,8 +7650,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 激活条统一由 seqLayout 画——它们可能跨越多行，不能挂在某一条消息上。
    * 线型按 UML 规范的 messageSort：同步调用实心三角、异步开放箭头、信号/创建/删除/回复带构造型。
    */
-  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes })
-  useLayoutEffect(() => { edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes } })
+  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes })
+  useLayoutEffect(() => { edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes } })
   const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, from, to, source, target, selected: isSelected }) => {
     const sourceRect = source.rect
     const targetRect = target.rect
@@ -7767,7 +7768,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             if (!canEdit) return
             const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
             event.currentTarget.setPointerCapture(event.pointerId)
-            gestureRoutes.current = edgeActions.current.baseRoutes
+            gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
             setEdgeDrag({
               relationId: relation.id,
               segment: nearestRouteSegment([sEdge, ...route.slice(1, -1), tEdge], start),
@@ -7802,7 +7803,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               event.stopPropagation()
               event.currentTarget.setPointerCapture(event.pointerId)
               const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
-              gestureRoutes.current = edgeActions.current.baseRoutes
+              gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
               setEdgeDrag({
                 relationId: relation.id, endpoint, segment: 0, startX: start.x, startY: start.y,
                 orig: route, points: route, moved: false, sourceRect, targetRect,
