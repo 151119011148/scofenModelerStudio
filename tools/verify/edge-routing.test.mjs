@@ -165,3 +165,12 @@ test('user anchors stay on the selected sides and retain relative offsets after 
   assert.deepEqual(stale.at(-1), points.at(-1))
   legs(stale)
 })
+
+test('a table self-association clears the border even when a cached line shares the top edge', () => {
+  const table = box('table', 95, 90, 560, 186)
+  const cached = [{ x: 655, y: 120 }, { x: 675, y: 120 }, { x: 675, y: 90 },
+    { x: 75, y: 90 }, { x: 75, y: 114 }, { x: 95, y: 114 }]
+  const route = routeDiagramEdges([table], [{ id: 'loop', sourceId: 'table', targetId: 'table', cached }]).get('loop')
+  assert.notDeepEqual(route, cached)
+  assert(legs(route).every(leg => !leg.horizontal || leg.axis !== 90 || leg.high <= 95 || leg.low >= 655))
+})

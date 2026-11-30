@@ -36,6 +36,16 @@ function entersBox(segment: Segment, { x, y, w, h }: RouteRect, padding = 0) {
     && low < along + (horizontal ? w : h) + padding && high > along - padding
 }
 
+function followsBorder(segment: Segment, { x, y, w, h }: RouteRect) {
+  const { horizontal, axis, low, high } = segment
+  const border = horizontal ? y : x
+  const depth = horizontal ? h : w
+  const start = horizontal ? x : y
+  const end = start + (horizontal ? w : h)
+  return (Math.abs(axis - border) < 0.1 || Math.abs(axis - border - depth) < 0.1)
+    && Math.min(high, end) - Math.max(low, start) > 0.1
+}
+
 /** Distinguish a shared segment or apparent junction from a crossing through both lines. */
 function contact(a: Segment, b: Segment): 0 | 1 | 2 {
   if (a.horizontal === b.horizontal) {
@@ -145,6 +155,7 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
       candidate.score += leg.high - leg.low
       for (const box of boxes) {
         if (entersBox(leg, box)) candidate.hits += endpointBoxes.has(box) ? 2 : 1
+        else if (followsBorder(leg, box)) candidate.joins += 1
         else if (!endpointBoxes.has(box) && entersBox(leg, box, 4)) candidate.score += 45
       }
       for (const used of occupied) {
@@ -258,7 +269,8 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
     if (cached && !from.anchor && !to.anchor && clearsBoxes(cached, from.node, to.node, boxes)
       && anchorSpacing(cached[0], sourceAnchors) === ANCHOR_GAP
       && anchorSpacing(cached[cached.length - 1], targetAnchors) === ANCHOR_GAP
-      && segments(cached).every((leg) => occupied.every((used) => !contact(leg, used)))) {
+      && segments(cached).every((leg) => boxes.every(box => !followsBorder(leg, box))
+        && occupied.every(used => !contact(leg, used)))) {
       record(id, from.node, to.node, cached)
       continue
     }
