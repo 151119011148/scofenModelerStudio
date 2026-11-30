@@ -132,6 +132,8 @@ function diagramRoutingNodes(
 }
 
 const ROOT_KEY = '__root__'
+const CANVAS_PAPER = 'var(--canvas-paper)'
+const EXPORT_PAPER = '#ffffff'
 
 /** SysML 图框首页标签的图种色：九种图各取一个可辨识色相，边框统一中性色，避免满屏彩虹。 */
 const FRAME_KIND_COLORS: Record<string, string> = {
@@ -5368,7 +5370,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     rect.setAttribute('y', String(box.y))
     rect.setAttribute('width', String(box.w))
     rect.setAttribute('height', String(box.h))
-    rect.setAttribute('fill', window.getComputedStyle(svg).backgroundColor)
+    rect.setAttribute('fill', EXPORT_PAPER)
     const styleProps = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity',
       'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-family',
       'font-size', 'font-weight', 'text-anchor', 'dominant-baseline', 'letter-spacing', 'paint-order']
@@ -5378,14 +5380,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         return
       }
       const computed = window.getComputedStyle(live)
+      const usesCanvasPaper = live.getAttribute('fill') === CANVAS_PAPER
       let css = ''
       for (const prop of styleProps) {
-        const value = computed.getPropertyValue(prop)
+        const value = prop === 'fill' && usesCanvasPaper ? EXPORT_PAPER : computed.getPropertyValue(prop)
         if (value) {
           css += `${prop}:${value};`
         }
       }
       copy.setAttribute('style', css)
+      if (usesCanvasPaper) copy.setAttribute('fill', EXPORT_PAPER)
       const liveChildren = Array.from(live.children)
       const copyChildren = Array.from(copy.children)
       for (let index = 0; index < liveChildren.length; index += 1) {
@@ -5439,7 +5443,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (!context) {
         throw new Error('当前浏览器不支持 Canvas 2D')
       }
-      context.fillStyle = '#ffffff'
+      context.fillStyle = EXPORT_PAPER
       context.fillRect(0, 0, raster.width, raster.height)
       context.drawImage(image, 0, 0, raster.width, raster.height)
       const blob = await new Promise<Blob | null>((resolve) => raster.toBlob(resolve, 'image/png'))
@@ -7631,7 +7635,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         )}
         {lines.length > 0 && (
           <>
-            <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill="var(--canvas-paper)" opacity={0.92} />
+            <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill={CANVAS_PAPER} opacity={0.92} />
             {lines.map((line) => (
               <text
                 key={line.text}
@@ -7730,8 +7734,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           y={frame.y}
           width={frame.width}
           height={frame.height}
-          fill="var(--canvas-paper)"
-          fillOpacity={0.5}
+          fill={CANVAS_PAPER}
           stroke={focused ? '#1890ff' : border}
           strokeWidth={focused ? 2 : borderW}
         />
@@ -7779,7 +7782,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           y={fragment.y}
           width={fragment.width}
           height={fragment.height}
-          fill="var(--canvas-paper)"
+          fill={CANVAS_PAPER}
           fillOpacity={0.55}
           stroke={stroke}
           strokeWidth={focused ? 1.8 : 1.1}
@@ -9587,6 +9590,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           </div>
           <svg
             ref={svgRef}
+            data-framed={diagramFrame || seqLayout?.frame ? 'true' : undefined}
             className={`${relationTool ? 'linking' : ''}${panDrag ? ' panning' : ''}`.trim() || undefined}
             viewBox={viewBox}
             role="img"
@@ -9624,8 +9628,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   y={diagramFrame.y}
                   width={diagramFrame.w}
                   height={diagramFrame.h}
-                  fill="var(--canvas-paper)"
-                  fillOpacity={0.55}
+                  fill={CANVAS_PAPER}
                   stroke={diagramFrame.border}
                   strokeWidth={diagramFrame.borderW}
                 />
@@ -9801,7 +9804,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     <polygon points={arrow.points} fill={lineColor} stroke="none" />
                   )}
                   {style.arrow === 'hollow' && (
-                    <polygon points={arrow.points} fill="var(--canvas-paper)" stroke={lineColor} strokeWidth={1.4} />
+                    <polygon points={arrow.points} fill={CANVAS_PAPER} stroke={lineColor} strokeWidth={1.4} />
                   )}
                   {style.arrow === 'open' && (
                     <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
@@ -9814,7 +9817,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                         width={labelWidth}
                         height={labelSize + 4.5}
                         rx={3}
-                        fill="var(--canvas-paper)"
+                        fill={CANVAS_PAPER}
                         opacity={0.92}
                       />
                       <text x={midX} y={midY + labelSize / 3} textAnchor="middle" className="edge-label"

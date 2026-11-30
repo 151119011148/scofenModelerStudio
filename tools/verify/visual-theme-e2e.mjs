@@ -4,7 +4,7 @@
  *   2) 模型树 / 工具箱的元模型图标以成品 SVG <img> 渲染（icon-tile-asset）
  *   3) 成品 SVG 资源 HTTP 200（子路径前缀拼接正确），且确实有绘图内容
  *   4) 未命中映射的类型回退内联 Glyph，图标零缺失
- *   5) 页面无 console error / 无失败请求
+ *   5) 深色主题的编辑画布与白底导出，页面无 console error / 无失败请求
  *
  * 运行方式见 tools/verify/README.md：Chrome 必须与本脚本在同一次 Bash 调用内启动。
  * 本脚本只读，不写任何数据。
@@ -168,7 +168,7 @@ const decoded = await page.evaluate(`(()=>{const imgs=[...document.querySelector
  return {total:imgs.length,decoded:ok}})()`)
 check('成品 SVG 全部成功解码（HTTP 200 且合法）', decoded.total > 0 && decoded.decoded === decoded.total, JSON.stringify(decoded))
 
-console.log('[5] 无 console error / 资源加载失败')
+console.log('[5] 主题画布和导出')
 // 触发一次工具箱切换，确保图标密集区域都已渲染
 await page.evaluate(`(()=>{const t=[...document.querySelectorAll('.tb-tabs button')];if(t[1])t[1].click();return 1})()`)
 await sleep(600)
@@ -177,12 +177,14 @@ console.log(`    截图：${shot}`)
 
 const canvasColors = () => page.evaluate(`(() => {
   const canvas = document.querySelector('.canvas > svg')
+  const frame = canvas.querySelector('g[data-frame] > rect, .seq-frame > rect')
   const palette = [...canvas.querySelectorAll('rect, text, path, polygon, polyline, line, circle, ellipse, stop')]
+    .filter(element => element.getAttribute('fill') !== 'var(--canvas-paper)')
     .map(element => {
       const style = getComputedStyle(element)
       return [style.color, style.fill, style.stroke, style.stopColor]
     })
-  return { background: getComputedStyle(canvas).backgroundColor, palette }
+  return { background: getComputedStyle(canvas).backgroundColor, frame: frame ? getComputedStyle(frame).fill : null, palette }
 })()`)
 const lightCanvas = await canvasColors()
 const toolbarColor = () => page.evaluate('getComputedStyle(document.querySelector(".topbar .toolbar")).backgroundColor')
@@ -191,9 +193,62 @@ const toggleTheme = () => page.evaluate('document.querySelector(".topbar .theme-
 await toggleTheme()
 const darkCanvas = await canvasColors()
 check('深色主题切换工作台配色', await theme() === 'dark' && await toolbarColor() !== lightToolbar)
-check('深色主题保持画布白底和图形配色', lightCanvas.palette.length > 0
-  && darkCanvas.background === 'rgb(255, 255, 255)'
-  && JSON.stringify(darkCanvas) === JSON.stringify(lightCanvas))
+check('画布与图框按主题使用各自底色', lightCanvas.background === 'rgb(255, 255, 255)'
+  && lightCanvas.frame === 'rgb(255, 255, 255)'
+  && darkCanvas.background === 'rgb(220, 226, 234)'
+  && darkCanvas.frame === 'rgb(229, 233, 239)')
+check('主题切换保持图形和关系线配色', lightCanvas.palette.length > 0
+  && JSON.stringify(darkCanvas.palette) === JSON.stringify(lightCanvas.palette))
+
+const exported = await page.evaluate(`(async () => {
+  const createObjectURL = URL.createObjectURL
+  const click = HTMLAnchorElement.prototype.click
+  const objects = new Map()
+  const downloads = new Map()
+  URL.createObjectURL = (blob) => {
+    const url = createObjectURL.call(URL, blob)
+    objects.set(url, blob)
+    return url
+  }
+  HTMLAnchorElement.prototype.click = function () {
+    if (this.download && objects.has(this.href)) {
+      downloads.set(this.download.split('.').pop(), objects.get(this.href))
+    } else {
+      click.call(this)
+    }
+  }
+  try {
+    document.querySelector('button.tbi[title="导出当前图为 SVG"]').click()
+    ;[...document.querySelectorAll('.mb-btn')].find(button => button.textContent === '文件').click()
+    await new Promise(requestAnimationFrame)
+    ;[...document.querySelectorAll('.mb-entry')].find(button => button.textContent.trim() === '导出当前图为 PNG').click()
+    for (let i = 0; i < 100 && !downloads.has('png'); i++) await new Promise(resolve => setTimeout(resolve, 50))
+
+    const text = await downloads.get('svg')?.text()
+    const svg = new DOMParser().parseFromString(text ?? '', 'image/svg+xml').documentElement
+    const frame = svg.querySelector('g[data-frame] > rect, .seq-frame > rect')
+    const svgWhite = svg.firstElementChild?.getAttribute('fill') === '#ffffff' && frame?.getAttribute('fill') === '#ffffff'
+    const png = downloads.get('png')
+    if (!png || !frame) return { svgWhite, pngWhite: false }
+    const bitmap = await createImageBitmap(png)
+    const raster = document.createElement('canvas')
+    raster.width = bitmap.width
+    raster.height = bitmap.height
+    const context = raster.getContext('2d')
+    context.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    const [viewX, viewY] = svg.getAttribute('viewBox').split(/ +/).map(Number)
+    const frameX = Number(frame.getAttribute('x')) + Number(frame.getAttribute('width')) - 5
+    const frameY = Number(frame.getAttribute('y')) + Number(frame.getAttribute('height')) - 5
+    const isWhite = (x, y) => [...context.getImageData(x, y, 1, 1).data].every(channel => channel === 255)
+    return { svgWhite, pngWhite: isWhite(0, 0) && isWhite((frameX - viewX) * 2, (frameY - viewY) * 2) }
+  } finally {
+    URL.createObjectURL = createObjectURL
+    HTMLAnchorElement.prototype.click = click
+  }
+})()`, true)
+check('深色主题导出的 SVG 图面和留白均为白底', exported.svgWhite)
+check('深色主题导出的 PNG 图面和留白均为白底', exported.pngWhite)
 await toggleTheme()
 
 const realErrors = page.events.filter(e => !/favicon/i.test(e))

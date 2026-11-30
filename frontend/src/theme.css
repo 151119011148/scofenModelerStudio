@@ -77,6 +77,10 @@
 [data-theme="dark"] .topbar,
 [data-theme="dark"] .statusbar { border-color: var(--line); }
 [data-theme="dark"] .topbar .toolbar { background: var(--toolbar-bg); }
+[data-theme="dark"] .canvas > svg {
+  --canvas-viewport: #dce2ea;
+  --canvas-frame-paper: #e5e9ef;
+}
 [data-theme="dark"] .topbar .mb-drop button,
 [data-theme="dark"] .topbar .mb-entry { background: var(--surface); color: var(--text-2); }
 [data-theme="dark"] .topbar .mb-entry:is(:hover, .checked) { background: var(--row-alt-bg); color: var(--accent); }
