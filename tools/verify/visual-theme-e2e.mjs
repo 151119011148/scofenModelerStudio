@@ -4,7 +4,8 @@
  *   2) 模型树 / 工具箱的元模型图标以成品 SVG <img> 渲染（icon-tile-asset）
  *   3) 成品 SVG 资源 HTTP 200（子路径前缀拼接正确），且确实有绘图内容
  *   4) 未命中映射的类型回退内联 Glyph，图标零缺失
- *   5) 深色主题的编辑画布与白底导出，页面无 console error / 无失败请求
+ *   5) 浅色和深色主题的菜单、工作区控件文字对比度
+ *   6) 深色主题的编辑画布与白底导出，页面无 console error / 无失败请求
  *
  * 运行方式见 tools/verify/README.md：Chrome 必须与本脚本在同一次 Bash 调用内启动。
  * 本脚本只读，不写任何数据。
@@ -138,7 +139,7 @@ check('品牌文字反白', menubar.brand === 'rgb(255, 255, 255)', JSON.stringi
 // 浅蓝工具条不能被菜单行的反白规则带跑：白字画在 #ecf4ff 上几乎不可见。
 const readable = await page.evaluate(`(()=>{const c=(s)=>{const e=document.querySelector(s);return e?getComputedStyle(e).color:null};
  return {tbi:c('.topbar .tbi'),project:c('.project-switch'),treeTab:c('.tree-head-tab:not(.active)'),toolTab:c('.tb-tabs button:not(.active)')}})()`)
-const TEXT2 = 'rgb(95, 108, 136)'
+const TEXT2 = 'rgb(71, 90, 115)'
 check('工具图标按钮是深色而非隐形白字', readable.tbi === TEXT2, JSON.stringify(readable))
 check('项目选择器文字是深色而非隐形白字', readable.project === TEXT2, JSON.stringify(readable))
 check('左栏页签文字对比度提至 --text-2（约 5:1）', readable.treeTab === TEXT2, JSON.stringify(readable))
@@ -168,7 +169,46 @@ const decoded = await page.evaluate(`(()=>{const imgs=[...document.querySelector
  return {total:imgs.length,decoded:ok}})()`)
 check('成品 SVG 全部成功解码（HTTP 200 且合法）', decoded.total > 0 && decoded.decoded === decoded.total, JSON.stringify(decoded))
 
-console.log('[5] 主题画布和导出')
+const luminance = (color) => color.match(/[\d.]+/g).slice(0, 3).map((channel) => {
+  const value = Number(channel) / 255
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+}).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0)
+
+async function checkTextContrast(label, selector) {
+  const controls = await page.evaluate(`(() => [...document.querySelectorAll(${JSON.stringify(selector)})]
+    .filter(control => control.getClientRects().length > 0)
+    .map(control => {
+      let surface = control
+      while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement
+      return { label: control.textContent.trim() || control.tagName,
+        foreground: getComputedStyle(control).color, background: surface ? getComputedStyle(surface).backgroundColor : 'rgb(255, 255, 255)' }
+    }))()`)
+  const unreadable = controls.filter(({ foreground, background }) => {
+    const a = luminance(foreground) + 0.05
+    const b = luminance(background) + 0.05
+    return Math.max(a, b) / Math.min(a, b) < 4.5
+  })
+  check(label, controls.length > 0 && unreadable.length === 0, JSON.stringify(unreadable))
+}
+
+async function checkMenusAndWorkspace(themeName) {
+  await page.evaluate('document.querySelector(".mb-btn").click()')
+  await checkTextContrast(`${themeName}顶部菜单文字`, '.mb-entry, .mb-hint')
+  await page.evaluate('document.querySelector(".mb-btn").click()')
+  await page.evaluate('document.querySelector(".project-menu-button").click()')
+  const workspace = '.project-dialog'
+  check(`${themeName}项目工作区打开`, await waitFor(page, `!!document.querySelector('${workspace} nav button')`))
+  await checkTextContrast(`${themeName}项目工作区标签与关闭按钮`, `${workspace} nav button, ${workspace} header button`)
+  await checkTextContrast(`${themeName}项目工作区对象链接`, `${workspace} input[readonly]`)
+  await checkTextContrast(`${themeName}项目工作区批注控件`, `${workspace} textarea, ${workspace} .project-primary`)
+  await checkTextContrast(`${themeName}项目工作区筛选框`, `${workspace} select`)
+  await page.evaluate(`document.querySelector('${workspace} > header button').click()`)
+}
+
+console.log('[5] 深浅主题的菜单与项目工作区')
+await checkMenusAndWorkspace('浅色主题')
+
+console.log('[6] 主题画布和导出')
 // 触发一次工具箱切换，确保图标密集区域都已渲染
 await page.evaluate(`(()=>{const t=[...document.querySelectorAll('.tb-tabs button')];if(t[1])t[1].click();return 1})()`)
 await sleep(600)
@@ -199,6 +239,7 @@ check('画布与图框按主题使用各自底色', lightCanvas.background === '
   && darkCanvas.frame === 'rgb(229, 233, 239)')
 check('主题切换保持图形和关系线配色', lightCanvas.palette.length > 0
   && JSON.stringify(darkCanvas.palette) === JSON.stringify(lightCanvas.palette))
+await checkMenusAndWorkspace('深色主题')
 
 const exported = await page.evaluate(`(async () => {
   const createObjectURL = URL.createObjectURL
