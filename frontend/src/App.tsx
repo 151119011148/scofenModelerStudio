@@ -56,14 +56,14 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlGlyph, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, SWIMLANE_HEADER, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
-import { fieldStackLayout, fieldStackObstacles, fieldStacks } from './fieldStacks'
+import { fieldStackLayout, fieldStacks } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
-import { appearanceOf, CANVAS_GRADIENTS, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
-import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
+import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
+import { renderDiagramNode } from './DiagramNode'
 import {
   layoutSequence, messageSortStyle, nextMessageOrder, reorderMessages, reorderMessagesTo,
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
@@ -95,7 +95,15 @@ import { StylePanel } from './StylePanel'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition } from './customTypes'
 import {
-  alignAnchor, alignX, colorOr, dashArray, frameEnabledOf, frameStyleOf,
+  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions,
+  diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
+} from './diagramGeometry'
+import {
+  moveDocTab, openDocTab, readWorkspaceTabs, saveWorkspaceTabs, tabKey, togglePin, validTabs,
+  type DiagramJump, type DocTab,
+} from './workspaceTabs'
+import {
+  colorOr, dashArray, frameEnabledOf, frameStyleOf,
   numberValue, relationStyleOf, shapeOptions, shapeVariantOf,
 } from './diagramStyle'
 
@@ -107,36 +115,10 @@ const EMPTY_MODEL: ModelSnapshot = {
   notations: [],
 }
 
+const TABLE_VIEW_IDS = new Set<string>(TABLE_VIEWS.map(({ id }) => id))
+
 const FALLBACK_CANVAS = { maxX: 10000, maxY: 10000, width: 640, height: 420 }
 const FALLBACK_NODE = { width: 168, height: 84 }
-function diagramRouteRect(position: RouteRect & { element: ModelElement }): RouteRect {
-  const shape = shapeOf(position.element.type)
-  if (shape === 'interface') return interfaceCircleBox(position)
-  if (shape !== 'port' && shape !== 'flowport') return position
-  const size = METRICS.portSize
-  return { x: position.x + (position.w - size) / 2, y: position.y + (position.h - size) / 2, w: size, h: size }
-}
-
-function diagramRoutingNodes(
-  kind: string,
-  positions: (RouteRect & { element: ModelElement; style: StyleMap })[],
-): RoutingNode[] {
-  const stacks = fieldStacks(kind, positions)
-  const footprints = fieldStackObstacles(stacks)
-  const headers = new Map(stacks.map(({ header, bounds }) => [header.element.id, bounds]))
-  return positions.map((position) => {
-    const shape = shapeOf(position.element.type)
-    const variant = shapeVariantOf(position.element.type, position.style)
-    const { x, y, w, h } = diagramRouteRect(position)
-    return {
-      id: position.element.id,
-      rect: headers.get(position.element.id) ?? { x, y, w, h },
-      footprint: footprints.get(position.element.id),
-      avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
-    }
-  })
-}
-
 const ROOT_KEY = '__root__'
 const CANVAS_PAPER = 'var(--canvas-paper)'
 const EXPORT_PAPER = '#ffffff'
@@ -388,7 +370,7 @@ interface TreeActions {
   selectElement: (id: string) => void
   selectExtensionElement: (id: string) => void
   selectRelation: (id: string) => void
-  activateDiagram: (id: string, withTab: boolean) => void
+  activateDiagram: (id: string) => void
   /** 双击「图类型」节点：用该类型建一张图并打开（已有同类型的图则直接打开）。 */
   openDiagramOfType: (id: string) => void
   addElementToDiagram: (diagramId: string, elementId: string) => void
@@ -593,13 +575,13 @@ const TreeRow = memo(function TreeRow(props: TreeRowProps) {
         data-tree-id={diagram.id}
         style={indent}
         title={t('图 · 点击切换 · 可接收拖入的元素')}
-        onClick={() => actions.activateDiagram(diagram.id, true)}
+        onClick={() => actions.activateDiagram(diagram.id)}
         onContextMenu={(event) => actions.openMenu(event, { kind: 'diagram', id: diagram.id })}
         role="button"
         tabIndex={0}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
-            actions.activateDiagram(diagram.id, false)
+            actions.activateDiagram(diagram.id)
           }
         }}
         onDragOver={(event) => {
@@ -720,6 +702,7 @@ type MenuTarget =
   /** 关系也是模型对象：树上高亮后在关系行显示持久选中态。 */
   | { kind: 'relation'; id: string }
   | { kind: 'root'; id: null }
+  | { kind: 'tab'; id: string }
   | { kind: 'reference'; id: string; objectKind: RevealKind; removal?: ReferenceRemoval }
 
 interface ContextMenuState {
@@ -784,11 +767,6 @@ interface ClipboardSnapshot {
   relationships: Relationship[]
   notations: { elementId: string; x: number; y: number; w: number; h: number }[]
 }
-
-type CanvasPosition = RouteRect & { element: ModelElement; style: StyleMap }
-const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
-type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]
-type InterfaceNamePlacement = 'above' | 'below' | InterfaceNameCorner
 
 type CanvasNodeRenderer = (position: CanvasPosition, selected: boolean, multiSelected: boolean,
   isLinkSource: boolean, dragging: boolean, interfaceNamePlacement: InterfaceNamePlacement) => ReactNode
@@ -875,16 +853,6 @@ interface ImportDialogState {
   semanticName: string
   sidecar: string
   sidecarName: string
-}
-
-/**
- * 画布上方的文档标签：一张图或一个对象各占一个标签页，对齐桌面建模器的多文档交互。
- * 图标签切换画布内容；对象标签只切换属性窗口的编辑对象，画布保持当前图。
- */
-interface DocTab {
-  /** view = 需求表 / 通用表 / 通用矩阵等模型数据表视图（不占 DiagramKind）。 */
-  kind: 'diagram' | 'element' | 'view'
-  id: string
 }
 
 /** 顶部菜单栏里的一条命令；`separator` 渲染为分隔线。 */
@@ -1205,7 +1173,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const overview = projectOverview?.project === activeProjectId ? projectOverview.value : null
   const activeGrant = overview?.grant ?? workspace?.spaces.flatMap(space => space.projects).find(project => project.id === activeProjectId)?.grant
   const noAccessibleProjects = workspace?.currentProjectId === ''
-  const canEdit = activeGrant?.canEdit === true
+  const [presentation, setPresentation] = useState(false)
+  const didEnterFullscreen = useRef(false)
+  const [legendOpen, setLegendOpen] = useState(false)
+  const [legendFilter, setLegendFilter] = useState<{ diagram: string; key: string } | null>(null)
+  const legendKey = legendFilter?.diagram === activeDiagramId ? legendFilter.key : null
+  const canEdit = activeGrant?.canEdit === true && !presentation && !legendKey
   const canExport = activeGrant?.canExport === true
   const canImport = activeGrant?.canImport === true
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
@@ -1219,6 +1192,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // ── 桌面建模器式外壳：菜单栏 / 文档标签 / 左栏三视图 / 缩放状态栏 ──
   /** 已打开的文档标签（图 + 对象），顺序即标签顺序。 */
   const [tabs, setTabs] = useState<DocTab[]>([])
+  const [restoredProject, setRestoredProject] = useState<string | null>(null)
+  const [recentDiagrams, setRecentDiagrams] = useState<string[]>([])
+  const [diagramJump, setDiagramJump] = useState<DiagramJump>('new')
+  const draggedTab = useRef<string | null>(null)
+  const canvasRef = useRef<HTMLElement | null>(null)
   /** 左栏视图：项目（包树）/ 图表（按图类型）/ 模型库（扩展包与元类构造型）。 */
   const [leftTab, setLeftTab] = useState<'project' | 'charts' | 'tables' | 'library'>('project')
   /** 图表页按图类型分组后，被折叠的类型集合：偏好落 localStorage，刷新后保持。 */
@@ -1909,43 +1887,45 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const frameEnabled = frameEnabledOf(activeDiagramObj, frameDefaultOpen)
   const frameStyle = frameStyleOf(activeDiagramObj)
 
-  // 模型装载完成后默认激活第一张图
+  const workspaceReady = !noAccessibleProjects && model !== EMPTY_MODEL && modelProjectRef.current === activeProjectId
+  useLayoutEffect(() => {
+    if (!workspaceReady || restoredProject === activeProjectId) return
+    const saved = readWorkspaceTabs(session.user.username, activeProjectId)
+    const first = model.diagrams[0]
+    const kept = saved ? validTabs(saved.tabs, model, TABLE_VIEW_IDS)
+      : (first ? [{ kind: 'diagram' as const, id: first.id }] : [])
+    const active = kept.find(tab => tabKey(tab) === saved?.active) ?? kept[0]
+    const diagramId = active?.kind === 'diagram' ? active.id
+      : kept.find(tab => tab.kind === 'diagram' && tab.id === saved?.diagramId)?.id
+        ?? kept.find(tab => tab.kind === 'diagram')?.id ?? ''
+    const diagramIds = new Set(model.diagrams.map(({ id }) => id))
+    setTabs(kept)
+    setActiveDiagramId(diagramId)
+    setActiveViewId(active?.kind === 'view' ? active.id as TableViewId : '')
+    setSelectedId(active?.kind === 'element' ? active.id : null)
+    setSelectedDiagramId(active?.kind === 'diagram' ? active.id : null)
+    setSelectedRelationId(null)
+    setRecentDiagrams(saved?.recent.filter(id => diagramIds.has(id)) ?? [])
+    setDiagramJump(saved?.jump ?? 'new')
+    setRestoredProject(activeProjectId)
+  }, [workspaceReady, restoredProject, activeProjectId, model, session.user.username, setSelectedId, setSelectedDiagramId, setSelectedRelationId])
+
   useEffect(() => {
-    if (activeDiagramId === '' && model.diagrams.length > 0) {
-      setActiveDiagramId(model.diagrams[0].id)
+    if (!workspaceReady || restoredProject !== activeProjectId) return
+    setTabs(previous => validTabs(previous, model, TABLE_VIEW_IDS))
+    if (activeDiagramId && !model.diagrams.some(({ id }) => id === activeDiagramId)) {
+      setActiveDiagramId(tabs.find(tab => tab.kind === 'diagram' && model.diagrams.some(({ id }) => id === tab.id))?.id ?? '')
+      setSelectedDiagramId(null)
     }
-  }, [activeDiagramId, model.diagrams])
-
-  // 从模型树 / 图表视图直接切图时，同样要退出表格视图，避免画布被数据表遮住。
-  useEffect(() => {
-    setActiveViewId('')
-  }, [activeDiagramId])
-
-  // 当前图必须有对应标签：从模型树、图表视图或菜单切图时自动补一个标签页。
-  useEffect(() => {
-    if (!activeDiagramId) {
-      return
-    }
-    setTabs((previous) => (
-      previous.some((tab) => tab.kind === 'diagram' && tab.id === activeDiagramId)
-        ? previous
-        : [...previous, { kind: 'diagram', id: activeDiagramId }]
-    ))
-  }, [activeDiagramId])
-
-  // 标签自愈：切项目、删图、删元素后，悬空的标签自动消失（内容不变时保持原数组，避免多余重渲染）。
-  useEffect(() => {
-    setTabs((previous) => {
-      const kept = previous.filter((tab) => (
-        tab.kind === 'view'
-          ? TABLE_VIEWS.some((item) => item.id === tab.id)
-          : tab.kind === 'diagram'
-            ? model.diagrams.some((diagram) => diagram.id === tab.id)
-            : model.elements.some((element) => element.id === tab.id)
-      ))
-      return kept.length === previous.length ? previous : kept
+    // 活动图不存在时清理访问历史；也处理远端删除和项目整包替换。
+    setRecentDiagrams(previous => {
+      const valid = previous.filter(id => model.diagrams.some(diagram => diagram.id === id))
+      if (activeDiagramId && model.diagrams.some(({ id }) => id === activeDiagramId) && valid[0] !== activeDiagramId) {
+        return [activeDiagramId, ...valid.filter(id => id !== activeDiagramId)].slice(0, 12)
+      }
+      return valid.length === previous.length ? previous : valid
     })
-  }, [model.diagrams, model.elements])
+  }, [workspaceReady, restoredProject, activeProjectId, model.diagrams, model.elements, activeDiagramId, tabs, setSelectedDiagramId])
 
   // 新项目的视口由首张图的自动适应初始化。
   useEffect(() => {
@@ -1977,30 +1957,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [activeDiagramKind, activeSpec])
 
 
-  // 激活图被删除后回退到第一张
-  useEffect(() => {
-    if (activeDiagramId !== '' && !model.diagrams.some((d) => d.id === activeDiagramId)) {
-      setActiveDiagramId(model.diagrams[0]?.id ?? '')
-      setSelectedDiagramId(null)
-    }
-  }, [activeDiagramId, model.diagrams])
-
   // 元素 / 图与关系是互斥选择：选中元素或图时自动放开关系，避免属性窗口停留在已取消的对象上。
   useEffect(() => {
     if (selectedId || selectedDiagramId) {
       setSelectedRelationId(null)
     }
   }, [selectedId, selectedDiagramId])
-
-  const setActiveByKind = useCallback(
-    (kind: string) => {
-      const found = model.diagrams.find((item) => item.kind === kind)
-      if (found) {
-        setActiveDiagramId(found.id)
-      }
-    },
-    [model.diagrams],
-  )
 
   /**
    * 类型码索引：`code` 与 `uml` 的小写形式都映到规范 code。
@@ -2677,11 +2639,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ? `diagram:${activeDiagramId}`
         : ''
 
-  const openTab = useCallback((tab: DocTab) => {
-    setTabs((previous) => (
-      previous.some((item) => item.kind === tab.kind && item.id === tab.id) ? previous : [...previous, tab]
-    ))
-  }, [])
+  useLayoutEffect(() => {
+    if (!workspaceReady || restoredProject !== activeProjectId) return
+    saveWorkspaceTabs(session.user.username, activeProjectId, {
+      tabs, active: activeTabKey, diagramId: activeDiagramId, recent: recentDiagrams, jump: diagramJump,
+    })
+  }, [workspaceReady, restoredProject, session.user.username, activeProjectId,
+    tabs, activeTabKey, activeDiagramId, recentDiagrams, diagramJump])
+
+  const jumpToDiagram = useCallback((id: string, mode = diagramJump) => {
+    const replace = mode === 'replace' && !activeViewId && activeDiagramId ? `diagram:${activeDiagramId}` : undefined
+    setTabs(previous => openDocTab(previous, { kind: 'diagram', id }, replace))
+    setActiveDiagramId(id)
+    setActiveViewId('')
+  }, [activeDiagramId, activeViewId, diagramJump])
 
   const activateTab = useCallback((tab: DocTab) => {
     if (tab.kind === 'view') {
@@ -2702,10 +2673,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 打开（或复用）一张表格 / 矩阵视图；与图标签并列，切走再切回保留筛选状态。 */
   const openTableView = useCallback((id: TableViewId) => {
-    const tab: DocTab = { kind: 'view', id }
-    setTabs((previous) => (
-      previous.some((item) => item.kind === 'view' && item.id === id) ? previous : [...previous, tab]
-    ))
+    setTabs(previous => openDocTab(previous, { kind: 'view', id }))
     setActiveViewId(id)
     setMenu(null)
   }, [])
@@ -2715,18 +2683,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 对象标签关闭只需放开属性窗口的选择，画布不动。
    */
   const closeTab = (target: DocTab) => {
-    const index = tabs.findIndex((tab) => tab.kind === target.kind && tab.id === target.id)
-    if (index < 0) {
-      return
-    }
+    const index = tabs.findIndex(tab => tabKey(tab) === tabKey(target))
+    if (index < 0 || tabs[index].pinned) return
     const next = tabs.filter((_, position) => position !== index)
     setTabs(next)
-    const wasActive = target.kind === 'diagram' ? target.id === activeDiagramId
-      : target.kind === 'view' ? target.id === activeViewId
-        : target.id === selectedId
-    if (!wasActive) {
-      return
+    if (target.kind === 'diagram' && target.id === activeDiagramId) {
+      setActiveDiagramId(next.find(tab => tab.kind === 'diagram')?.id ?? '')
+      setSelectedDiagramId(null)
     }
+    if (tabKey(target) !== activeTabKey) return
     if (target.kind === 'element') {
       setSelectedId(null)
       return
@@ -2744,10 +2709,49 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
   }
 
-  const closeOtherTabs = (keep: DocTab) => {
-    setTabs([keep])
-    activateTab(keep)
+  const closeOtherTabs = (keep?: DocTab) => {
+    const next = tabs.filter(tab => tab.pinned || (keep && tabKey(tab) === tabKey(keep)))
+    const fallback = keep ?? next.find(tab => tabKey(tab) === activeTabKey) ?? next[0]
+    setTabs(next)
+    if (!next.some(tab => tab.kind === 'diagram' && tab.id === activeDiagramId)) {
+      setActiveDiagramId(next.find(tab => tab.kind === 'diagram')?.id ?? '')
+      setSelectedDiagramId(null)
+    }
+    if (fallback) activateTab(fallback)
+    else {
+      setActiveViewId('')
+      setSelectedId(null)
+      setSelectedDiagramId(null)
+      setSelectedRelationId(null)
+    }
   }
+
+  const openTabMenu = (event: ReactMouseEvent, tab: DocTab) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenu({
+      x: Math.max(0, Math.min(event.clientX, window.innerWidth - 230)),
+      y: Math.max(0, Math.min(event.clientY, window.innerHeight - 180)),
+      target: { kind: 'tab', id: tabKey(tab) },
+    })
+  }
+
+  const exitPresentation = useCallback(() => {
+    setPresentation(false)
+    if (document.fullscreenElement === canvasRef.current) void document.exitFullscreen?.().catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement === canvasRef.current) didEnterFullscreen.current = true
+      else if (didEnterFullscreen.current) {
+        didEnterFullscreen.current = false
+        setPresentation(false)
+      }
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
+  }, [])
 
   /** 属性原始值（未经文本化）：引用型属性在这里拿到的是元素 id 或 id 数组。 */
   const propertyRaw = (spec: PropertySpec): unknown => {
@@ -3586,34 +3590,36 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return model.elements.filter((element) => ids.has(element.id))
   }, [model.elements, activeDiagramObj])
 
-  const basePositions = useMemo(() => {
-    const paintOrder = (element: ModelElement, style: StyleMap) => {
-      const variant = shapeVariantOf(element.type, style)
-      if (variant === 'layer' || isBackdropShape(shapeOf(element.type))) return 0
-      return variant === 'container' ? 1 : 2
+  const selectLegendElements = (ids: string[]) => {
+    setSelectedIds(new Set(ids))
+    setSelectedId(ids[0] ?? null)
+    setSelectedDiagramId(null)
+    setSelectedRelationId(null)
+    setTreeElementSelectionId(null)
+  }
+
+  const legendEntries = useMemo(() => {
+    const entries = new Map<string, { label: string; type?: string; ids: string[] }>()
+    const add = (key: string, label: string, id: string, type?: string) => {
+      const entry = entries.get(key)
+      if (entry) entry.ids.push(id)
+      else entries.set(key, { label, type, ids: [id] })
     }
-    const byElement = new Map(
-      model.notations
-        .filter((notation) => notation.diagramId === activeDiagramId)
-        .map((notation) => [notation.elementId, notation]),
-    )
-    return visibleElements.map((element, index) => {
-      const notation = byElement.get(element.id)
-      const glyph = controlSizeOf(element.type)
-      const oldW = notation?.width ?? nodeSize.width
-      const oldH = notation?.height ?? nodeSize.height
-      // 控制节点图形用规范尺寸；旧的大框记法按中心居中收缩，图形不会漂到旧框角落。
-      const baseX = (notation?.x ?? 36 + (index % 3) * 196) + (glyph && notation ? (oldW - glyph.w) / 2 : 0)
-      const baseY = (notation?.y ?? 36 + Math.floor(index / 3) * 128) + (glyph && notation ? (oldH - glyph.h) / 2 : 0)
-      return { element, x: baseX, y: baseY,
-        w: glyph?.w ?? oldW,
-        h: glyph?.h ?? oldH,
-        // 记法样式（字号 / 颜色 / 线型）由服务端保存，渲染时逐节点取出。
-        style: notation?.style ?? {},
+    for (const element of visibleElements) {
+      const type = codeOf(element.type)
+      add('type:' + type, typeLabel(type), element.id, type)
+      for (const stereotype of new Set(element.stereotypes)) {
+        add('stereotype:' + stereotype, `«${elementById.get(stereotype)?.name ?? stereotype}»`, element.id)
       }
-    // 垫底形状（泳道、生命线）先画：SVG 后画的盖在先画的上面，不透明底必须垫在动作/消息之下。
-    }).sort((a, b) => paintOrder(a.element, a.style) - paintOrder(b.element, b.style))
-  }, [visibleElements, model.notations, activeDiagramId, nodeSize.width, nodeSize.height])
+    }
+    return entries
+  }, [visibleElements, codeOf, typeLabel, elementById, locale])
+  const legendMatches = useMemo(() => legendKey ? new Set(legendEntries.get(legendKey)?.ids ?? []) : null, [legendKey, legendEntries])
+  const passesLegend = (id: string) => !legendMatches || legendMatches.has(id)
+  const legendAllowsRelation = ({ sourceId, targetId }: Relationship) => passesLegend(sourceId) && passesLegend(targetId)
+
+  const basePositions = useMemo(() => diagramPositions(visibleElements, model.notations, activeDiagramId, nodeSize),
+    [visibleElements, model.notations, activeDiagramId, nodeSize])
 
   const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
   useLayoutEffect(() => {
@@ -3623,7 +3629,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     gestureRoutes.current = null
     setDrag(null)
     setEdgeDrag(null)
-  }, [canvasScope, activeViewId])
+    setLegendOpen(false)
+    setLegendFilter(null)
+    exitPresentation()
+  }, [canvasScope, activeViewId, exitPresentation])
   const pendingGeometry = useMemo(() => {
     const positions = new Map<string, RoutePoint>()
     const routes = new Map<string, RoutePoint[]>()
@@ -3696,29 +3705,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   )
 
   const basePositionById = useMemo(() => new Map(basePositions.map(item => [item.element.id, item])), [basePositions])
-  const ownershipRelations = useMemo(() => {
-    const links = new Set<string>()
-    for (const { sourceId, targetId } of model.relationships) {
-      if (basePositionById.get(sourceId)?.element.ownerId === targetId) links.add(sourceId)
-      if (basePositionById.get(targetId)?.element.ownerId === sourceId) links.add(targetId)
-    }
-    return links
-  }, [model.relationships, basePositionById])
-  const detachedPorts = useCallback((items: CanvasPosition[], byId: Map<string, CanvasPosition>) =>
-    items.flatMap((position): DiagramEdge[] => {
-      const { element } = position
-      const shape = shapeOf(element.type)
-      if ((shape !== 'port' && shape !== 'flowport') || !element.ownerId || ownershipRelations.has(element.id)) return []
-      const owner = byId.get(element.ownerId)
-      if (!owner) return []
-      const port = diagramRouteRect(position)
-      const detached = port.x > owner.x + owner.w || port.x + port.w < owner.x
-        || port.y > owner.y + owner.h || port.y + port.h < owner.y
-      return detached ? [{ id: '\u0000port:' + element.id, sourceId: element.ownerId, targetId: element.id }] : []
-    }), [ownershipRelations])
-  const basePortLinks = useMemo(() => detachedPorts(basePositions, basePositionById), [detachedPorts, basePositions, basePositionById])
-  const portLinks = useMemo(() => positions === basePositions ? basePortLinks : detachedPorts(positions, positionById),
-    [positions, basePositions, basePortLinks, detachedPorts, positionById])
+  const ownershipRelations = useMemo(() => ownershipLinksFor(basePositionById, model.relationships), [basePositionById, model.relationships])
+  const basePortLinks = useMemo(() => detachedDiagramPorts(basePositions, basePositionById, ownershipRelations),
+    [basePositions, basePositionById, ownershipRelations])
+  const portLinks = useMemo(() => positions === basePositions ? basePortLinks : detachedDiagramPorts(positions, positionById, ownershipRelations),
+    [positions, basePositions, basePortLinks, positionById, ownershipRelations])
 
   const baseRoutingNodes = useMemo(() => diagramRoutingNodes(activeDiagramKind, basePositions), [activeDiagramKind, basePositions])
   const routingNodes = useMemo(() => positions === basePositions ? baseRoutingNodes : diagramRoutingNodes(activeDiagramKind, positions),
@@ -3728,26 +3719,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     basePositionById.has(relation.sourceId) && basePositionById.has(relation.targetId)
     && !seqMessageIds.has(relation.id) && !isLaneMembershipRelation(relation.type, activeDiagramKind)),
     [model.relationships, basePositionById, activeDiagramKind, seqMessageIds])
-  const diagramEdges = useMemo(() => {
-    const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
-    return visibleRelations.flatMap((relation): DiagramEdge[] => {
-      const source = byId.get(relation.sourceId)
-      const target = byId.get(relation.targetId)
-      if (!source || !target) return []
-      const stored = readRoute(relation.properties, activeDiagramId)
-      const sourceAnchor = stored?.[0].anchor
-      const targetAnchor = stored?.at(-1)?.anchor
-      const adjusted = stored && !sourceAnchor && !targetAnchor && !routeAnchored(stored, source, target)
-        ? reattachRoute(stored, source, target) : stored
-      return [{
-        id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId,
-        straight: relationStyleOf(relation, activeDiagramId).lineRouting === 'straight',
-        manual: adjusted ?? undefined,
-        cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
-        sourceAnchor, targetAnchor,
-      }]
-    })
-  }, [activeDiagramId, baseRoutingNodes, visibleRelations])
+  const diagramEdges = useMemo(() => diagramEdgesFor(visibleRelations, activeDiagramId, baseRoutingNodes),
+    [visibleRelations, activeDiagramId, baseRoutingNodes])
   const committedRouting = useMemo(() => ({ nodes: baseRoutingNodes, edges: [...diagramEdges, ...basePortLinks] }),
     [baseRoutingNodes, diagramEdges, basePortLinks])
   const baseRoutes = useDiagramRoutes(canvasScope, committedRouting)
@@ -3777,37 +3750,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const labelPositions = useMemo(() => placeRelationshipLabels(edgeLabels,
     baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes),
   [edgeLabels, baseRoutingNodes, baseRoutes.routes])
-  const interfaceNamePlacements = useMemo(() => {
-    const above = new Set<string>()
-    const below = new Set<string>()
-    const usedCorners = new Map<string, Set<InterfaceNameCorner>>()
-    const addEnd = (id: string, point: RoutePoint, next: RoutePoint) => {
-      const position = basePositionById.get(id)
-      if (!position || shapeOf(position.element.type) !== 'interface') return
-      const box = interfaceCircleBox(position)
-      const side = nearestRouteAnchor(point, box).side
-      if (side === 'top') above.add(id)
-      if (side === 'bottom') below.add(id)
-      const radius = box.w / 2
-      const dx = next.x - (box.x + radius)
-      const dy = next.y - (box.y + radius)
-      if (Math.abs(dx) > radius && Math.abs(dy) > radius) {
-        const corner = dx > 0 ? (dy > 0 ? 'lowerRight' : 'upperRight') : (dy > 0 ? 'lowerLeft' : 'upperLeft')
-        const occupied = usedCorners.get(id) ?? new Set<InterfaceNameCorner>()
-        occupied.add(corner)
-        usedCorners.set(id, occupied)
-      }
-    }
-    for (const relation of visibleRelations) {
-      const route = baseRoutes.routes.get(relation.id)
-      if (!route || route.length < 2) continue
-      addEnd(relation.sourceId, route[0], route[1])
-      addEnd(relation.targetId, route[route.length - 1], route[route.length - 2])
-    }
-    return new Map<string, InterfaceNamePlacement>([...below].map(id => [id, above.has(id)
-      ? INTERFACE_NAME_CORNERS.find(corner => !usedCorners.get(id)?.has(corner)) ?? 'below'
-      : 'above']))
-  }, [basePositionById, baseRoutes.routes, visibleRelations])
+  const interfaceNamePlacements = useMemo(() => interfaceNamePlacementsOf(basePositionById, baseRoutes.routes, visibleRelations),
+    [basePositionById, baseRoutes.routes, visibleRelations])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
@@ -3920,6 +3864,31 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setZoom(next)
     setPan({ x: left - (viewportWidth / next - width) / 2, y: top - padding / next })
   }, [drawingBounds, viewportWidth, viewportHeight])
+
+  const enterPresentation = () => {
+    if (!activeDiagramObj || activeViewId || busy) return
+    setMenubarOpen(null)
+    setMenu(null)
+    setQuickMenu(null)
+    closeSearch()
+    setLegendOpen(false)
+    setRelationTool(null)
+    setRelationSource(null)
+    setMarquee(null)
+    setDrag(null)
+    setEdgeDrag(null)
+    setSeqDrag(null)
+    if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
+    nudgeTimer.current = null
+    setNudge(null)
+    selectLegendElements([])
+    setPresentation(true)
+    void canvasRef.current?.requestFullscreen?.().catch(() => undefined)
+  }
+
+  useLayoutEffect(() => {
+    if (presentation) fitCanvas()
+  }, [presentation, fitCanvas])
 
   // 排布写完坐标才缩放：模型是异步刷回来的，先立个牌子，等新记法渲染出来再适应窗口。
   const fitAfterLayout = useRef(false)
@@ -4978,7 +4947,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const selectAllInDiagram = () => {
     const ids = positions
-      .filter((item) => !isBackdropShape(shapeOf(item.element.type))
+      .filter((item) => passesLegend(item.element.id) && !isBackdropShape(shapeOf(item.element.type))
         && !(seqLayout?.frame && seqLayout.frame.element.id === item.element.id)
         && !seqFragmentIds.has(item.element.id))
       .map((item) => item.element.id)
@@ -5076,6 +5045,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return tag === 'input' || tag === 'textarea' || tag === 'select' || node.isContentEditable
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (projectPanel) return
+      if (presentation) {
+        if (event.key === 'Escape') exitPresentation()
+        return
+      }
       // Ctrl/⌘+K 全局搜索：在输入框里也生效（覆盖浏览器默认地址栏搜索）。
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -5169,7 +5143,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const wantsRedo = key === 'y' || (key === 'z' && event.shiftKey)
       if (wantsUndo || wantsRedo) {
         event.preventDefault()
-        if (busy) {
+        if (busy || !canEdit) {
           return
         }
         if (wantsUndo) {
@@ -5204,7 +5178,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, propDialog, moveMessage, selectedRelationId,
     marquee, selectedIds, selectedId, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, copySelection, pasteClipboard,
-    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch])
+    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
   const addToCurrentDiagram = async (elementId: string) => {
     if (!activeDiagramId) {
@@ -5352,7 +5326,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     if (diagram.elementIds.includes(elementId)) {
-      setActiveDiagramId(diagramId)
+      jumpToDiagram(diagramId)
       setSelectedId(elementId)
       say('「{element}」已在「{diagram}」中，已切换到该图', { element: element.name, diagram: diagram.name })
       return
@@ -5362,7 +5336,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const y = Math.round(clamp(36 + Math.floor(placed / 3) * 128, 0, canvas.maxY))
     const ok = await runCommand('ADD_TO_DIAGRAM', { diagramId, elementId, x, y })
     if (ok) {
-      setActiveDiagramId(diagramId)
+      jumpToDiagram(diagramId)
       setSelectedId(elementId)
       setSelectedDiagramId(null)
       setExpanded((previous) => new Set(previous).add(diagramId))
@@ -5372,7 +5346,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const locateInDiagram = (elementId: string) => {    const diagram = model.diagrams.find((item) => item.elementIds.includes(elementId))
     if (diagram) {
-      setActiveDiagramId(diagram.id)
+      jumpToDiagram(diagram.id)
       setSelectedId(elementId)
       say('已定位到「{diagram}」', { diagram: diagram.name })
     } else {
@@ -5400,9 +5374,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!diagram) {
       return
     }
-    setActiveViewId('')
-    setActiveDiagramId(diagram.id)
-    openTab({ kind: 'diagram', id: diagram.id })
+    jumpToDiagram(diagram.id)
     const notation = model.notations.find((item) => item.diagramId === diagram.id && item.elementId === elementId)
     if (notation) {
       positionedDiagram.current = JSON.stringify([activeProjectId, diagram.id])
@@ -5429,9 +5401,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       focusElementInDiagram(reference.id, diagram.id)
       return
     }
-    setActiveViewId('')
-    setActiveDiagramId(diagram.id)
-    openTab({ kind: 'diagram', id: diagram.id })
+    jumpToDiagram(diagram.id)
     selectOnTree(reference)
     if (reference.kind === 'relation') {
       const relation = relationById.get(reference.id)
@@ -5457,7 +5427,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     if (result.kind === 'diagram') {
-      activateTreeDiagram(result.id, true)
+      activateTreeDiagram(result.id)
       say('已打开图「{name}」', { name: result.name })
       return
     }
@@ -5473,8 +5443,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         && item.elementIds.includes(relation.sourceId) && item.elementIds.includes(relation.targetId)))
       ?? model.diagrams.find((item) => item.elementIds.includes(relation.sourceId) && item.elementIds.includes(relation.targetId))
     if (diagram) {
-      setActiveDiagramId(diagram.id)
-      openTab({ kind: 'diagram', id: diagram.id })
+      jumpToDiagram(diagram.id)
     }
     say('已选中关系「{name}」', { name: result.name })
   }
@@ -5491,7 +5460,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 点击一条校验问题：元素→选中并在图中定位；图→打开该图。 */
   const locateProblem = (issue: ValidationIssue) => {
     if (issue.targetType === 'diagram') {
-      activateTreeDiagram(issue.targetId, true)
+      activateTreeDiagram(issue.targetId)
       say('已打开图「{name}」', { name: issue.targetName })
       return
     }
@@ -5798,13 +5767,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         })
         revisionRef.current = patch.revision
         setImportDialog(null)
-        // 整包替换后原来的选中项、标签与树展开状态多半已失效，全部复位。
+        // 整包替换后重新校验标签，仅保留仍存在的图和对象。
         setSelectedId(null)
         setSelectedDiagramId(null)
         setSelectedRelationId(null)
         setRelationTool(null)
         setRelationSource(null)
-        setTabs([])
         setActiveViewId('')
         setExpanded(new Set())
         await refresh()
@@ -5840,8 +5808,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     x: number,
     y: number,
   ) => {
+    if (event.button !== 0 || presentation) return
     event.preventDefault()
-    if (event.button === 0) setTreeElementSelectionId(null)
+    setTreeElementSelectionId(null)
     // 连线模式下节点点击不再进入拖拽，而是依次作为关系的起点 / 终点。
     if (relationTool) {
       event.stopPropagation()
@@ -5864,6 +5833,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setSelectedId(next.has(element.id) ? element.id : remaining[remaining.length - 1] ?? null)
       setSelectedDiagramId(null)
       setSelectedRelationId(null)
+      return
+    }
+    if (!canEdit) {
+      event.stopPropagation()
+      selectLegendElements([element.id])
       return
     }
     const point = toSvgPoint(event.clientX, event.clientY)
@@ -6038,7 +6012,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    */
   const handleCanvasPanStart = (event: ReactPointerEvent<SVGSVGElement>) => {
     const onBackground = event.target === event.currentTarget
-    if (event.button === 0 && event.shiftKey && onBackground && !relationTool) {
+    if (!presentation && !legendMatches && event.button === 0 && event.shiftKey && onBackground && !relationTool) {
       event.preventDefault()
       event.currentTarget.setPointerCapture(event.pointerId)
       const start = toSvgPoint(event.clientX, event.clientY)
@@ -6617,6 +6591,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const handleCanvasDrop = (event: ReactDragEvent<SVGSVGElement>) => {
     event.preventDefault()
+    if (!canEdit) return
     const relationCode = event.dataTransfer.getData('text/scofen-relation')
     if (relationCode) {
       activateRelationTool(relationCode)
@@ -6767,8 +6742,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setSelectedId(null)
           setSelectedDiagramId(null)
           setSelectedRelationId(null)
-          // 文档标签是按旧项目的图/元素/表格打开的，换项目后一律清空。
-          setTabs([])
           setActiveViewId('')
           expandedSeeded.current = false
           relationMountsSeeded.current = false
@@ -7142,18 +7115,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setSelectedDiagramId(null)
   }
 
-  const activateTreeDiagram = (diagramId: string, withTab: boolean) => {
-    setActiveDiagramId(diagramId)
+  const activateTreeDiagram = (diagramId: string, mode?: DiagramJump) => {
+    jumpToDiagram(diagramId, mode)
     setSelectedDiagramId(diagramId)
     setSelectedId(null)
-    if (withTab) {
-      openTab({ kind: 'diagram', id: diagramId })
-    }
   }
 
   const locateProjectObject = (target: ObjectTarget) => {
     if (target.type === 'diagram' && model.diagrams.some(item => item.id === target.id)) {
-      activateTreeDiagram(target.id, true)
+      activateTreeDiagram(target.id)
     } else if (target.type === 'relationship' && model.relationships.some(item => item.id === target.id)) {
       selectTreeRelation(target.id)
     } else if (target.type === 'element' && model.elements.some(item => item.id === target.id)) {
@@ -7162,11 +7132,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   useEffect(() => {
-    if (!pendingObjectLink || pendingObjectLink.project !== activeProjectId || modelProjectRef.current !== activeProjectId) return
+    if (!pendingObjectLink || pendingObjectLink.project !== activeProjectId || !workspaceReady || restoredProject !== activeProjectId) return
     if (pendingObjectLink.target && !pendingObjectLink.baseline) locateProjectObject(pendingObjectLink.target)
     setProjectPanel({ section: pendingObjectLink.baseline ? 'baseline' : 'review', link: pendingObjectLink })
     setPendingObjectLink(null)
-  }, [pendingObjectLink, activeProjectId, model])
+  }, [pendingObjectLink, activeProjectId, model, workspaceReady, restoredProject])
 
   const selectedProjectTarget: ObjectTarget | undefined = selectedRelationId ? { type: 'relationship', id: selectedRelationId }
     : selectedDiagramId ? { type: 'diagram', id: selectedDiagramId }
@@ -7199,10 +7169,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const existing = model.diagrams.find((diagram) => diagram.customTypeId === definitionId)
     if (existing) {
-      setActiveDiagramId(existing.id)
+      jumpToDiagram(existing.id)
       setSelectedDiagramId(existing.id)
       setSelectedId(null)
-      openTab({ kind: 'diagram', id: existing.id })
       return
     }
     if (!canEdit) {
@@ -7230,10 +7199,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       customTypeId: definitionId,
     })
     if (ok) {
-      setActiveDiagramId(id)
+      jumpToDiagram(id, 'new')
       setSelectedDiagramId(id)
       setSelectedId(null)
-      openTab({ kind: 'diagram', id })
       say(t('已用「{name}」新建一张图', { name: definition.name }))
     }
   }
@@ -7272,7 +7240,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     selectElement: (id) => treeActionsImpl.current.selectElement(id),
     selectExtensionElement: (id) => treeActionsImpl.current.selectExtensionElement(id),
     selectRelation: (id) => treeActionsImpl.current.selectRelation(id),
-    activateDiagram: (id, withTab) => treeActionsImpl.current.activateDiagram(id, withTab),
+    activateDiagram: (id) => treeActionsImpl.current.activateDiagram(id),
     openDiagramOfType: (id) => treeActionsImpl.current.openDiagramOfType(id),
     addElementToDiagram: (diagramId, elementId) =>
       treeActionsImpl.current.addElementToDiagram(diagramId, elementId),
@@ -7280,6 +7248,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     openMenu: (event, target) => treeActionsImpl.current.openMenu(event, target),
   }), [])
   const menuTarget = menu?.target ?? null
+  const menuTab = menuTarget?.kind === 'tab' ? tabs.find(tab => tabKey(tab) === menuTarget.id) : undefined
   const selectedDiagramOwnerId = selectedDiagram?.ownerId || projectRootId
   const menuElement =
     menuTarget?.kind === 'element'
@@ -7324,450 +7293,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const nodeActions = useRef({ handlePointerDown, openMenu, openQuickMenu })
   useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu, openQuickMenu } })
-  const renderNode = useCallback<CanvasNodeRenderer>(({ element, x, y, w, h, style }, selected, multiSelected, isLinkSource, dragging, interfaceNamePlacement) => {
-    const shape = shapeOf(element.type)
-    const code = codeOf(element.type)
-    const info = typeInfo.get(code)
-    const shapeVariant = shapeVariantOf(code, style)
-    const isPort = shape === 'port' || shape === 'flowport'
-    // 生命线以图面计算为准：表头对齐到同一行，宽度取到放得下名字，竖线一直伸到共享底边。
-    const lifeline = shape === 'lifeline' ? seqLifelineById.get(element.id) : undefined
-    const bw = isPort ? METRICS.portSize : lifeline?.width ?? w
-    const bh = isPort ? METRICS.portSize : lifeline?.height ?? h
-    const bx = isPort ? x + w / 2 - bw / 2 : lifeline?.x ?? x
-    const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
-    const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
-    const quickX = interfaceBox ? interfaceBox.x + interfaceBox.w * 0.85 + 2 : bx + bw
-    const quickY = interfaceBox ? interfaceBox.y + interfaceBox.h * 0.15 - 6 : by + 10
-    const children = childrenByOwner.get(element.id) ?? []
-    // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
-    const look = appearanceOf(shape)
-    // 用户样式覆盖默认值；连线起点 / 选中态是临时交互色，优先级更高。
-    const fill = isLinkSource ? INTERACTIVE.linkSourceFill : selected ? INTERACTIVE.selectedFill : colorOr(style, 'fill', look.fill)
-    const stroke = isLinkSource ? INTERACTIVE.linkSourceStroke : selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', look.stroke)
-    const strokeW = isLinkSource || selected ? 2 : numberValue(style, 'strokeWidth', look.strokeWidth)
-    const isClass = shape === 'classifier'
-    const requestedFontSize = numberValue(style, 'fontSize', 12)
-    const fontSize = isClass ? Math.min(requestedFontSize, bh * 0.21) : requestedFontSize
-    const smallFontSize = isClass ? fontSize * 0.82 : Math.max(8, fontSize - 2)
-    const fontColor = shapeVariant && (selected || isLinkSource) ? look.textColor : colorOr(style, 'fontColor', look.textColor)
-    const fontWeight = style.fontWeight === 'bold' ? 700 : undefined
-    // CSS 类里的 fill / font-size 会盖住 SVG presentation attribute，
-    // 因此样式覆盖必须用内联 style（优先级高于类选择器）。
-    const baseTextStyle: CSSProperties = {
-      ...(fontColor ? { fill: fontColor } : {}),
-      ...(fontWeight ? { fontWeight } : {}),
-    }
-    const nameTextStyle: CSSProperties = { ...baseTextStyle, fontSize }
-    const smallTextStyle: CSSProperties = { ...baseTextStyle, fontSize: smallFontSize }
-    // 类三栏 / 枚举 / 用例按 UML 规范居中排字，其余左对齐（用户显式设 textAlign 时听用户的）。
-    const centered = (shape === 'classifier' || shape === 'usecase' || shape === 'enumeration'
-      || (!!shapeVariant && shapeVariant !== 'layer'))
-      && style.textAlign === undefined
-    const labelX = centered ? bx + bw / 2 : alignX(style, bx, bw)
-    const labelAnchor = centered ? 'middle' : alignAnchor(style)
-    const onDown = (event: ReactPointerEvent<SVGGElement>) => nodeActions.current.handlePointerDown(event, element, bx, by)
-
-    const classMembers = (key: string, types: string[]) => {
-      if (!isClass) return []
-      const stored = element.properties?.[key]
-      const ids = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
-      for (const child of children) if (types.includes(codeOf(child.type).toUpperCase())) ids.push(child.id)
-      return [...new Set(ids)].flatMap((id) => {
-        const member = elementById.get(id)
-        return member ? [member.name] : []
-      })
-    }
-    const attributes = classMembers('ownedAttribute', ['PROPERTY', 'PART', 'VALUE_PROPERTY', 'REFERENCE_PROPERTY', 'FLOW_PROPERTY', 'PORT', 'FLOW_PORT'])
-    const operations = classMembers('ownedOperation', ['OPERATION'])
-    const nameStep = fontSize + Math.min(2, bh * 0.05)
-    const maxHeader = bh * 0.68
-    const headerPadding = Math.min(6, bh * 0.06)
-    const classNames = isClass ? wrapLabel(element.name, Math.max(1, bw - 16), fontSize,
-      clamp(Math.floor((maxHeader - smallFontSize - 2 * headerPadding) / nameStep), 1, 3)) : []
-    const headerTextHeight = smallFontSize + classNames.length * nameStep
-    const header = Math.max(Math.min(bh * 0.49, 42), headerTextHeight + 2 * headerPadding)
-    const headerTop = by + (header - headerTextHeight) / 2
-    const body = bh - header
-    const attrWeight = clamp(attributes.length, 1, 4)
-    const opWeight = clamp(operations.length, 1, 4)
-    const attributeHeight = body * attrWeight / (attrWeight + opWeight)
-    const renderMembers = (names: string[], top: number, height: number) => {
-      if (!names.length || height < 5) return null
-      const padding = Math.min(2, height * 0.1)
-      const fontSize = Math.min(smallFontSize, (height - 2 * padding) / 1.18 - 0.01)
-      const memberStep = fontSize * 1.18
-      const count = Math.min(4, Math.floor((height - 2 * padding) / memberStep))
-      const lines = names.length <= count ? names : [...names.slice(0, count - 1), `+${names.length - count + 1}`]
-      return lines.map((name, index) => (
-        <text key={index} x={bx + METRICS.classPadX} y={top + padding + (index + 0.5) * memberStep}
-          dominantBaseline="central" className="node-child" style={{ ...smallTextStyle, fontSize }} fillOpacity={1}>
-          {wrapLabel(name, Math.max(1, bw - 2 * METRICS.classPadX), fontSize, 1)[0]}
-        </text>
-      ))
-    }
-
-    // 包标签页：名字写进标签页（UML 规范），标签页高度跟着字号走。
-    const pkgTabH = Math.max(packageTabHeight(bh), fontSize + 8)
-
-    let shapeSvg: ReactNode = null
-    switch (shapeVariant || shape) {
-      case 'database':
-        shapeSvg = databaseGlyph({ x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'layer':
-      case 'container':
-      case 'rectangle':
-      case 'rounded':
-        shapeSvg = <rect x={bx} y={by} width={bw} height={bh}
-          rx={shapeVariant === 'rounded' ? Math.min(8, bh / 4) : 0}
-          fill={fill} stroke={stroke} strokeWidth={strokeW} />
-        break
-      case 'package': {
-        // 包名按 UML 规范写在标签页里：标签页宽度跟着名字长度走，
-        // 否则「«Package»」标签会从标签页里溢出来。
-        // 名字用主字号（跟随样式面板的字号设置），标签页高度随之长高。
-        const tabW = Math.min(Math.max(bw * 0.28, textWidth(element.name, fontSize) + 16), bw * 0.72)
-        shapeSvg = packageGlyph({ x: bx, y: by, w: bw, h: bh },
-          { fill, stroke, strokeWidth: strokeW }, { tabWidth: tabW, tabHeight: pkgTabH })
-        break
-      }
-      case 'requirement':
-        shapeSvg = glyphFor('requirement', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'comment':
-        shapeSvg = glyphFor('comment', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'usecase':
-        shapeSvg = glyphFor('usecase', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'state':
-        shapeSvg = glyphFor('state', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'pseudostate':
-        shapeSvg = glyphFor('pseudostate', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'actor': {
-        // 火柴人只占框体上部，底部留给名字（UML 规范：参与者名字在人形下方）。
-        // 人形本身是窄的：宽画布上画个 168 宽的火柴人只会更像一根棍。
-        const glyphW = Math.min(bw, 78)
-        const glyphH = bh * 0.7
-        shapeSvg = glyphFor('actor',
-          { x: bx + (bw - glyphW) / 2, y: by + bh * 0.05, w: glyphW, h: glyphH },
-          { fill, stroke: colorOr(style, 'stroke', look.stroke), strokeWidth: strokeW })
-        break
-      }
-      case 'port':
-      case 'flowport':
-        shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'frame':
-        shapeSvg = glyphFor('frame', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-        break
-      case 'swimlane': {
-        const headerFill = isLinkSource ? '#d8efe9' : selected ? '#dbe7fb' : '#e8eef9'
-        const bodyFill = isLinkSource ? '#f2fbf8' : selected ? '#f3f7fe' : colorOr(style, 'fill', '#fafdff')
-        shapeSvg = swimlaneGlyph({ x: bx, y: by, w: bw, h: bh },
-          { fill: bodyFill, stroke, strokeWidth: strokeW },
-          { headerFill, bodyFill, headerHeight: SWIMLANE_HEADER })
-        break
-      }
-      case 'lifeline': {
-        const axisX = bx + bw / 2
-        const axisEnd = lifeline?.bottom ?? by + bh
-        const headerFill = isLinkSource ? '#d8efe9' : selected ? '#dbe7fb' : colorOr(style, 'fill', '#e6f0ff')
-        shapeSvg = (
-          <g>
-            {/* 先竖线后表头：线从框底边起笔，压在矩形之下不留毛边。 */}
-            <line className="lifeline-axis" x1={axisX} y1={by + bh} x2={axisX} y2={axisEnd} stroke={stroke} strokeWidth={strokeW} strokeDasharray="6 4" />
-            <rect x={bx} y={by} width={bw} height={bh} fill={headerFill}
-              stroke={lifeline?.created ? '#2f855a' : stroke} strokeWidth={strokeW} />
-            {/* 被 createMessage 创建：表头不在公共表头行，绿色描边 + 左侧落点三角说明来由。 */}
-            {lifeline?.created && (
-              <path className="seq-created-mark" d={`M${bx - 8},${by + 4} l8,6 -8,6 z`}
-                fill="#2f855a" stroke="none" pointerEvents="none" />
-            )}
-            <text x={axisX} y={by + 17} textAnchor="middle" className="node-type" style={smallTextStyle}>«{info?.uml ?? 'Lifeline'}»</text>
-            <text x={axisX} y={by + 34} textAnchor="middle" className="node-name" style={nameTextStyle}>{wrapLabel(element.name, bw - 10, fontSize, 1)[0]}</text>
-            {/* 销毁消息打到的那一行：虚线到此为止，按 UML 画一个大 X 作终止符。 */}
-            {lifeline?.destroyedAt !== undefined && (
-              <g className="seq-destroy" stroke="#c53030" strokeWidth={2}>
-                <line x1={axisX - 7} y1={lifeline.destroyedAt - 7} x2={axisX + 7} y2={lifeline.destroyedAt + 7} />
-                <line x1={axisX + 7} y1={lifeline.destroyedAt - 7} x2={axisX - 7} y2={lifeline.destroyedAt + 7} />
-              </g>
-            )}
-            {/* 竖线也要可点：不透明命中条比 1px 虚线好抓，拖动即移动该生命线。 */}
-            <rect x={axisX - 7} y={by + bh} width={14} height={Math.max(0, axisEnd - by - bh)} fill="#000000" fillOpacity={0} />
-          </g>
-        )
-        break
-      }
-      case 'control': {
-        const glyph = controlGlyph(element.type)
-        if (!glyph) {
-          shapeSvg = <rect x={bx} y={by} width={bw} height={bh} rx={8} fill={colorOr(style, 'fill', '#eef6ff')} stroke={stroke} strokeWidth={strokeW} />
-          break
-        }
-        const cx = bx + bw / 2
-        const cy = by + bh / 2
-        const ink = selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', INK)
-        const r = Math.min(bw, bh) / 2 - 1
-        let glyphSvg: ReactNode
-        switch (glyph) {
-          case 'initial':
-            glyphSvg = <circle cx={cx} cy={cy} r={r} fill={ink} />
-            break
-          case 'final':
-            glyphSvg = (
-              <g>
-                <circle cx={cx} cy={cy} r={r} fill="#ffffff" stroke={ink} strokeWidth={2} />
-                <circle cx={cx} cy={cy} r={Math.max(3, r - 6)} fill={ink} />
-              </g>
-            )
-            break
-          case 'flowfinal':
-            glyphSvg = (
-              <g stroke={ink} strokeWidth={2}>
-                <circle cx={cx} cy={cy} r={r} fill="#ffffff" />
-                <line x1={cx - r * 0.55} y1={cy - r * 0.55} x2={cx + r * 0.55} y2={cy + r * 0.55} />
-                <line x1={cx - r * 0.55} y1={cy + r * 0.55} x2={cx + r * 0.55} y2={cy - r * 0.55} />
-              </g>
-            )
-            break
-          case 'fork':
-          case 'join':
-            glyphSvg = <rect x={bx} y={by} width={bw} height={bh} rx={1.5} fill={ink} />
-            break
-          default:
-            glyphSvg = (
-              <polygon
-                points={`${cx},${by} ${bx + bw},${cy} ${cx},${by + bh} ${bx},${cy}`}
-                fill={selected ? INTERACTIVE.selectedFill : '#ffffff'}
-                stroke={ink}
-                strokeWidth={1.6}
-              />
-            )
-        }
-        shapeSvg = (
-          <g>
-            {selected && (
-              <rect x={bx - 5} y={by - 5} width={bw + 10} height={bh + 10} rx={6} fill="none" stroke={INTERACTIVE.multiSelectStroke} strokeWidth={1.2} strokeDasharray="4 3" data-export="omit" />
-            )}
-            {glyphSvg}
-            {/* 小图形难点中：透明命中区罩住图形与下方名称。 */}
-            <rect x={bx - 8} y={by - 8} width={bw + 16} height={bh + 40} fill="#000000" fillOpacity={0} />
-          </g>
-        )
-        break
-      }
-      case 'classifier':
-        shapeSvg = classifierGlyph({ x: bx, y: by, w: bw, h: bh },
-          { fill, stroke, strokeWidth: strokeW, divider: look.dividerColor }, { header, attributes: header + attributeHeight })
-        break
-      default:
-        shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
-    }
-
-    const glyphKind = shape === 'control' ? controlGlyph(element.type) : null
-    const isContainer = shape === 'frame'
-    const isUsecase = shape === 'usecase'
-    const isEnum = shape === 'enumeration'
-    const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
-    const showText =
-      !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
-    const showLabel = shape === 'actor' || shape === 'pseudostate'
-    // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
-    const showCompartment =
-      !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
-    const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
-    const memberStep = smallFontSize + 2
-    const memberY = memberDivider + memberStep + 2
-    const memberCapacity = Math.max(0, Math.min(4, 1 + Math.floor((bh - 5 - memberY) / memberStep)))
-    const memberCount = children.length > memberCapacity ? Math.max(0, memberCapacity - 1) : children.length
-    // 有隔间的形状名字只能占隔间线以上一行；其余按框高折行，末行省略，杜绝标签跨框。
-    const nameLines = wrapLabel(
-      element.name,
-      bw - 24,
-      fontSize,
-      showCompartment ? 1 : Math.max(1, Math.floor((bh - 50) / (fontSize + 2)) + 1),
-    )
-    // 名称基线：用例 / 动作 / 对象节点按 UML 规范居中；类三栏固定在名称栏内。
-    const nameBaseline = isCentredShape
-      ? by + bh / 2 + fontSize / 3
-      : isEnum ? by + 24 : by + TEXT.nameBaseline
-    const variantLines = shapeVariant
-      ? wrapLabel(element.name, Math.max(1, bw - (shapeVariant === 'database' ? 32 : 20)), fontSize,
-        shapeVariant === 'container' || shapeVariant === 'layer' ? 1 : Math.max(1, Math.floor((bh - 6) / (fontSize + 2))))
-      : []
-    // 枚举的字面量隔间线在 55% 高度处。
-    const enumDividerY = by + bh * 0.55
-    const interfaceLabelSize = interfaceBox ? Math.min(fontSize, Math.max(3, (bh - interfaceBox.h) / 2 - 3)) : fontSize
-    const interfaceSideRoom = interfaceBox ? (bw - interfaceBox.w) / 2 : 0
-    const interfaceNameOnRight = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Right')
-    const interfaceNameOnLeft = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Left')
-    const interfaceNameAbove = interfaceNamePlacement === 'above' || interfaceNamePlacement.startsWith('upper')
-
-    return (
-      <g
-        className={`node ${dragging ? 'dragging' : ''} ${isLinkSource ? 'link-source' : ''}`}
-        data-element-id={element.id}
-        data-shape-variant={shapeVariant || undefined}
-        fillOpacity={numberValue(style, 'fillOpacity', 1)}
-        strokeDasharray={dashArray(style, 'strokeDash')}
-        onPointerDown={onDown}
-        onContextMenu={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          nodeActions.current.openMenu(event, { kind: 'element', id: element.id })
-        }}
-      >
-        {multiSelected && !selected && (
-          <rect
-            x={bx - 4}
-            y={by - 4}
-            width={bw + 8}
-            height={bh + 8}
-            rx={6}
-            fill="none"
-            stroke="#1890ff"
-            strokeWidth={1.2}
-            strokeDasharray="4 3"
-            data-export="omit"
-          />
-        )}
-        {shapeSvg}
-        {interfaceBox && (
-          <>
-            <title>{element.name}</title>
-            <text
-              x={interfaceNameOnRight ? interfaceBox.x + interfaceBox.w + 5
-                : interfaceNameOnLeft ? interfaceBox.x - 5 : interfaceBox.x + interfaceBox.w / 2}
-              y={interfaceNameAbove ? interfaceBox.y - 3 - interfaceLabelSize / 2
-                : interfaceBox.y + interfaceBox.h + 3 + interfaceLabelSize / 2}
-              textAnchor={interfaceNameOnRight ? 'start' : interfaceNameOnLeft ? 'end' : 'middle'}
-              dominantBaseline="central"
-              className="node-name"
-              style={{ ...nameTextStyle, fontSize: interfaceLabelSize }}
-              fillOpacity={1}
-            >{wrapLabel(element.name, Math.max(1, interfaceNameOnRight || interfaceNameOnLeft ? interfaceSideRoom - 5 : bw - 12),
-              interfaceLabelSize, 1)[0]}</text>
-          </>
-        )}
-        {isClass && (
-          <>
-            <title>{element.name}</title>
-            <text x={labelX} y={headerTop + smallFontSize / 2} dominantBaseline="central" textAnchor={labelAnchor}
-              className="node-type" style={smallTextStyle} fillOpacity={1}>
-              {wrapLabel(`«${info?.uml ?? element.type}»`, Math.max(1, bw - 16), smallFontSize, 1)[0]}
-            </text>
-            {classNames.map((line, index) => (
-              <text key={index} x={labelX} y={headerTop + smallFontSize + (index + 0.5) * nameStep}
-                dominantBaseline="central" textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>{line}</text>
-            ))}
-            {renderMembers(attributes, by + header, attributeHeight)}
-            {renderMembers(operations, by + header + attributeHeight, body - attributeHeight)}
-          </>
-        )}
-        {variantLines.length > 0 && (
-          <text x={labelX}
-            y={shapeVariant === 'container' ? by + Math.min(bh / 2, fontSize + 6)
-              : by + bh / 2 - ((variantLines.length - 1) * (fontSize + 2)) / 2}
-            dominantBaseline="central" textAnchor={labelAnchor}
-            className="node-name" style={nameTextStyle} fillOpacity={1}>
-            {variantLines.map((line, index) => (
-              <tspan key={index} x={labelX} dy={index === 0 ? 0 : fontSize + 2}>{line}</tspan>
-            ))}
-          </text>
-        )}
-        {selected && !multiSelected && !relationTool && (
-          <g
-            className="node-quick-add"
-            data-export="omit"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => nodeActions.current.openQuickMenu(event, element.id)}
-          >
-            <title>{t('添加子元素')}</title>
-            {/* 华望 v4.6.0.1：图形右上角外侧 9×9 黑圆白十字；透明 rect 只放大点击热区，不改视觉。 */}
-            <rect x={quickX - 3} y={quickY - 3} width={15} height={15} fill="transparent" />
-            <image
-              href={svgUrl('Canvasiconaddh')}
-              x={quickX}
-              y={quickY}
-              width={9}
-              height={9}
-              pointerEvents="none"
-            />
-          </g>
-        )}
-        {glyphKind && (
-          <text x={labelX} y={by + bh + 15} textAnchor={labelAnchor} className="control-label"
-            style={{ ...smallTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>
-            {wrapLabel(element.name, 150, smallFontSize, 2).map((line, index) => (
-              <tspan key={index} x={labelX} dy={index === 0 ? 0 : smallFontSize + 1}>{line}</tspan>
-            ))}
-          </text>
-        )}
-        {showText && !isCentredShape && (
-          <text x={labelX} y={by + TEXT.typeBaseline} textAnchor={labelAnchor} className="node-type" style={smallTextStyle} fillOpacity={1}>
-            {wrapLabel(`«${info?.uml ?? element.type}»`, bw - 24, smallFontSize, 1)[0]}
-          </text>
-        )}
-        {showText && (
-          <text x={labelX} y={nameBaseline} textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>
-            {nameLines.map((line, index) => (
-              <tspan key={index} x={labelX} dy={index === 0 ? 0 : fontSize + 2}>{line}</tspan>
-            ))}
-          </text>
-        )}
-        {isContainer && (
-          <text x={bx + 7} y={by + METRICS.frameTabH - 4} className="node-name" style={smallTextStyle} fillOpacity={1}>
-            {wrapLabel(element.name, METRICS.frameTabW - 10, smallFontSize, 1)[0]}
-          </text>
-        )}
-        {/* 包：名字写在文件夹的标签页里（UML 规范），用主字号（跟随样式面板设置）。 */}
-        {shape === 'package' && !shapeVariant && (
-          <text x={bx + METRICS.packageTabPadX} y={by + pkgTabH - 6} className="node-name" style={nameTextStyle} fillOpacity={1}>
-            {wrapLabel(element.name, Math.max(20, bw * 0.72 - 12), fontSize, 1)[0]}
-          </text>
-        )}
-        {showLabel && (
-          <text x={shape === 'actor' ? bx + bw / 2 : labelX} y={by + bh - 4}
-            textAnchor={shape === 'actor' ? 'middle' : labelAnchor}
-            className="node-name" style={{ ...nameTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>{element.name}</text>
-        )}
-        {showCompartment && (
-          <>
-            <line x1={bx + 6} y1={by + memberDivider} x2={bx + bw - 6} y2={by + memberDivider} stroke={look.dividerColor} strokeWidth={1} />
-            {children.slice(0, memberCount).map((child, index) => (
-              <text key={child.id} x={labelX} y={by + memberY + index * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-                <title>{child.name}</title>
-                {wrapLabel(child.name, Math.max(1, bw - 24), smallFontSize, 1)[0]}
-              </text>
-            ))}
-            {children.length > memberCount && memberCapacity > 0 && (
-              <text x={labelX} y={by + memberY + memberCount * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-                <title>{children.slice(memberCount).map(child => child.name).join('\n')}</title>
-                +{children.length - memberCount}
-              </text>
-            )}
-          </>
-        )}
-        {/* 枚举：字面量列在隔间线下方。 */}
-        {isEnum && children.length > 0 && (
-          <>
-            {children.slice(0, 4).map((child, index) => (
-              <text key={child.id} x={bx + METRICS.classPadX} y={enumDividerY + 16 + index * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>{child.name}</text>
-            ))}
-            {children.length > 4 && (
-              <text x={bx + METRICS.classPadX} y={enumDividerY + 16 + 4 * METRICS.classLineH}
-                className="node-child" style={smallTextStyle} fillOpacity={1}>+{children.length - 4}</text>
-            )}
-          </>
-        )}
-      </g>
-    )
-  }, [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, relationTool, locale])
+  const renderNode = useCallback<CanvasNodeRenderer>((position, selected, multiSelected, isLinkSource, dragging, namePlacement) =>
+    renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById }, namePlacement, {
+      selected, multiSelected, isLinkSource, dragging,
+      onDown: (event, element, x, y) => nodeActions.current.handlePointerDown(event, element, x, y),
+      onMenu: (event, id) => nodeActions.current.openMenu(event, { kind: 'element', id }),
+      onQuick: canEdit && !relationTool ? (event, id) => nodeActions.current.openQuickMenu(event, id) : undefined,
+    }),
+  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, relationTool, canEdit, locale])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
@@ -7781,13 +7314,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const targetRect = target.rect
     const startPoint = route[0]
     const endPoint = route[route.length - 1]
-    const clipEnd = (type: string, point: RoutePoint, next: RoutePoint, rect: RouteRect) => {
-      const shape = shapeOf(type)
-      if (shape === 'interface') return interfaceRoutePoint(point, next, rect)
-      return shape === 'usecase' ? ellipseRoutePoint(point, next, rect) : point
-    }
-    const sEdge = clipEnd(from.type, startPoint, route[1], sourceRect)
-    const tEdge = clipEnd(to.type, endPoint, route[route.length - 2], targetRect)
+    const sEdge = clipDiagramEnd(from.type, startPoint, route[1], sourceRect)
+    const tEdge = clipDiagramEnd(to.type, endPoint, route[route.length - 2], targetRect)
     const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
     const style = relationshipStyle(relation.type)
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
@@ -8514,10 +8042,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     {
       label: '窗口',
       entries: [
+        { label: '全屏演示', run: enterPresentation, disabled: !activeDiagramObj || !!activeViewId || busy },
+        'separator',
         ...tabs.slice(0, 12).map<MenuEntry>((tab) => ({
           label: tab.kind === 'diagram'
             ? `图 · ${model.diagrams.find((item) => item.id === tab.id)?.name ?? tab.id}`
-            : `对象 · ${elementById.get(tab.id)?.name ?? tab.id}`,
+            : tab.kind === 'view' ? tableViewLabel(tab.id as TableViewId) : `对象 · ${elementById.get(tab.id)?.name ?? tab.id}`,
           run: () => activateTab(tab),
           checked: activeTabKey === `${tab.kind}:${tab.id}`,
         })),
@@ -8530,9 +8060,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               closeOtherTabs(keep)
             }
           },
-          disabled: !canEdit || tabs.length < 2,
+          disabled: tabs.length < 2,
         },
-        { label: '关闭全部标签', run: () => { setTabs([]); setActiveViewId('') }, disabled: !canEdit || tabs.length === 0 },
+        { label: '关闭全部标签', run: () => closeOtherTabs(), disabled: !tabs.some(tab => !tab.pinned) },
+        'separator',
+        { label: '跳图 · 在新标签打开', run: () => setDiagramJump('new'), checked: diagramJump === 'new' },
+        { label: '跳图 · 替换当前标签', run: () => setDiagramJump('replace'), checked: diagramJump === 'replace' },
+        'separator',
+        ...recentDiagrams.flatMap((id): MenuEntry[] => {
+          const diagram = diagramById.get(id)
+          return diagram ? [{ label: t('最近打开 · {name}', { name: diagram.name }),
+            run: () => activateTreeDiagram(id, 'new') }] : []
+        }),
       ],
     },
     {
@@ -8551,7 +8090,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   ]
 
   return (
-    <div className="app">
+    <div className={`app${presentation ? ' presenting' : ''}`}>
       {adminOpen && (
         <AdminPanel
           onClose={() => setAdminOpen(false)}
@@ -8618,7 +8157,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           <div className="user-chip">
             <span className="user-avatar" aria-hidden="true">{session.user.username.slice(0, 1).toUpperCase()}</span>
             <span className="user-name">{session.user.displayName}</span>
-            {!canEdit && <span className="role-badge" title={t('当前角色只能查看，不能编辑模型')}>{t('只读')}</span>}
+            {activeGrant?.canEdit === false && <span className="role-badge" title={t('当前角色只能查看，不能编辑模型')}>{t('只读')}</span>}
             {canManageUsers && (
               <button type="button" onClick={() => setAdminOpen((open) => !open)} title={t('用户与角色')}>
                 {t('用户')}
@@ -8749,7 +8288,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       </header>
 
       <div
-        className={`workspace ${toolboxCollapsed ? 'toolbox-collapsed' : ''}`}
+        className={`workspace ${toolboxCollapsed ? 'toolbox-collapsed' : ''}${presentation ? ' presenting' : ''}`}
         ref={workspaceRef}
         style={{
           '--dock-left': `${Math.round(dockWidths.left)}px`,
@@ -9030,12 +8569,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                         className={`chart-row chart-item ${diagram.id === activeDiagramId ? 'active' : ''}`}
                         data-diagram-id={diagram.id}
                         title={t('{name} · {count} 个元素', { name: diagram.name, count: diagram.elementIds.length })}
-                        onClick={() => {
-                          setActiveDiagramId(diagram.id)
-                          setSelectedDiagramId(diagram.id)
-                          setSelectedId(null)
-                          openTab({ kind: 'diagram', id: diagram.id })
-                        }}
+                        onClick={() => activateTreeDiagram(diagram.id)}
                       >
                         <span className="chart-row-name">{diagram.name}</span>
                         <span className="chart-row-count">{diagram.elementIds.length}</span>
@@ -9575,11 +9109,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                           key={diagram.id}
                           className="rel-link-row"
                           onContextMenu={(event) => openReferenceMenu(event, { kind: 'diagram', id: diagram.id })}
-                          onClick={() => {
-                            setActiveDiagramId(diagram.id)
-                            setSelectedDiagramId(diagram.id)
-                            openTab({ kind: 'diagram', id: diagram.id })
-                          }}
+                          onClick={() => activateTreeDiagram(diagram.id)}
                         >
                           <DiagramIcon code={diagram.kind} size={14} />
                           <span className="rel-link-other">{diagram.name}</span>
@@ -9943,10 +9473,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           )}
         </aside>
 
-        <main className="canvas">
+        <main className={`canvas${presentation ? ' presentation' : ''}`} ref={canvasRef}>
           <div className="doc-tabs" role="tablist" aria-label={t('已打开的标签页')}>
-            {tabs.map((tab) => {
-              const key = `${tab.kind}:${tab.id}`
+            {restoredProject === activeProjectId && tabs.map((tab) => {
+              const key = tabKey(tab)
               const active = key === activeTabKey
               const label = tab.kind === 'view'
                 ? tableViewLabel(tab.id as TableViewId)
@@ -9956,16 +9486,52 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               return (
                 <div
                   key={key}
-                  className={`doc-tab ${tab.kind} ${active ? 'active' : ''}`}
+                  className={`doc-tab ${tab.kind} ${active ? 'active' : ''}${tab.pinned ? ' pinned' : ''}`}
                   data-tab-id={tab.id}
                   data-tab-key={key}
+                  data-tab-pinned={tab.pinned || undefined}
                   role="tab"
                   aria-selected={active}
                   tabIndex={0}
                   title={tab.kind === 'view' ? t('表格 / 矩阵视图') : tab.kind === 'diagram' ? t('图 · 点击切换画布') : t('对象 · 点击编辑属性')}
                   onClick={() => activateTab(tab)}
-                  onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateTab(tab) } }}
+                  onKeyDown={event => {
+                    if (event.target !== event.currentTarget) return
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      activateTab(tab)
+                    }
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                      event.preventDefault()
+                      const rect = event.currentTarget.getBoundingClientRect()
+                      setMenu({ x: Math.max(0, Math.min(rect.left, window.innerWidth - 230)),
+                        y: Math.max(0, Math.min(rect.bottom, window.innerHeight - 180)), target: { kind: 'tab', id: key } })
+                    }
+                  }}
                   onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(tab) } }}
+                  onContextMenu={event => openTabMenu(event, tab)}
+                  draggable={!tab.pinned}
+                  onDragStart={event => {
+                    draggedTab.current = key
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('application/x-scofen-tab', key)
+                  }}
+                  onDragEnd={() => { draggedTab.current = null }}
+                  onDragOver={event => {
+                    if (!tab.pinned && draggedTab.current && draggedTab.current !== key) {
+                      event.preventDefault()
+                      event.dataTransfer.dropEffect = 'move'
+                    }
+                  }}
+                  onDrop={event => {
+                    const from = draggedTab.current
+                    if (!from || !event.dataTransfer.types.includes('application/x-scofen-tab')) return
+                    event.preventDefault()
+                    draggedTab.current = null
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const after = event.clientX > rect.left + rect.width / 2
+                    setTabs(previous => moveDocTab(previous, from, key, after))
+                  }}
                 >
                   {tab.kind === 'view'
                     ? <img src={svgUrl(tableViewIcon(tab.id as TableViewId))} width={13} height={13} alt="" aria-hidden="true" />
@@ -9973,12 +9539,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                       ? <DiagramIcon code={model.diagrams.find((item) => item.id === tab.id)?.kind ?? ''} size={13} />
                       : <TypeIcon code={codeOf(elementById.get(tab.id)?.type ?? '')} size={13} />}
                   <span className="doc-tab-label">{label}</span>
-                  <button
+                  {tab.pinned ? <button type="button" className="doc-tab-pin" title={t('已固定标签')}
+                    aria-label={t('已固定标签')} onClick={event => openTabMenu(event, tab)}>
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
+                      <path d="M9.8 2.4 13.6 6.2 11.7 6.8 9.7 8.8 9.5 11 5 6.5 7.2 6.3 9.2 4.3ZM7.2 8.8l-3.7 3.7" strokeLinejoin="round" />
+                    </svg>
+                  </button> : <button
                     type="button"
                     className="doc-tab-x"
                     title={t('关闭标签')}
                     onClick={(event) => { event.stopPropagation(); closeTab(tab) }}
-                  >×</button>
+                  >×</button>}
                 </div>
               )
             })}
@@ -10032,24 +9603,55 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 {activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')}
               </span>
               <span className="dt-name">{activeDiagramObj?.name ?? '—'}</span>
+              {presentation ? <div className="dt-actions">
+                <button type="button" onClick={fitCanvas}>{t('适应窗口')}</button>
+                <button type="button" onClick={exitPresentation}>{t('退出演示')} · Esc</button>
+              </div> : <>
               <span className="dt-counts">
                 {paletteEntries.length} {t('类元素')} · {relationEntries.length} {t('类关系')}
                 {relationTool && <span className="dt-linkflag">{t(' · 连线中 «{relation}»（Esc 退出）', {
                   relation: activeSeqTool ? pick(activeSeqTool.label, activeSeqTool.labelEn) : relationLabel(relationTool),
                 })}</span>}
               </span>
+              <button type="button" className={`dt-frame-toggle${legendKey ? ' active' : ''}`}
+                aria-expanded={legendOpen} aria-controls="diagram-legend"
+                disabled={!activeDiagramObj || legendEntries.size === 0}
+                onClick={() => setLegendOpen(previous => !previous)}>{t('图例')}</button>
+              <button type="button" className="dt-frame-toggle" disabled={!activeDiagramObj || busy}
+                onClick={enterPresentation}>{t('演示')}</button>
               <button
                 type="button"
                 className={`dt-frame-toggle${frameEnabled && !seqLayout?.frame ? ' active' : ''}`}
                 aria-pressed={frameEnabled && !seqLayout?.frame}
                 title={t(seqLayout?.frame ? '序列图用 sd 图框，不再叠一层' : '显示 SysML 标准图框（图种与图名）')}
                 onClick={() => setFrameVisible(!frameEnabled)}
-                disabled={!activeDiagramObj || !!seqLayout?.frame}
+                disabled={!activeDiagramObj || !!seqLayout?.frame || Boolean(legendKey)}
               >
                 {t('SysML 图框')}
               </button>
+              </>}
             </div>
           </div>
+          {!presentation && legendOpen && <aside className="diagram-legend" id="diagram-legend" aria-label={t('图例')}>
+            <div className="diagram-legend-heading"><strong>{t('图例')}</strong>
+              {legendKey && <button type="button" onClick={() => setLegendFilter(null)}>{t('清除筛选')}</button>}
+              <button type="button" onClick={() => setLegendOpen(false)} aria-label={t('关闭图例')}>×</button>
+            </div>
+            {legendKey && <p role="status">{t('筛选中 · 画布只读')}</p>}
+            {[...legendEntries].map(([key, entry]) => <div key={key} className="diagram-legend-item">
+              <span>{entry.type && <TypeIcon code={entry.type} size={14} />}{entry.label} <small>{entry.ids.length}</small></span>
+              <button type="button" aria-pressed={legendKey === key} onClick={() => {
+                setRelationTool(null)
+                setRelationSource(null)
+                selectLegendElements([])
+                setLegendFilter(legendKey === key ? null : { diagram: activeDiagramId, key })
+              }}>{t('筛选')}</button>
+              <button type="button" onClick={() => {
+                if (legendKey && legendKey !== key) setLegendFilter(null)
+                selectLegendElements(entry.ids)
+              }}>{t('选中')}</button>
+            </div>)}
+          </aside>}
           <svg
             ref={svgRef}
             data-framed={diagramFrame || seqLayout?.frame ? 'true' : undefined}
@@ -10068,6 +9670,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               } else handlePointerUp()
             }}
             onDragOver={(event) => {
+              if (!canEdit) return
               event.preventDefault()
               event.dataTransfer.dropEffect = event.dataTransfer.types.includes('text/scofen-element')
                 ? 'link'
@@ -10143,7 +9746,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             ) : null}
             {portLinks.map((link) => {
               const route = renderedRoutes.get(link.id)
-              return route && <polyline
+              return route && passesLegend(link.sourceId) && passesLegend(link.targetId) && <polyline
                 key={link.id}
                 data-port-leader={link.targetId}
                 points={route.map(({ x, y }) => x + ',' + y).join(' ')}
@@ -10155,16 +9758,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               />
             })}
             {seqLayout?.frame ? renderSeqFrame(seqLayout.frame) : null}
-            {seqLayout?.fragments.map((fragment) => renderSeqFragment(fragment))}
+            {seqLayout?.fragments.filter(fragment => passesLegend(fragment.element.id)).map(renderSeqFragment)}
             {positions.map((position) => {
               const id = position.element.id
-              if (seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
+              if (!passesLegend(id) || seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
               return <CanvasNode key={id} position={position} render={renderNode}
                 selected={selectedId === id} multiSelected={selectedIds.size > 1 && selectedIds.has(id)}
                 isLinkSource={relationSource === id} dragging={moving?.elementId === id}
                 interfaceNamePlacement={interfaceNamePlacements.get(id) ?? 'below'} />
             })}
-            {seqLayout?.activations.map((activation) => renderSeqActivation(activation))}
+            {seqLayout?.activations.filter(activation => passesLegend(activation.lifelineId)).map(renderSeqActivation)}
             {seqDrag?.moved && seqLayout?.messages[seqDrag.targetIndex] && (
               <g className="seq-drop-marker" pointerEvents="none">
                 <rect
@@ -10194,7 +9797,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 </text>
               </g>
             )}
-            {seqLayout?.messages.map((message) => renderSeqMessage(message))}
+            {seqLayout?.messages.filter(message => legendAllowsRelation(message.relation)).map(renderSeqMessage)}
             {positions.length === 0 && (
               <text x={clampedPan.x + viewWidth / 2} y={clampedPan.y + viewHeight / 2}
                 textAnchor="middle" className="empty" pointerEvents="none" data-export="omit">
@@ -10204,6 +9807,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               </text>
             )}
             {visibleRelations.map((relation) => {
+              if (!legendAllowsRelation(relation)) return null
               const route = renderedRoutes.get(relation.id)
               const from = basePositionById.get(relation.sourceId)?.element
               const to = basePositionById.get(relation.targetId)?.element
@@ -10546,8 +10150,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   ? menuElement.name
                   : menuTarget?.kind === 'reference'
                     ? menuReferenceDetails?.name ?? t('引用目标')
-                    : t('项目根')}</span>
+                    : t(menuTab ? '标签页' : '项目根')}</span>
           </div>
+          {menuTab && <>
+            {menuTab.kind === 'diagram' && <button type="button" onClick={() => {
+              setTabs(previous => togglePin(previous, menuTab))
+              setMenu(null)
+            }}>{t(menuTab.pinned ? '取消固定标签' : '固定标签')}</button>}
+            <button type="button" disabled={menuTab.pinned} onClick={() => { closeTab(menuTab); setMenu(null) }}>{t('关闭标签')}</button>
+            <button type="button" onClick={() => { closeOtherTabs(menuTab); setMenu(null) }}>{t('关闭其他标签')}</button>
+            <button type="button" onClick={() => { closeOtherTabs(); setMenu(null) }}>{t('关闭全部标签')}</button>
+          </>}
           {menuTarget?.kind === 'element' && (
             <>
               <button type="button" onClick={() => openCreate(menuElement!.id)}>{t('新建子元素…')}</button>
@@ -10623,7 +10236,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           )}
           {menuTarget?.kind === 'diagram' && (
             <>
-              <button type="button" onClick={() => { setActiveDiagramId(menuDiagram!.id); setSelectedDiagramId(menuDiagram!.id); setMenu(null) }}>{t('在图中定位')}</button>
+              <button type="button" onClick={() => { activateTreeDiagram(menuDiagram!.id); setMenu(null) }}>{t('在图中定位')}</button>
+              <button type="button" onClick={() => { activateTreeDiagram(menuDiagram!.id, 'new'); setMenu(null) }}>{t('在新标签打开')}</button>
               <button
                 type="button"
                 onClick={() => { selectOnTree({ kind: 'diagram', id: menuDiagram!.id }); setMenu(null) }}
@@ -10863,6 +10477,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       {projectPanel && <ProjectPanel key={`${activeProjectId}/${projectPanel.link?.baseline ?? ''}`}
         project={activeProjectId} name={selectedProject?.name ?? projectRoot?.name ?? ''} model={model}
         target={projectPanel.link?.target ?? selectedProjectTarget} link={projectPanel.link} section={projectPanel.section}
+        diagramContext={{ codeOf, typeInfo, nodeSize, frameDefaultOpen }}
         overview={overview} validation={validationReport} onRefresh={refreshProjectWorkflow}
         onClose={() => setProjectPanel(null)} onLocate={target => { locateProjectObject(target); setProjectPanel(null) }} />}
       {requirementImportOpen && canImport && projectRootId && <RequirementImportPanel key={activeProjectId}

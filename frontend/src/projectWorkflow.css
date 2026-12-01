@@ -36,6 +36,49 @@
 .project-dialog > header h2 { font-size: 16px; margin: 0; }
 .project-dialog > footer { justify-content: flex-end; border-top: 1px solid #dce6f0; border-bottom: 0; }
 .project-contents { overflow: auto; min-height: 0; padding: 0 16px 16px; }
+.project-dialog.diagram-preview-open { width: min(1450px, 100%); }
+.project-diagram-comparison {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.project-diagram-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 8px;
+}
+.project-diagram-pair.paired { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.project-diagram-pair figure {
+  margin: 0;
+  min-width: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.project-diagram-pair figcaption { padding: 6px 9px; background: var(--surface-2); overflow-wrap: anywhere; }
+.project-diagram-preview,
+.project-diagram-empty {
+  width: 100%;
+  height: clamp(180px, 46vh, 620px);
+  background: var(--canvas-paper, white);
+  color: var(--canvas-ink, #1c2430);
+  display: block;
+}
+.project-diagram-preview { touch-action: none; cursor: grab; user-select: none; }
+.project-diagram-preview:active { cursor: grabbing; }
+.project-diagram-empty { display: grid; place-items: center; }
+.project-diagram-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.project-diagram-summary span {
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+@media (max-width: 680px) {
+  .project-diagram-pair.paired { grid-template-columns: minmax(0, 1fr); }
+}
 .project-dialog button,
 .project-dialog input:not([type="checkbox"]),
 .project-dialog select,

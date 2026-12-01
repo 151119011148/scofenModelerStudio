@@ -5,6 +5,8 @@ import type { Baseline, Difference, ObjectLink, ObjectTarget, ProjectOverview, R
 import type { ModelSnapshot, ValidationReport } from './types'
 import { buildModelReportHtml } from './report'
 import { isExtensionId } from './extensionIds'
+import { DiagramComparison, type DiagramViewContext } from './DiagramComparison'
+import { t } from './i18n'
 
 export type ProjectSection = 'review' | 'trace' | 'baseline' | 'members'
 const SECTIONS: [ProjectSection, string][] = [['review', '对象与评审'], ['trace', '需求追溯'], ['baseline', '基线与报告'], ['members', '项目成员']]
@@ -12,7 +14,7 @@ const ROLES: Record<string, string> = { owner: '负责人', editor: '建模人',
 const RELATIONS = ['satisfy', 'verify', 'deriveReqt', 'refine', 'trace', 'allocate', 'dependency']
 const RESULTS = { pass: '通过', fail: '未通过', missing: '缺测试结果' }
 
-export function ProjectPanel({ project, name, model, target, link, overview, validation, section: initialSection,
+export function ProjectPanel({ project, name, model, target, link, overview, validation, diagramContext, section: initialSection,
   onClose, onLocate, onRefresh }: {
   project: string
   name: string
@@ -21,6 +23,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
   link?: ObjectLink
   overview: ProjectOverview | null
   validation: ValidationReport | null
+  diagramContext: DiagramViewContext
   section: ProjectSection
   onClose: () => void
   onLocate: (target: ObjectTarget) => void
@@ -52,11 +55,41 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
   const [baselineTarget, setBaselineTarget] = useState<ObjectTarget | undefined>(link?.target)
   const [compareTo, setCompareTo] = useState('')
   const [differences, setDifferences] = useState<Difference[] | null>(null)
+  const [diagramOpen, setDiagramOpen] = useState(link?.target?.type === 'diagram')
+  const [previewDiagramId, setPreviewDiagramId] = useState(link?.target?.type === 'diagram' ? link.target.id : '')
+  const [diagramComparison, setDiagramComparison] = useState<'linked' | 'live' | 'single'>('linked')
+  const [comparisonBaseline, setComparisonBaseline] = useState<Baseline | null>(null)
+  const [comparisonError, setComparisonError] = useState('')
   const [report, setReport] = useState('')
   const [restore, setRestore] = useState(false)
   const reportFrame = useRef<HTMLIFrameElement>(null)
   const elements = useMemo(() => new Map(model.elements.map(item => [item.id, item])), [model.elements])
   const grant = overview?.grant
+  const comparisonId = diagramOpen && diagramComparison === 'linked' && baseline
+    ? compareTo || baseline.info.comparedTo : ''
+
+  useEffect(() => {
+    setComparisonError('')
+    if (!comparisonId) return
+    let active = true
+    void api.baseline(comparisonId).then(value => { if (active) setComparisonBaseline(value) })
+      .catch(reason => { if (active) setComparisonError(reason instanceof Error ? reason.message : String(reason)) })
+    return () => { active = false }
+  }, [api, comparisonId])
+
+  const matchedBaseline = comparisonId && comparisonBaseline?.info.id === comparisonId ? comparisonBaseline : null
+  const before = diagramComparison === 'live' && baseline ? { label: baseline.info.name, snapshot: baseline.snapshot }
+    : matchedBaseline ? { label: matchedBaseline.info.name, snapshot: matchedBaseline.snapshot } : undefined
+  const after = baseline && (diagramComparison === 'live'
+    ? { label: t('当前模型 · rev {revision}', { revision: model.revision }), snapshot: model }
+    : { label: baseline.info.name, snapshot: baseline.snapshot })
+  const diagrams = new Map([
+    ...(before?.snapshot.diagrams ?? []).map(item => [item.id, item] as const),
+    ...(after?.snapshot.diagrams ?? []).map(item => [item.id, item] as const),
+  ])
+  const chosenDiagramId = (diagrams.has(previewDiagramId) && previewDiagramId)
+    || (target?.type === 'diagram' && diagrams.has(target.id) ? target.id : '')
+    || diagrams.keys().next().value || ''
 
   useEffect(() => {
     if (!link?.baseline) return
@@ -82,6 +115,11 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
       setCompareTo('')
       setDifferences(null)
       setReport('')
+      setDiagramComparison('linked')
+      if (item.type === 'diagram') {
+        setPreviewDiagramId(item.id)
+        setDiagramOpen(true)
+      }
       void run(async () => { setBaseline(await api.baseline(version)) })
     } else {
       onLocate(item)
@@ -94,6 +132,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
     setCompareTo('')
     setBaselineTarget(undefined)
     setRestore(false)
+    setDiagramComparison('linked')
     setBaseline(id ? await api.baseline(id) : null)
   }
 
@@ -164,7 +203,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
     elements.get(item.id)?.type.split('::').at(-1)?.toLowerCase().replace(/_/g, '') === 'testcase') ?? []
 
   return <div className="project-layer" onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose() }}>
-    <section className="project-dialog" role="dialog" aria-modal="true" aria-label="项目工作区">
+    <section className={`project-dialog${section === 'baseline' && diagramOpen ? ' diagram-preview-open' : ''}`} role="dialog" aria-modal="true" aria-label="项目工作区">
       <header><h2>项目工作区 · {name}</h2><button type="button" autoFocus disabled={busy} onClick={onClose}>关闭</button></header>
       <nav aria-label="项目工作区栏目">{SECTIONS.filter(([id]) => id !== 'members' || grant?.canManage).map(([id, label]) =>
         <button type="button" key={id} aria-pressed={section === id} onClick={() => { setSection(id); setError(''); setNotice('') }}>{label}</button>)}</nav>
@@ -233,10 +272,10 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
             <button className="project-primary" disabled={busy || !baselineName.trim() || Boolean(coverage?.counts.error)}>发布 rev {model.revision}</button>
             {Boolean(coverage?.counts.error) && <span className="project-error">有 {coverage?.counts.error} 项结构错误待修复。</span>}
           </form>}
-          <div className="project-fields"><label>基线<select aria-label="已发布基线" value={baseline?.info.id ?? ''} onChange={event => {
+          <div className="project-fields"><label>基线<select aria-label="已发布基线" disabled={busy} value={baseline?.info.id ?? ''} onChange={event => {
             const id = event.target.value; void run(() => openBaseline(id))
           }}><option value="">选择已发布基线</option>{overview?.baselines.map(item => <option key={item.id} value={item.id}>{item.name} · rev {item.revision}</option>)}</select></label>
-            {baseline && <><label>对比基线<select value={compareTo} onChange={event => {
+            {baseline && <><label>对比基线<select disabled={busy} value={compareTo} onChange={event => {
               const id = event.target.value; setCompareTo(id); setDifferences(null)
               if (id) void run(async () => { setDifferences(await api.diff(baseline.info.id, id)) })
             }}><option value="">发布时的对比基线</option>{overview?.baselines.filter(item => item.id !== baseline.info.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -259,11 +298,32 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
                 await api.restore(baseline.info.id, model.revision); setRestore(false); setNotice('已恢复并生成新版本'); await onRefresh(true)
               })}>确认恢复</button><button type="button" onClick={() => setRestore(false)}>取消</button></div>}
             {baselineTarget && describe(baseline.snapshot, baselineTarget, baseline.info.id)}
+            <div className="project-actions">
+              <button type="button" aria-expanded={diagramOpen} onClick={() => setDiagramOpen(!diagramOpen)}>{t('图纸预览与对比')}</button>
+              {diagramOpen && <label>{t('图纸')} <select value={chosenDiagramId} onChange={event => setPreviewDiagramId(event.target.value)}>
+                {!diagrams.size && <option value="">{t('此版本暂无图纸')}</option>}
+                {[...diagrams.values()].map(diagram => <option key={diagram.id} value={diagram.id}>{diagram.name}</option>)}
+              </select></label>}
+              {diagramOpen && <label>{t('图纸对比方式')} <select value={diagramComparison} onChange={event => setDiagramComparison(event.target.value as typeof diagramComparison)}>
+                <option value="linked">{t('对比所选基线')}</option>
+                <option value="live">{t('对比当前模型')}</option>
+                <option value="single">{t('仅预览所选版本')}</option>
+              </select></label>}
+            </div>
+            {diagramOpen && comparisonError && <p role="alert" className="project-error">{comparisonError}</p>}
+            {diagramOpen && comparisonId && !matchedBaseline && !comparisonError && <p role="status">{t('正在加载对比基线…')}</p>}
+            {diagramOpen && diagramComparison === 'linked' && !comparisonId && <p className="project-muted">{t('暂无上一基线，可改为对比当前模型。')}</p>}
+            {diagramOpen && after && chosenDiagramId && <DiagramComparison
+              key={`${chosenDiagramId}/${baseline.info.id}/${comparisonId}/${diagramComparison}`}
+              id={chosenDiagramId} before={before} after={after} context={diagramContext} />}
             <h3>变更明细（{(differences ?? baseline.changes).length}）</h3>
             <div className="project-grid-scroll"><table className="project-grid"><thead><tr><th>对象</th><th>操作</th><th>字段</th><th>原值</th><th>新值</th></tr></thead><tbody>
               {(differences ?? baseline.changes).map((change, index) => <tr key={index}><td><button type="button" onClick={() => {
                 const previous = compareTo || baseline.info.comparedTo
-                if (change.action === 'remove' && previous) locate(change, previous)
+                if (change.type === 'diagram') {
+                  setPreviewDiagramId(change.id)
+                  setDiagramOpen(true)
+                } else if (change.action === 'remove' && previous) locate(change, previous)
                 else setBaselineTarget(change)
               }}>{change.label}</button></td><td>{{ add: '新增', remove: '删除', update: '修改' }[change.action]}</td><td>{change.field}</td>
                 <td>{JSON.stringify(change.before)}</td><td>{JSON.stringify(change.after)}</td></tr>)}

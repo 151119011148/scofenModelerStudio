@@ -2215,6 +2215,57 @@ body.col-resizing * { cursor: col-resize !important; }
 .doc-tab-x:hover:not(:disabled) { background: #f1f3f7; color: var(--danger); }
 .doc-tab-add { border: none; background: transparent; padding: 0 8px 3px; font-size: 14px; color: var(--text-3); }
 .doc-tab-add:hover:not(:disabled) { background: transparent; color: var(--accent); }
+.doc-tab.pinned { border-bottom-color: var(--accent); }
+.doc-tab[draggable="true"] { cursor: grab; }
+.doc-tab-pin {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  flex: none;
+}
+.doc-tab-pin:hover:not(:disabled) { background: var(--accent-soft); }
+.diagram-legend {
+  position: absolute;
+  z-index: 14;
+  top: 76px;
+  right: 12px;
+  width: min(310px, calc(100% - 24px));
+  max-height: calc(100% - 100px);
+  padding: 10px;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  box-shadow: 0 5px 20px rgb(15 23 42 / 18%);
+}
+.diagram-legend-heading,
+.diagram-legend-item,
+.diagram-legend-item > span { display: flex; align-items: center; gap: 6px; }
+.diagram-legend-heading strong,
+.diagram-legend-item > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.diagram-legend-item { padding-block: 6px; border-top: 1px solid var(--line); }
+.diagram-legend-item:first-of-type { margin-top: 6px; }
+.diagram-legend small,
+.diagram-legend p { color: var(--text-3); }
+.diagram-legend button { padding: 3px 6px; white-space: nowrap; }
+.diagram-legend button[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
+.app.presenting > :not(.workspace),
+.workspace.presenting > :not(.canvas) { visibility: hidden; }
+.canvas.presentation {
+  position: fixed;
+  z-index: 85;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.canvas.presentation .doc-tabs,
+.canvas.presentation .minimap,
+.canvas.presentation .minimap-reopen { display: none; }
+.canvas.presentation > svg * { pointer-events: none !important; }
 .doc-tabs-meta {
   margin-left: auto;
   align-self: center;
