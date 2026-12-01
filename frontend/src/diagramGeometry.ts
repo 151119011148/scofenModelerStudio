@@ -1,4 +1,4 @@
-import type { ModelElement, Notation, Relationship, StyleMap } from './types'
+import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './types'
 import { controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
   readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
@@ -10,6 +10,22 @@ export type CanvasPosition = RouteRect & { element: ModelElement; style: StyleMa
 const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
 type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]
 export type InterfaceNamePlacement = 'above' | 'below' | InterfaceNameCorner
+
+export function diagramRelationshipMembership(diagrams: readonly Diagram[]) {
+  const byDiagram = new Map<string, Set<string>>()
+  const assigned = new Set<string>()
+  for (const { id, relationshipIds } of diagrams) {
+    if (!relationshipIds?.length) continue
+    byDiagram.set(id, new Set(relationshipIds))
+    for (const relationshipId of relationshipIds) assigned.add(relationshipId)
+  }
+
+  return (diagramId: string, relationshipId: string): boolean => {
+    const listed = byDiagram.get(diagramId)
+    // 没有显式引用的旧图按端点推导。新建关系尚无图引用，也继续按端点显示。
+    return !listed || listed.has(relationshipId) || !assigned.has(relationshipId)
+  }
+}
 
 export function diagramRouteRect(position: RouteRect & { element: ModelElement }): RouteRect {
   const shape = shapeOf(position.element.type)

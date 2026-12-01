@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import type { ElementTypeInfo, ModelElement, ModelSnapshot, Relationship } from './types'
 import {
-  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions,
+  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor,
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
@@ -30,7 +30,8 @@ function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string,
   const data = useMemo(() => {
     const diagram = snapshot?.diagrams.find(item => item.id === id)
     const elements = snapshot?.elements ?? []
-    const relationships = snapshot?.relationships ?? []
+    const diagramShowsRelationship = diagramRelationshipMembership(snapshot?.diagrams ?? [])
+    const relationships = snapshot?.relationships.filter(relation => diagramShowsRelationship(id, relation.id)) ?? []
     const elementById = new Map(elements.map(element => [element.id, element]))
     const childrenByOwner = new Map<string, ModelElement[]>()
     for (const element of elements) {

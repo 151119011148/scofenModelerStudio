@@ -96,7 +96,7 @@ import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition } from './customTypes'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
-  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions,
+  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
@@ -2335,6 +2335,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     () => new Map(model.relationships.map((relation) => [relation.id, relation])),
     [model.relationships],
   )
+  const diagramShowsRelationship = useMemo(() => diagramRelationshipMembership(model.diagrams), [model.diagrams])
 
   /**
    * 图 → 画布成员元素。
@@ -2564,7 +2565,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /**
    * Where-used：选中对象被哪些图、关系、属性引用。与「关系」页签的出 / 入边不同，
    * 这里回答的是「谁依赖我」——所在图、指向我的关系、引用型属性指到我的对象、所有者。
-   * 关系的引用面是两端元素与同时包含两端的图。属性扫描只在选中对象变化时跑一次。
+   * 关系列出包含两端并且引用了该关系的图。属性扫描只在选中对象变化时跑一次。
    */
   const whereUsed = useMemo(() => {
     const target = selected ?? selectedRelation
@@ -2575,7 +2576,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const diagrams = selected
       ? model.diagrams.filter((diagram) => diagram.elementIds.includes(targetId))
       : model.diagrams.filter((diagram) =>
-        diagram.elementIds.includes(selectedRelation!.sourceId) && diagram.elementIds.includes(selectedRelation!.targetId))
+        diagramShowsRelationship(diagram.id, targetId)
+        && diagram.elementIds.includes(selectedRelation!.sourceId) && diagram.elementIds.includes(selectedRelation!.targetId))
     const incoming = selected ? model.relationships.filter((relation) => relation.targetId === targetId) : []
     const referrers: { id: string; name: string; kind: 'element' | 'relation'; key: string }[] = []
     const scan = (object: ModelElement | Relationship, kind: 'element' | 'relation') => {
@@ -2602,7 +2604,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       : []
     const total = diagrams.length + incoming.length + referrers.length + (owner ? 1 : 0) + endpoints.length
     return { diagrams, incoming, referrers, owner, endpoints, total }
-  }, [selected, selectedRelation, model.diagrams, model.relationships, model.elements, elementById])
+  }, [selected, selectedRelation, model.diagrams, model.relationships, model.elements, elementById, diagramShowsRelationship])
 
   const renderRelationLink = (relation: Relationship, direction: 'out' | 'in') => {
     const otherId = direction === 'out' ? relation.targetId : relation.sourceId
@@ -3668,16 +3670,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }, [basePositions, moving, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
 
+  const currentDiagramRelationships = useMemo(() => model.relationships.filter(relation =>
+    diagramShowsRelationship(activeDiagramId, relation.id)),
+    [model.relationships, diagramShowsRelationship, activeDiagramId])
+
   /**
    * 序列图的图面计算：生命线列、消息时间槽、激活条与内容盒。
    * 记法坐标（含未落库的拖动实时值）是唯一输入，缩放/平移/适应窗口都据它取范围。
    */
   const sequenceFor = useCallback((items: CanvasPosition[]) => activeDiagramKind === 'seq'
-    ? layoutSequence(items, model.relationships, {
+    ? layoutSequence(items, currentDiagramRelationships, {
         elements: model.elements,
         interactionId: activeDiagramObj?.ownerId ?? null,
       })
-    : null, [activeDiagramKind, model.relationships, model.elements, activeDiagramObj?.ownerId])
+    : null, [activeDiagramKind, currentDiagramRelationships, model.elements, activeDiagramObj?.ownerId])
   const baseSequence = useMemo(() => sequenceFor(basePositions), [sequenceFor, basePositions])
   const seqLayout = useMemo(() => positions === basePositions ? baseSequence : sequenceFor(positions),
     [positions, basePositions, baseSequence, sequenceFor])
@@ -3706,7 +3712,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   )
 
   const basePositionById = useMemo(() => new Map(basePositions.map(item => [item.element.id, item])), [basePositions])
-  const ownershipRelations = useMemo(() => ownershipLinksFor(basePositionById, model.relationships), [basePositionById, model.relationships])
+  const ownershipRelations = useMemo(() => ownershipLinksFor(basePositionById, currentDiagramRelationships),
+    [basePositionById, currentDiagramRelationships])
   const basePortLinks = useMemo(() => detachedDiagramPorts(basePositions, basePositionById, ownershipRelations),
     [basePositions, basePositionById, ownershipRelations])
   const portLinks = useMemo(() => positions === basePositions ? basePortLinks : detachedDiagramPorts(positions, positionById, ownershipRelations),
@@ -3716,10 +3723,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const routingNodes = useMemo(() => positions === basePositions ? baseRoutingNodes : diagramRoutingNodes(activeDiagramKind, positions),
     [activeDiagramKind, positions, basePositions, baseRoutingNodes])
   const routingById = useMemo(() => new Map(routingNodes.map(node => [node.id, node])), [routingNodes])
-  const visibleRelations = useMemo(() => model.relationships.filter(relation =>
+  const visibleRelations = useMemo(() => currentDiagramRelationships.filter(relation =>
     basePositionById.has(relation.sourceId) && basePositionById.has(relation.targetId)
     && !seqMessageIds.has(relation.id) && !isLaneMembershipRelation(relation.type, activeDiagramKind)),
-    [model.relationships, basePositionById, activeDiagramKind, seqMessageIds])
+    [currentDiagramRelationships, basePositionById, activeDiagramKind, seqMessageIds])
   const diagramEdges = useMemo(() => diagramEdgesFor(visibleRelations, activeDiagramId, baseRoutingNodes),
     [visibleRelations, activeDiagramId, baseRoutingNodes])
   const committedRouting = useMemo(() => ({ nodes: baseRoutingNodes, edges: [...diagramEdges, ...basePortLinks] }),
@@ -3946,7 +3953,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const bounds = { maxX: canvas.maxX, maxY: canvas.maxY }
       const layoutInput: LayoutInput = {
         elements,
-        relationships: model.relationships.filter((item) => ids.has(item.sourceId) && ids.has(item.targetId)),
+        relationships: model.relationships.filter((item) => diagramShowsRelationship(diagram.id, item.id)
+          && ids.has(item.sourceId) && ids.has(item.targetId)),
         bounds, nodeSize, sizeOf,
         strategy: strategy === 'spaced' ? undefined : strategy,
         direction: layoutDirection,
@@ -4805,7 +4813,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const elements = [...full]
       .map((id) => elementById.get(id))
       .filter((element): element is ModelElement => element !== undefined)
-    const relationships = model.relationships.filter((relation) =>
+    const relationships = currentDiagramRelationships.filter((relation) =>
       full.has(relation.sourceId) && full.has(relation.targetId))
     const notations = onCanvas.map((item) => ({ elementId: item.element.id, x: item.x, y: item.y, w: item.w, h: item.h }))
     return { diagramId: activeDiagramId, elements, relationships, notations }

@@ -8,15 +8,31 @@ const { build } = require('esbuild')
 const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
-    contents: "export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'; export { interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'",
+    contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'
+      export { diagramRelationshipMembership } from './diagramGeometry'
+      export { interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
-  interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
+  diagramRelationshipMembership, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
+
+test('shared endpoints do not pull in a relation explicitly listed on a different diagram', () => {
+  const showsRelationship = diagramRelationshipMembership([
+    { id: 'physical', relationshipIds: ['physical-link', 'shared', 'second-physical-link'] },
+    { id: 'logical', relationshipIds: ['logical-link', 'shared'] },
+    { id: 'legacy', relationshipIds: [] },
+  ])
+  const relations = ['physical-link', 'logical-link', 'shared', 'second-physical-link', 'new-link']
+  const visible = (diagramId) => relations.filter(id => showsRelationship(diagramId, id))
+
+  assert.deepEqual(visible('physical'), ['physical-link', 'shared', 'second-physical-link', 'new-link'])
+  assert.deepEqual(visible('logical'), ['logical-link', 'shared', 'new-link'])
+  assert.deepEqual(visible('legacy'), relations)
+})
 
 test('interface endpoints follow the circle and retain each lead axis', () => {
   const circle = interfaceCircleBox({ x: 200, y: 70, w: 300, h: 80 })
