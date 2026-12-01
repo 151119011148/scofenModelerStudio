@@ -1,0 +1,103 @@
+.gantt {
+  --gantt-list-width: min(360px, 50vw);
+  --gantt-header-height: 44px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.gantt-toolbar, .gantt-edit, .gantt-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-2);
+}
+
+.gantt-toolbar { justify-content: space-between; }
+.gantt-toolbar h2 { margin: 2px 0 0; font-size: 16px; line-height: 1.35; }
+.gantt-kicker { color: var(--accent-text); font-weight: 600; }
+.gantt-toolbar label, .gantt-edit label, .gantt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.gantt-toolbar button, .gantt-edit button, .gantt-actions select, .gantt-edit input, .gantt-edit select { min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-2); }
+.gantt-edit strong { margin-right: 6px; }
+.gantt-error, .gantt-empty { padding: 12px 14px; color: var(--text-2); }
+.gantt-error { color: var(--danger); background: var(--danger-soft); }
+
+.gantt-scroll { overflow: auto; min-height: 0; flex: 1 1 auto; }
+.gantt-board { display: grid; width: max-content; min-height: 100%; }
+.gantt-list {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-right: 1px solid var(--line-2);
+}
+.gantt-list-heading, .gantt-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; align-items: stretch; }
+.gantt-list-heading, .gantt-ticks {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: var(--gantt-header-height);
+  align-items: center;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-2);
+  font-weight: 600;
+}
+.gantt-list-heading span:first-child { padding-left: 10px; }
+.gantt-row { border-bottom: 1px solid var(--line); }
+.gantt-row.selected { background: var(--accent-soft); }
+
+.gantt-row button { min-width: 0; border: 0; background: transparent; color: inherit; text-align: left; }
+.gantt-task-name { display: flex; align-items: center; gap: 7px; }
+.gantt-task-name span:first-child { color: var(--accent-text); }
+.gantt-task-name span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gantt-date { display: grid; align-content: center; padding: 0 4px; font: 10px/1.35 var(--mono); }
+.gantt-row button:hover:not(:disabled) { background: var(--accent-soft); }
+.gantt-date:disabled { opacity: 1; cursor: default; }
+
+.gantt-track { background: var(--surface); }
+.gantt-ticks { display: flex; }
+.gantt-ticks time { padding-inline-start: 5px; flex: none; border-left: 1px solid var(--line-2); font: 10px var(--mono); }
+.gantt-lanes { position: relative; }
+.gantt-grid {
+  position: absolute;
+  inset-block: 0;
+  background-image: linear-gradient(to right, var(--line) 1px, transparent 1px),
+    linear-gradient(to top, var(--line) 1px, transparent 1px);
+}
+.gantt-arrows { position: absolute; inset: 0; overflow: visible; color: var(--text-3); pointer-events: none; }
+.gantt-arrows > path { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.gantt-arrows > .conflict { color: var(--danger); stroke-dasharray: 3 2; }
+
+.gantt-bar {
+  position: absolute;
+  transform: translateY(-50%);
+  height: 15px;
+  border: 1px solid var(--accent-text);
+  border-radius: 3px;
+  padding: 0;
+  background: var(--accent);
+}
+.gantt-bar.child { background: var(--accent-soft); }
+.gantt-bar.milestone {
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  border-radius: 1px;
+}
+.gantt-bar.selected { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.gantt-legend { border-bottom: 0; border-top: 1px solid var(--line-2); }
+.gantt-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.gantt-legend i { width: 14px; height: 8px; border-radius: 2px; background: var(--accent); }
+.gantt-legend .gantt-milestone-key { width: 8px; transform: rotate(45deg); border: 1px solid var(--warning); background: var(--warning-soft); }
+.gantt-conflicts { color: var(--danger); }
+.gantt-conflicts summary { cursor: pointer; }
+.gantt-conflicts ul { margin: 4px 0; padding-inline-start: 16px; }

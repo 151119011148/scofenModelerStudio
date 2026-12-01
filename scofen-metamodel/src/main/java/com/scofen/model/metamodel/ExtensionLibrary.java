@@ -44,6 +44,9 @@ public final class ExtensionLibrary {
     public static final String SYSML_PROFILE_ID = "ext-sysml";
     /** UML 扩展包（Profile）元素 id。 */
     public static final String UML_PROFILE_ID = "ext-uml";
+    public static final String UAF_PROFILE_ID = "ext-uaf";
+    public static final String DODAF_PROFILE_ID = "ext-dodaf";
+
     /** UML 原始类型库（ModelLibrary）元素 id。 */
     public static final String PRIMITIVE_LIBRARY_ID = "ext-primitive";
     /** SysML 值类型库（ModelLibrary）元素 id。 */
@@ -91,10 +94,10 @@ public final class ExtensionLibrary {
         return false;
     }
 
-    /** 六个顶层扩展包 / 库，按界面展示顺序排列。 */
+    /** 顶层扩展包 / 库，按界面展示顺序排列。 */
     public static final List<String> ROOT_IDS = List.of(
             SYSML_PROFILE_ID, UML_PROFILE_ID, PRIMITIVE_LIBRARY_ID,
-            VALUE_LIBRARY_ID, UNITS_LIBRARY_ID, STANDARD_PROFILE_ID);
+            VALUE_LIBRARY_ID, UNITS_LIBRARY_ID, STANDARD_PROFILE_ID, UAF_PROFILE_ID, DODAF_PROFILE_ID);
 
     /**
      * 构造型归入哪个扩展包。
@@ -383,7 +386,7 @@ public final class ExtensionLibrary {
     public static List<Definition> definitions(String rootOwnerId) {
         List<Definition> result = new ArrayList<>();
 
-        // 六个顶层扩展包 / 库
+        // 通用扩展包 / 库
         result.add(definition(SYSML_PROFILE_ID, "PROFILE", "SysML 扩展包", rootOwnerId,
                 "SysML 1.6 通用扩展包：元类与构造型随项目提供。", List.of("profile"), Map.of()));
         result.add(definition(UML_PROFILE_ID, "PROFILE", "UML 扩展包", rootOwnerId,
@@ -398,7 +401,7 @@ public final class ExtensionLibrary {
         result.add(definition(STANDARD_PROFILE_ID, "PROFILE", "UML 标准构造型库", rootOwnerId,
                 "UML 2.5.1 StandardProfile L2 / L3 构造型。", List.of("profile"), Map.of()));
 
-        // 两个 Profile 下的「元类 / 构造型」子包
+        // UML / SysML 下的「元类 / 构造型」子包
         result.add(definition(SYSML_PROFILE_ID + METACLASS_PACKAGE_SUFFIX, "PACKAGE", "元类",
                 SYSML_PROFILE_ID, "SysML 1.6 元类清单。", List.of("package"), Map.of()));
         result.add(definition(SYSML_PROFILE_ID + STEREOTYPE_PACKAGE_SUFFIX, "PACKAGE", "构造型",
@@ -533,6 +536,10 @@ public final class ExtensionLibrary {
                     List.of("stereotype"), properties));
         }
 
+        addScheduleProfile(result, rootOwnerId, UAF_PROFILE_ID, "ext-uaf-project-roadmap",
+                "UAF Pj-Rm 项目路线图", "UAF Pj-Rm Projects Roadmap", "OMG UAF 1.2 · Pj-Rm");
+        addScheduleProfile(result, rootOwnerId, DODAF_PROFILE_ID, "ext-dodaf-pv2",
+                "DoDAF PV-2 项目时间线", "DoDAF PV-2 Project Timelines", "DoDAF 2.02 · PV-2");
         return List.copyOf(result);
     }
 
@@ -602,7 +609,7 @@ public final class ExtensionLibrary {
     }
 
     /**
-     * 通用扩展包的清单：六个顶层库 + 两个 Profile 下的「元类 / 构造型 / 关系」子包。
+     * 通用扩展包的清单，含 UML / SysML 下的「元类 / 构造型 / 关系」子包。
      */
     public static List<PackageInfo> packages() {
         List<PackageInfo> result = new ArrayList<>();
@@ -638,6 +645,8 @@ public final class ExtensionLibrary {
         return switch (id) {
             case SYSML_PROFILE_ID -> "SysML 扩展包";
             case UML_PROFILE_ID -> "UML 扩展包";
+            case UAF_PROFILE_ID -> "UAF 扩展包";
+            case DODAF_PROFILE_ID -> "DoDAF 扩展包";
             case PRIMITIVE_LIBRARY_ID -> "UML 原始类型库";
             case VALUE_LIBRARY_ID -> "SysML 值类型库";
             case UNITS_LIBRARY_ID -> "单位与量纲库";
@@ -650,12 +659,38 @@ public final class ExtensionLibrary {
         return switch (id) {
             case SYSML_PROFILE_ID -> "SysML Extension Package";
             case UML_PROFILE_ID -> "UML Extension Package";
+            case UAF_PROFILE_ID -> "UAF Extension Package";
+            case DODAF_PROFILE_ID -> "DoDAF Extension Package";
             case PRIMITIVE_LIBRARY_ID -> "UML Primitive Types";
             case VALUE_LIBRARY_ID -> "SysML Value Types";
             case UNITS_LIBRARY_ID -> "Units and Dimensions";
             case STANDARD_PROFILE_ID -> "UML Standard Profile";
             default -> id;
         };
+    }
+
+    private static void addScheduleProfile(List<Definition> result, String rootOwnerId,
+                                           String profile, String diagram, String name,
+                                           String english, String reference) {
+        result.add(definition(profile, "PROFILE", nameOf(profile), rootOwnerId,
+                reference + " 项目计划扩展，支持任务层级、里程碑与前后置关系。",
+                List.of("profile"), Map.of()));
+        result.add(definition(diagram, "DIAGRAM_TYPE", name, profile, reference, List.of(), Map.of(
+                Customization.DIAGRAM_BASE_KIND, "bdd",
+                Customization.DIAGRAM_LABEL_EN, english,
+                Customization.DIAGRAM_ALLOWED_TYPES, List.of("PACKAGE", "INSTANCE_SPECIFICATION"),
+                Customization.DIAGRAM_ALLOWED_RELATIONSHIPS, List.of("dependency"))));
+        addScheduleStereotype(result, profile, "ActualProject", "有计划起止日期的项目或任务", UmlMetaclass.PACKAGE);
+        addScheduleStereotype(result, profile, "ActualProjectMilestone", "单日项目里程碑",
+                UmlMetaclass.INSTANCE_SPECIFICATION);
+        addScheduleStereotype(result, profile, "ProjectSequence", "项目任务的完成后开始依赖", UmlMetaclass.DEPENDENCY);
+        addScheduleStereotype(result, profile, "MilestoneDependency", "涉及项目里程碑的时间依赖", UmlMetaclass.DEPENDENCY);
+    }
+
+    private static void addScheduleStereotype(List<Definition> result, String profile, String name,
+                                              String description, UmlMetaclass base) {
+        result.add(definition(profile + "-" + name, "STEREOTYPE", name, profile, description,
+                List.of("stereotype"), Map.of("extendsMetaclass", metaclassId(base))));
     }
 
     /** 直接挂在某个包下的某类元素数量。 */

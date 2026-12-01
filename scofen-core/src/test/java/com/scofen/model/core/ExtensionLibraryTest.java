@@ -78,6 +78,8 @@ class ExtensionLibraryTest {
                 .count();
         long stereotypeCount = executor.snapshot().elements().stream()
                 .filter(item -> "STEREOTYPE".equals(item.type()))
+                .filter(item -> !ExtensionLibrary.UAF_PROFILE_ID.equals(item.ownerId())
+                        && !ExtensionLibrary.DODAF_PROFILE_ID.equals(item.ownerId()))
                 .count();
 
         // 每个规范元类（除实现层系统属性外）都有对应的元类元素；
@@ -360,10 +362,22 @@ class ExtensionLibraryTest {
     }
 
     @Test
-    void packageCatalogDescribesTheWholeExtensionSubtree() {        List<ExtensionLibrary.PackageInfo> packages = ExtensionLibrary.packages();
+    void architectureExtensionsSeedBothScheduleViewsAndTheirStereotypes() {
+        ExtensionSeeder.seed(executor, "model-root");
+        assertThat(element("ext-uaf-project-roadmap").ownerId()).isEqualTo(ExtensionLibrary.UAF_PROFILE_ID);
+        assertThat(element("ext-dodaf-pv2").ownerId()).isEqualTo(ExtensionLibrary.DODAF_PROFILE_ID);
+        for (String profile : List.of(ExtensionLibrary.UAF_PROFILE_ID, ExtensionLibrary.DODAF_PROFILE_ID)) {
+            assertThat(executor.snapshot().elements().stream()
+                    .filter(item -> profile.equals(item.ownerId()) && "STEREOTYPE".equals(item.type()))
+                    .map(ModelElement::name))
+                    .containsExactlyInAnyOrder("ActualProject", "ActualProjectMilestone",
+                            "ProjectSequence", "MilestoneDependency");
+        }
+    }
 
-        // 六个顶层扩展包 / 库 + 两个 Profile 下的「元类」「构造型」「关系」子包
-        assertThat(packages).hasSize(12);
+    @Test
+    void packageCatalogDescribesTheWholeExtensionSubtree() {
+        List<ExtensionLibrary.PackageInfo> packages = ExtensionLibrary.packages();
         assertThat(packages).extracting(ExtensionLibrary.PackageInfo::id)
                 .containsExactlyInAnyOrder(
                         ExtensionLibrary.SYSML_PROFILE_ID,
@@ -372,6 +386,8 @@ class ExtensionLibraryTest {
                         ExtensionLibrary.VALUE_LIBRARY_ID,
                         ExtensionLibrary.UNITS_LIBRARY_ID,
                         ExtensionLibrary.STANDARD_PROFILE_ID,
+                        ExtensionLibrary.UAF_PROFILE_ID,
+                        ExtensionLibrary.DODAF_PROFILE_ID,
                         ExtensionLibrary.SYSML_PROFILE_ID + ExtensionLibrary.METACLASS_PACKAGE_SUFFIX,
                         ExtensionLibrary.SYSML_PROFILE_ID + ExtensionLibrary.STEREOTYPE_PACKAGE_SUFFIX,
                         ExtensionLibrary.SYSML_PROFILE_ID + ExtensionLibrary.RELATIONSHIP_PACKAGE_SUFFIX,

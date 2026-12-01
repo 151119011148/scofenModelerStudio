@@ -198,7 +198,7 @@ public class ModelController {
             // 预置图库里的定义与用户手建的完全同构，只有归属不同：前端要据此分开展示，
             // 否则「新建图类型」的编号会被预置模板顶高、定制面板也永远等不到空态。
             row.put("preset", com.scofen.model.metamodel.DiagramTypeLibrary.LIBRARY_PACKAGE_ID
-                    .equals(definition.ownerId()));
+                    .equals(definition.ownerId()) || com.scofen.model.metamodel.ExtensionLibrary.ownsId(definition.id()));
             row.put("frameTitle", com.scofen.model.metamodel.EffectiveDiagramSpec.frameTitleTemplate(definition));
             diagramTypes.add(row);
         }

@@ -94,6 +94,7 @@ import CustomizationPanel from './CustomizationPanel'
 import { StylePanel } from './StylePanel'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition } from './customTypes'
+import { GanttView, isScheduleDiagram } from './GanttView'
 import {
   clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
@@ -3925,7 +3926,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     let unchanged = 0
     let immutable = 0
     for (const diagram of targets) {
-      if (isLayoutImmutable(diagram.kind)) {
+      if (isScheduleDiagram(diagram) || isLayoutImmutable(diagram.kind)) {
         immutable += 1
         continue
       }
@@ -7133,8 +7134,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   useEffect(() => {
     if (!pendingObjectLink || pendingObjectLink.project !== activeProjectId || !workspaceReady || restoredProject !== activeProjectId) return
-    if (pendingObjectLink.target && !pendingObjectLink.baseline) locateProjectObject(pendingObjectLink.target)
-    setProjectPanel({ section: pendingObjectLink.baseline ? 'baseline' : 'review', link: pendingObjectLink })
+    const target = pendingObjectLink.target
+    if (target && !pendingObjectLink.baseline) locateProjectObject(target)
+    const scheduleLink = target?.type === 'diagram' && !pendingObjectLink.baseline
+      && isScheduleDiagram(model.diagrams.find(diagram => diagram.id === target.id))
+    if (!scheduleLink) {
+      setProjectPanel({ section: pendingObjectLink.baseline ? 'baseline' : 'review', link: pendingObjectLink })
+    }
     setPendingObjectLink(null)
   }, [pendingObjectLink, activeProjectId, model, workspaceReady, restoredProject])
 
@@ -8738,7 +8744,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             </span>
             <span className="props-object-kind">
               {selectedDiagram
-                ? diagramLabel(selectedDiagram.kind)
+                ? diagramLabel(selectedDiagram.customTypeId ?? selectedDiagram.kind)
                 : selectedRelation
                   ? t('关系 · {relation}', { relation: relationLabel(selectedRelation.type) })
                   : selected
@@ -8749,7 +8755,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           {propsTab === 'attrs' ? (
             selectedDiagram ? (
               <>
-                <div className="kv"><span>{t('类型')}</span><code>{t('图 · {label}', { label: pick(specs.find((s) => s.code === selectedDiagram.kind)?.label, specs.find((s) => s.code === selectedDiagram.kind)?.labelEn) ?? selectedDiagram.kind })}</code></div>
+                <div className="kv"><span>{t('类型')}</span><code>{t('图 · {label}', { label: diagramLabel(selectedDiagram.customTypeId ?? selectedDiagram.kind) })}</code></div>
                 <label className="field">
                   <span>{t('图名称')}</span>
                   <input
@@ -9593,6 +9599,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               onOpenCreate={(ownerId) => openCreate(ownerId)}
               onCreateQuickElement={(kind, ownerId, typeCode) => { void createTableElement(kind, ownerId, typeCode) }}
               onMatrix={async links => { await projectApi(activeProjectId).matrix(model.revision, links); await refresh() }}
+            />
+          ) : activeDiagramObj && isScheduleDiagram(activeDiagramObj) ? (
+            <GanttView key={`${activeProjectId}/${activeDiagramObj.id}`}
+              diagram={activeDiagramObj}
+              elements={projectElements}
+              relationships={model.relationships}
+              selectedId={selectedId}
+              canEdit={canEdit}
+              busy={busy}
+              onSelect={(id) => selectOnTree({ kind: 'element', id })}
+              command={runCommand}
             />
           ) : (
           <>

@@ -16,6 +16,8 @@ import com.scofen.model.metamodel.PropertyCatalog;
 import com.scofen.model.metamodel.Relationship;
 import com.scofen.model.metamodel.RelationshipType;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -36,6 +38,29 @@ import java.util.Set;
  * 同命名空间命名唯一、名称格式合法、若加入图则该图允许此类型。</p>
  */
 public final class ValidationEngine {
+
+    private static final String SCHEDULE_DATES = "schedule:dates";
+
+    private static void assertScheduleDates(ElementType type, Object value) {
+        if ((type != ElementType.PACKAGE && type != ElementType.INSTANCE_SPECIFICATION)
+                || !(value instanceof Map<?, ?> dates)
+                || !(dates.get("startDate") instanceof String start)
+                || !(dates.get("endDate") instanceof String end)
+                || !start.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+                || !end.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+            throw new ValidationException("排期需要有效的开始和结束日期（YYYY-MM-DD）");
+        }
+        try {
+            LocalDate first = LocalDate.parse(start);
+            LocalDate last = LocalDate.parse(end);
+            if (first.getYear() == 0 || first.isAfter(last)
+                    || (type == ElementType.INSTANCE_SPECIFICATION && !first.equals(last))) {
+                throw new ValidationException("任务结束日期不得早于开始日期，里程碑必须是单日");
+            }
+        } catch (DateTimeParseException ex) {
+            throw new ValidationException("排期包含无效日期");
+        }
+    }
 
     /**
      * 记号坐标的文档范围与节点尺寸：服务端下发，前端拖拽用同一组常量做边界约束。
@@ -161,6 +186,15 @@ public final class ValidationEngine {
                     }
                     return;
                 }
+                if (SCHEDULE_DATES.equals(key)) {
+                    ModelElement owner = repository.findElement(targetId)
+                            .orElseThrow(() -> new ValidationException("Unknown model object: " + targetId));
+                    if (!remove) {
+                        assertScheduleDates(ElementType.fromAny(owner.type()).orElse(null), value);
+                    }
+                    return;
+                }
+
                 // 用户定制属性 custom:*：自定义图类型 / 标签定义的声明，属表示层之外的
                 // 「元模型扩展」，不进 UML 规范清单，但键与值都必须过 Customization 白名单。
                 if (Customization.isCustomKey(key)) {
@@ -1237,6 +1271,10 @@ public final class ValidationEngine {
             return;
         }
         for (Map.Entry<String, Object> entry : element.properties().entrySet()) {
+            if (SCHEDULE_DATES.equals(entry.getKey())) {
+                assertScheduleDates(type, entry.getValue());
+                continue;
+            }
             // 定制属性走 Customization 白名单：批量创建（预置扩展图播种）同样受控，
             // 否则可以绕过 UPDATE_PROPERTY 往模型里塞非法基底 / 未知元素类型。
             if (Customization.isCustomKey(entry.getKey())) {
