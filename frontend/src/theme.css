@@ -13,8 +13,19 @@
   --text-2: #c9d2de;
   --text-3: #a4b0c0;
   --accent: #79baff;
+  --accent-text: #96c8ff;
   --accent-soft: #25394f;
+  --action-bg: #28598d;
+  --action-hover-bg: #30669f;
   --danger: #ff9b9c;
+  --danger-soft: #39232a;
+  --danger-border: #74454f;
+  --success: #96d9b4;
+  --success-soft: #21372e;
+  --success-border: #486a56;
+  --warning: #f4c780;
+  --warning-soft: #3a2e20;
+  --warning-border: #725d40;
   --titlebar-bg: #1c2027;
   --toolbar-bg: #222831;
   --sider-bg: #1b2027;
@@ -76,36 +87,11 @@
 
 [data-theme="dark"] .topbar,
 [data-theme="dark"] .statusbar { border-color: var(--line); }
-[data-theme="dark"] .topbar .toolbar { background: var(--toolbar-bg); }
 [data-theme="dark"] .canvas > svg {
   --canvas-viewport: #dce2ea;
   --canvas-frame-paper: #e5e9ef;
 }
-[data-theme="dark"] .topbar .mb-drop button,
-[data-theme="dark"] .topbar .mb-entry { background: var(--surface); color: var(--text-2); }
-[data-theme="dark"] .topbar .mb-entry:is(:hover, .checked) { background: var(--row-alt-bg); color: var(--accent); }
 [data-theme="dark"] .doc-tab { color: var(--text-2); }
-[data-theme="dark"] .doc-tab:hover { color: var(--accent); background: var(--surface-2); }
+[data-theme="dark"] .doc-tab:hover { color: var(--accent-text); background: var(--surface-2); }
 [data-theme="dark"] .doc-tab.active { color: var(--text); border-color: var(--accent); }
 [data-theme="dark"] .doc-tab-x:hover:not(:disabled) { background: var(--surface-2); }
-[data-theme="dark"] .prop-row .prop-label,
-[data-theme="dark"] .tb-group.current,
-[data-theme="dark"] .ng-thumb { background: var(--surface-2); }
-[data-theme="dark"] .prop-row .prop-value { background: transparent; }
-[data-theme="dark"] .prop-row.active :is(.prop-label,.prop-value) { background: var(--item-active-bg); color: var(--text); }
-[data-theme="dark"] .context-menu button,
-[data-theme="dark"] .v-table-toolbar, [data-theme="dark"] .vt-title, [data-theme="dark"] .ng-en,
-[data-theme="dark"] .ce-group h3, [data-theme="dark"] .ng-label { color: var(--text-2); }
-[data-theme="dark"] .context-menu button.danger { color: var(--danger); }
-[data-theme="dark"] :is(.ce-groups,.ng-grid,.ng-card,.v-table-toolbar input,.v-table-toolbar select,
-  .matrix-table .matrix-cell button,.project-dialog,.project-link-popover) {
-  background: var(--surface); color: var(--text); border-color: var(--line-2);
-}
-[data-theme="dark"] :is(.ng-card:hover,.ng-card.selected,.ng-label:hover,.ng-label.selected,.v-table th,
-  .ce-group h3,.v-table tbody tr:nth-child(even),.v-table-toolbar,.project-dialog > header,.project-grid th) {
-  background: var(--surface-2); color: var(--text); border-color: var(--line-2);
-}
-[data-theme="dark"] :is(.ng-name,.matrix-col button,.matrix-row button) { color: var(--text); }
-[data-theme="dark"] :is(.project-message small,.project-muted,.project-path,.project-object > span) { color: var(--text-3); }
-[data-theme="dark"] :is(.pp-current,.sb-badge.ok,.bd-empty.ok,.cov-stat.sat) { color: #96d9b4; }
-[data-theme="dark"] .pp-current { background: #21372e; }
