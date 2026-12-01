@@ -394,6 +394,10 @@ public final class PropertyCatalog {
                 s("powertype", "幂类型", REF, EXP),
                 s("generalization", "泛化", REFS, EXP));
         mc(UmlMetaclass.ASSOCIATION,
+                s("sourceMultiplicity", "起点基数", STR, STD),
+                s("targetMultiplicity", "终点基数", STR, STD),
+                s("sourceRole", "起点角色", STR, STD),
+                s("targetRole", "终点角色", STR, STD),
                 s("isDerived", "是否派生", BOOL, STD),
                 s("memberEnd", "成员端", REFS, STD),
                 s("ownedEnd", "拥有的端", REFS, EXP),

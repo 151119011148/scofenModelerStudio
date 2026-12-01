@@ -27,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.Objects;
 import java.util.Set;
 
@@ -38,6 +39,26 @@ import java.util.Set;
  * 同命名空间命名唯一、名称格式合法、若加入图则该图允许此类型。</p>
  */
 public final class ValidationEngine {
+
+    private static final Pattern MULTIPLICITY = Pattern.compile("(0|[1-9][0-9]{0,8})(?:\\.\\.(0|[1-9][0-9]{0,8}|\\*))?");
+
+    private static void assertAssociationEnd(String key, Object value) {
+        if ("sourceMultiplicity".equals(key) || "targetMultiplicity".equals(key)) {
+            if (!(value instanceof String text)) {
+                throw new ValidationException("基数必须为文本");
+            }
+            if ("*".equals(text)) return;
+            var match = MULTIPLICITY.matcher(text);
+            if (!match.matches() || (match.group(2) != null && !"*".equals(match.group(2))
+                    && Integer.parseInt(match.group(1)) > Integer.parseInt(match.group(2)))) {
+                throw new ValidationException("请输入有效基数，例如 1、0..1、0..*、1..* 或 2..5");
+            }
+        } else if (("sourceRole".equals(key) || "targetRole".equals(key))
+                && (!(value instanceof String text) || text.isBlank()
+                    || text.length() > 80 || text.codePoints().anyMatch(Character::isISOControl))) {
+            throw new ValidationException("关联角色需为不超过 80 字的单行文本");
+        }
+    }
 
     private static final String SCHEDULE_DATES = "schedule:dates";
 
@@ -241,6 +262,7 @@ public final class ValidationEngine {
                     throw new ValidationException("计算属性 / 派生属性不可修改（UML 规范只读）: " + key);
                 }
                 assertPropertyValue(repository, relSpec, value, remove);
+                if (!remove) assertAssociationEnd(key, value);
                 if ("name".equals(key) && !remove) {
                     assertNameFormat(String.valueOf(value));
                 }
@@ -556,6 +578,7 @@ public final class ValidationEngine {
                 RelationshipType relType = RelationshipType.fromAny(cmd.str("type"))
                         .orElseThrow(() -> new ValidationException(
                                 "Unknown relationship type: " + cmd.str("type")));
+                cmdObjectMap(cmd, "properties").forEach(ValidationEngine::assertAssociationEnd);
                 // 带上 diagramId 时按图规范校验：组件工具箱只显示当前图允许的关系，服务端不信任前端过滤。
                 String diagramId = cmd.str("diagramId");
                 if (diagramId != null && !diagramId.isBlank()) {

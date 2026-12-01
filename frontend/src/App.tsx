@@ -94,6 +94,7 @@ import CustomizationPanel from './CustomizationPanel'
 import { StylePanel } from './StylePanel'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition } from './customTypes'
+import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
   clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
@@ -7332,6 +7333,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const tEdge = clipDiagramEnd(to.type, endPoint, route[route.length - 2], targetRect)
     const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
     const style = relationshipStyle(relation.type)
+    const ends = associationEnds(relation)
+    const arrowStyle = ends.length ? 'none' : style.arrow
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
     const lineStyle = relationStyleOf(relation, activeDiagramId)
     const lineColor = colorOr(lineStyle, 'lineColor', style.color)
@@ -7344,7 +7347,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const mid = labelPosition ?? routeMidpoint(route)
     const midX = mid.x
     const midY = mid.y
-    const routePoints = [sEdge, ...route.slice(1, -1), tEdge].map((point) => `${point.x},${point.y}`).join(' ')
+    const path = [sEdge, ...route.slice(1, -1), tEdge]
+    const routePoints = path.map((point) => `${point.x},${point.y}`).join(' ')
     const straight = relation.sourceId !== relation.targetId && lineStyle.lineRouting === 'straight'
     const sourceName = from.name
     const targetName = to.name
@@ -7388,15 +7392,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={isSelected ? lineWidth + 0.8 : lineWidth}
           strokeDasharray={lineDash}
         />
-        {style.arrow === 'filled' && (
+        {arrowStyle === 'filled' && (
           <polygon points={arrow.points} fill={lineColor} stroke="none" />
         )}
-        {style.arrow === 'hollow' && (
+        {arrowStyle === 'hollow' && (
           <polygon points={arrow.points} fill={CANVAS_PAPER} stroke={lineColor} strokeWidth={1.4} />
         )}
-        {style.arrow === 'open' && (
+        {arrowStyle === 'open' && (
           <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
         )}
+        <AssociationEndLabels ends={ends} path={path} fontSize={labelSize} color={lineColor} paper={CANVAS_PAPER} />
         {labelText && (
           <g>
             <rect

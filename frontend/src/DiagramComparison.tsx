@@ -6,6 +6,7 @@ import {
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
+import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf } from './diagramStyle'
 import { arrowGeometry, isLaneMembershipRelation, relationshipStyle, routeMidpoint, textWidth, wrapLabel, type RoutePoint } from './notation'
 import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
@@ -112,6 +113,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
     const restyled = styleKey(relationStyleOf(a.relation, id)) !== styleKey(relationStyleOf(b.relation, id))
       || a.relation.type !== b.relation.type || a.relation.name !== b.relation.name
       || a.relation.properties?.messageSort !== b.relation.properties?.messageSort
+      || JSON.stringify(associationEnds(a.relation)) !== JSON.stringify(associationEnds(b.relation))
     if (rerouted || restyled) lines.set(key, 'changed')
     counts.rerouted += Number(rerouted)
     counts.relationChanges += Number(restyled)
@@ -153,7 +155,8 @@ function Stroke({ relation, path, diagramId, change, message }: {
   const tip = path.at(-1)!
   const previous = path.at(-2)!
   const arrow = arrowGeometry(previous.x, previous.y, tip.x, tip.y)
-  const arrowStyle = messageStyle?.arrow ?? spec.arrow
+  const ends = associationEnds(relation)
+  const arrowStyle = messageStyle?.arrow ?? (ends.length ? 'none' : spec.arrow)
   const points = path.map(({ x, y }) => `${x},${y}`).join(' ')
   const mid = routeMidpoint(path)
   const size = numberValue(style, 'labelFontSize', 10.5)
@@ -165,6 +168,7 @@ function Stroke({ relation, path, diagramId, change, message }: {
     <polyline points={points} fill="none" stroke={color} strokeWidth={width} strokeDasharray={dash || undefined} />
     {arrowStyle === 'open' && <polyline points={`${arrow.v1} ${tip.x},${tip.y} ${arrow.v2}`} fill="none" stroke={color} strokeWidth={width} />}
     {(arrowStyle === 'filled' || arrowStyle === 'hollow') && <polygon points={arrow.points} fill={arrowStyle === 'filled' ? color : PAPER} stroke={color} strokeWidth={width} />}
+    <AssociationEndLabels ends={ends} path={path} fontSize={size} color={color} paper={PAPER} />
     {label && <g>
       <rect x={mid.x - labelWidth / 2} y={mid.y - size - 4} width={labelWidth} height={size + 4} rx="2" fill={PAPER} />
       <text x={mid.x} y={mid.y - 4} textAnchor="middle" fontSize={size} fill={color}>{label}</text>

@@ -68,6 +68,32 @@ class ModelControllerTest {
     }
 
     @Test
+    void associationEndsChangeTogetherAndRejectReversedBounds() {
+        post("CREATE_ELEMENT", Map.of("id", "er-root", "type", "Package", "name", "模型"), 0, "root");
+        post("CREATE_ELEMENT", Map.of("id", "parent", "type", "Block", "name", "分类", "ownerId", "er-root"), 1, "parent");
+        post("CREATE_ELEMENT", Map.of("id", "asset", "type", "Block", "name", "资产", "ownerId", "er-root"), 2, "asset");
+        post("CREATE_RELATIONSHIP", Map.of("id", "r-own", "type", "association",
+                "sourceId", "parent", "targetId", "asset", "name", "1 | 0..* 归类"), 3, "association");
+        var prior = executor.snapshot();
+        Map<String, Object> bad = Map.of("items", List.of(Map.of("id", "r-own", "name", "资产归属分类",
+                "sourceMultiplicity", "1", "targetMultiplicity", "5..2")));
+        assertThatThrownBy(() -> post("SET_ASSOCIATION_ENDS", bad, 4, "invalid"))
+                .isInstanceOf(ValidationException.class);
+        assertThat(executor.snapshot()).isEqualTo(prior);
+        Map<String, Object> good = Map.of("items", List.of(Map.of("id", "r-own", "name", "资产归属分类",
+                "sourceMultiplicity", "1", "targetMultiplicity", "0..*", "sourceRole", "主分类")));
+        assertThat(post("SET_ASSOCIATION_ENDS", good, 4, "corrected").revision()).isEqualTo(5);
+        var result = executor.snapshot().relationships().get(0);
+        assertThat(result.name()).isEqualTo("资产归属分类");
+        assertThat(result.sourceId()).isEqualTo("parent");
+        assertThat(result.targetId()).isEqualTo("asset");
+        assertThat(result.properties()).containsEntry("sourceMultiplicity", "1")
+                .containsEntry("targetMultiplicity", "0..*").containsEntry("sourceRole", "主分类");
+        controller.undo("session-1");
+        assertThat(executor.snapshot().relationships()).isEqualTo(prior.relationships());
+    }
+
+    @Test
     void staleRevisionIsMappedToHttp409() {
         var response = new ApiExceptionHandler().conflict(new RevisionConflictException(0L, 3L));
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);

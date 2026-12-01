@@ -5,6 +5,7 @@ import com.scofen.model.core.CommandExecutor;
 import com.scofen.model.core.Patch;
 import com.scofen.model.core.ProjectRoot;
 import com.scofen.model.core.ValidationEngine;
+import com.scofen.model.core.ValidationException;
 import com.scofen.model.metamodel.ContainmentRules;
 import com.scofen.model.metamodel.DiagramKind;
 import com.scofen.model.metamodel.ElementType;
@@ -401,7 +402,39 @@ public class ModelController {
         // 客户端拿到的应是可诊断的 400，而不是「服务器内部错误」。
         Map<String, Object> payload = request.payload() == null ? Map.of() : request.payload();
         Command command = new Command(request.type(), payload, request.baseRevision(), clientCmdId);
-        return forProject(projectId).execute(sessionId, command);
+        CommandExecutor runtime = forProject(projectId);
+        if ("SET_ASSOCIATION_ENDS".equals(command.type())) {
+            return runtime.executeBatch(sessionId, command.baseRevision(), clientCmdId, associationUpdates(payload, runtime.snapshot()));
+        }
+        return runtime.execute(sessionId, command);
+    }
+
+    private static List<Command> associationUpdates(Map<String, Object> payload, ModelSnapshot model) {
+        if (!(payload.get("items") instanceof List<?> rows) || rows.isEmpty() || rows.size() > 100) {
+            throw new ValidationException("请提供 1 到 100 条关联");
+        }
+        var associations = model.relationships().stream()
+                .filter(relation -> RelationshipType.fromAny(relation.type()).orElse(null) == RelationshipType.ASSOCIATION)
+                .map(relation -> relation.id()).collect(java.util.stream.Collectors.toSet());
+        List<Command> updates = new ArrayList<>();
+        for (Object row : rows) {
+            if (!(row instanceof Map<?, ?> item)
+                    || !(item.get("id") instanceof String id) || !associations.remove(id)
+                    || !(item.get("name") instanceof String)
+                    || !(item.get("sourceMultiplicity") instanceof String)
+                    || !(item.get("targetMultiplicity") instanceof String)) {
+                throw new ValidationException("关联需要 ID、名称和两端基数");
+            }
+            for (String key : List.of("sourceMultiplicity", "targetMultiplicity", "sourceRole", "targetRole", "name")) {
+                if (item.containsKey(key)) {
+                    Object value = item.get(key);
+                    if (!(value instanceof String text)) throw new ValidationException("关联属性必须为文本");
+                    updates.add(Command.of("UPDATE_PROPERTY", 0, id + ":" + key, text.isBlank() && key.endsWith("Role")
+                            ? Map.of("id", id, "key", key, "remove", true) : Map.of("id", id, "key", key, "value", text)));
+                }
+            }
+        }
+        return updates;
     }
 
     public Patch undo(String sessionId) {
