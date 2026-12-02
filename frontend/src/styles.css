@@ -1775,6 +1775,7 @@ body.row-resizing * { cursor: row-resize !important; }
 .legend-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 
 .node { cursor: grab; }
+.node[data-bdd-field-row] { cursor: pointer; }
 .node.dragging { cursor: grabbing; }
 .canvas > svg.linking .node { cursor: crosshair; }
 .node.link-source { filter: drop-shadow(0 0 3px rgba(15, 118, 110, .45)); }

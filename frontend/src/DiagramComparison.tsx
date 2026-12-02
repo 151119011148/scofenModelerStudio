@@ -1,13 +1,14 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import type { ElementTypeInfo, ModelElement, ModelSnapshot, Relationship } from './types'
 import {
-  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
+  clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor,
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
+import { fieldStacks } from './fieldStacks'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
-import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf } from './diagramStyle'
+import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { arrowGeometry, isLaneMembershipRelation, relationshipStyle, routeMidpoint, textWidth, wrapLabel, type RoutePoint } from './notation'
 import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
 import { CANVAS_GRADIENTS } from './shapeStyle'
@@ -42,7 +43,10 @@ function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string,
       childrenByOwner.set(element.ownerId, children)
     }
     const ids = new Set(diagram?.elementIds)
-    const positions = diagramPositions(elements.filter(element => ids.has(element.id)), snapshot?.notations ?? [], id, context.nodeSize)
+    const rawPositions = diagramPositions(elements.filter(element => ids.has(element.id)), snapshot?.notations ?? [], id, context.nodeSize)
+    const stacks = fieldStacks(diagram?.kind ?? '', rawPositions.filter(position =>
+      !shapeVariantOf(position.element.type, position.style)))
+    const positions = compactBddFields(rawPositions, stacks)
     const byId = new Map(positions.map(position => [position.element.id, position]))
     const sequence = diagram?.kind === 'seq'
       ? layoutSequence(positions, relationships, { elements, interactionId: diagram.ownerId }) : null

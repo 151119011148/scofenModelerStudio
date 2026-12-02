@@ -8,6 +8,7 @@ import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
 import { svgUrl } from './iconAssets'
 import { t } from './i18n'
+import { bddFieldText } from './fieldStacks'
 
 interface NodeContext {
   codeOf: (type: string) => string
@@ -31,7 +32,7 @@ interface NodeInteraction {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 export function renderDiagramNode(
-  { element, x, y, w, h, style }: CanvasPosition,
+  { element, x, y, w, h, style, compartments, compartmentRow }: CanvasPosition,
   { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
   { selected, multiSelected, isLinkSource, dragging, onDown, onMenu, onQuick }: NodeInteraction = {},
@@ -40,7 +41,7 @@ export function renderDiagramNode(
   const code = codeOf(element.type)
   const info = typeInfo.get(code)
   const shapeVariant = shapeVariantOf(code, style)
-  const isPort = shape === 'port' || shape === 'flowport'
+  const isPort = !compartmentRow && (shape === 'port' || shape === 'flowport')
   // 生命线以图面计算为准：表头对齐到同一行，宽度取到放得下名字，竖线一直伸到共享底边。
   const lifeline = shape === 'lifeline' ? seqLifelineById.get(element.id) : undefined
   const bw = isPort ? METRICS.portSize : lifeline?.width ?? w
@@ -58,7 +59,7 @@ export function renderDiagramNode(
   const fill = isLinkSource ? INTERACTIVE.linkSourceFill : selected ? INTERACTIVE.selectedFill : colorOr(style, 'fill', defaultFill)
   const stroke = isLinkSource ? INTERACTIVE.linkSourceStroke : selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', look.stroke)
   const strokeW = isLinkSource || selected ? 2 : numberValue(style, 'strokeWidth', look.strokeWidth)
-  const isClass = shape === 'classifier'
+  const isClass = shape === 'classifier' && !compartments
   const requestedFontSize = numberValue(style, 'fontSize', 12)
   const fontSize = isClass ? Math.min(requestedFontSize, bh * 0.21) : requestedFontSize
   const smallFontSize = isClass ? fontSize * 0.82 : Math.max(8, fontSize - 2)
@@ -73,7 +74,7 @@ export function renderDiagramNode(
   const nameTextStyle: CSSProperties = { ...baseTextStyle, fontSize }
   const smallTextStyle: CSSProperties = { ...baseTextStyle, fontSize: smallFontSize }
   // 类三栏 / 枚举 / 用例按 UML 规范居中排字，其余左对齐（用户显式设 textAlign 时听用户的）。
-  const centered = (shape === 'classifier' || shape === 'usecase' || shape === 'enumeration'
+  const centered = (!!compartments || shape === 'classifier' || shape === 'usecase' || shape === 'enumeration'
     || (!!shapeVariant && shapeVariant !== 'layer'))
     && style.textAlign === undefined
   const labelX = centered ? bx + bw / 2 : alignX(style, bx, bw)
@@ -122,7 +123,12 @@ export function renderDiagramNode(
   const pkgTabH = Math.max(packageTabHeight(bh), fontSize + 8)
 
   let shapeSvg: ReactNode = null
-  switch (shapeVariant || shape) {
+  if (compartmentRow) {
+    shapeSvg = <rect x={bx + 2} y={by} width={Math.max(1, bw - 4)} height={bh}
+      fill={selected || multiSelected || isLinkSource ? fill : 'transparent'} />
+  } else if (compartments) {
+    shapeSvg = <rect x={bx} y={by} width={bw} height={bh} fill={fill} stroke={stroke} strokeWidth={strokeW} />
+  } else switch (shapeVariant || shape) {
     case 'database':
       shapeSvg = databaseGlyph({ x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
       break
@@ -285,11 +291,11 @@ export function renderDiagramNode(
   const isEnum = shape === 'enumeration'
   const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
   const showText =
-    !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
+    !compartments && !compartmentRow && !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
   const showLabel = shape === 'actor' || shape === 'pseudostate'
   // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
   const showCompartment =
-    !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
+    !compartments && !compartmentRow && !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
   const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
   const memberStep = smallFontSize + 2
   const memberY = memberDivider + memberStep + 2
@@ -318,10 +324,13 @@ export function renderDiagramNode(
   const interfaceNameOnLeft = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Left')
   const interfaceNameAbove = interfaceNamePlacement === 'above' || interfaceNamePlacement.startsWith('upper')
 
+  const fieldText = compartmentRow ? bddFieldText(element, elementById) : ''
+
   return (
     <g
       className={`node ${dragging ? 'dragging' : ''} ${isLinkSource ? 'link-source' : ''}`}
       data-element-id={element.id}
+      data-bdd-field-row={compartmentRow ? 'true' : undefined}
       data-canvas-selected={selected || multiSelected || undefined}
       data-shape-variant={shapeVariant || undefined}
       fillOpacity={numberValue(style, 'fillOpacity', 1)}
@@ -329,7 +338,7 @@ export function renderDiagramNode(
       onPointerDown={onDown ? event => onDown(event, element, bx, by) : undefined}
       onContextMenu={onMenu ? event => onMenu(event, element.id) : undefined}
     >
-      {multiSelected && !selected && (
+      {multiSelected && !selected && !compartmentRow && (
         <rect
           x={bx - 4}
           y={by - 4}
@@ -344,6 +353,32 @@ export function renderDiagramNode(
         />
       )}
       {shapeSvg}
+      {compartments && <>
+        <title>{element.name}</title>
+        <text x={labelX} y={by + compartments.headerHeight * 0.33} textAnchor={labelAnchor}
+          dominantBaseline="central" className="node-type" style={smallTextStyle} fillOpacity={1}>
+          {wrapLabel(`«${info?.uml ?? element.type}»`, Math.max(1, bw - 18), smallFontSize, 1)[0]}
+        </text>
+        <text x={labelX} y={by + compartments.headerHeight * 0.7} textAnchor={labelAnchor}
+          dominantBaseline="central" className="node-name" style={nameTextStyle} fillOpacity={1}>
+          {wrapLabel(element.name, Math.max(1, bw - 18), fontSize, 1)[0]}
+        </text>
+        {compartments.sections.map(({ label, top, height }) => <g key={label} data-bdd-compartment={label} pointerEvents="none">
+          <line x1={bx} y1={by + top} x2={bx + bw} y2={by + top}
+            stroke={look.dividerColor} strokeWidth={1} />
+          <text x={bx + bw / 2} y={by + top + height / 2} textAnchor="middle"
+            dominantBaseline="central" className="node-child" style={{ ...smallTextStyle, fontStyle: 'italic' }}
+            fillOpacity={0.82}>{t(label)}</text>
+        </g>)}
+      </>}
+      {compartmentRow && <>
+        <title>{fieldText}</title>
+        <text x={bx + 9} y={by + bh / 2} dominantBaseline="central" className="node-child"
+          data-bdd-field={element.id} style={{ ...nameTextStyle, fontSize: compartmentRow.fontSize }} fillOpacity={1}
+          pointerEvents="none">
+          {wrapLabel(fieldText, Math.max(1, bw - 18), compartmentRow.fontSize, 1)[0]}
+        </text>
+      </>}
       {interfaceBox && (
         <>
           <title>{element.name}</title>
@@ -387,7 +422,7 @@ export function renderDiagramNode(
           ))}
         </text>
       )}
-      {selected && !multiSelected && onQuick && (
+      {selected && !multiSelected && !compartmentRow && onQuick && (
         <g
           className="node-quick-add"
           data-export="omit"

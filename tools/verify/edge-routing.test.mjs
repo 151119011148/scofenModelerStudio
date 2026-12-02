@@ -9,16 +9,51 @@ const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
     contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'
-      export { diagramRelationshipMembership } from './diagramGeometry'
+      export { compactBddFields, diagramRelationshipMembership, diagramRoutingNodes } from './diagramGeometry'
+      export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
-  diagramRelationshipMembership, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
+  compactBddFields, diagramRelationshipMembership, diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection,
+  interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
+
+test('BDD field groups fit a shared outline and keep their original notation coordinates', () => {
+  const position = (id, type, y, h, ownerId = null) => ({
+    element: { id, type, ownerId, name: id }, x: 20, y, w: 260, h, style: {},
+  })
+  const header = position('block', 'Block', 50, 58)
+  const rows = [position('first','Property',108,38,'block'), position('count','ValueProperty',146,38,'block'),
+    position('last','Property',184,38,'block')]
+  const detached = position('detached','Property',320,38,'block')
+  const raw = [header, ...rows, detached]
+  const stacks = fieldStacks('bdd', raw)
+  const display = compactBddFields(raw, stacks)
+  const block = display[0]
+  assert.deepEqual(block.compartments.sections.map(section => section.label), ['属性','值属性'])
+  const fields = display.filter(item => item.compartmentRow)
+  assert.deepEqual(fields.map(item => item.element.id), ['first','last','count'])
+  assert(fields.every(item => item.y + item.h <= block.y + block.h))
+  assert.equal(display.find(item => item.element.id === 'detached'), detached)
+  assert.equal(raw[0].h, 58)
+  assert.equal(raw[2].y, 146)
+  const byId = new Map(diagramRoutingNodes('bdd', display).map(item => [item.id, item]))
+  assert.equal(byId.get('block').rect.h, block.h)
+  assert.equal(byId.get('first').footprint.h, block.h)
+  assert.deepEqual([...movableFieldSelection(new Set(['block']), stacks)], ['block','first','count','last'])
+  assert.deepEqual([...movableFieldSelection(new Set(['first']), stacks)], [])
+})
+
+test('BDD field signatures show saved type, multiplicity, direction and initial value', () => {
+  const member = { name: 'status', properties: { type: 'int', lowerValue: '0', upperValue: '*', direction: 'out',
+    defaultValue: 0, visibility: 'private', isDerived: true } }
+  assert.equal(bddFieldText(member, new Map([['int', { name: 'Integer' }]])), '− out /status : Integer [0..*] = 0')
+  assert.equal(bddFieldText({ name: 'documentId', properties: {} }, new Map()), 'documentId')
+})
 
 test('shared endpoints do not pull in a relation explicitly listed on a different diagram', () => {
   const showsRelationship = diagramRelationshipMembership([

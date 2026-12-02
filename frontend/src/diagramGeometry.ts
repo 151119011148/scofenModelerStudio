@@ -2,11 +2,16 @@ import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './
 import { controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
   readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
-import { relationStyleOf, shapeVariantOf } from './diagramStyle'
-import { fieldStackObstacles, fieldStacks } from './fieldStacks'
+import { numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
+import { bddCompartmentOf, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { METRICS } from './shapeStyle'
 
-export type CanvasPosition = RouteRect & { element: ModelElement; style: StyleMap }
+export type CanvasPosition = RouteRect & {
+  element: ModelElement
+  style: StyleMap
+  compartments?: { headerHeight: number; sections: { label: string; top: number; height: number }[] }
+  compartmentRow?: { ownerId: string; fontSize: number }
+}
 const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
 type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]
 export type InterfaceNamePlacement = 'above' | 'below' | InterfaceNameCorner
@@ -27,7 +32,58 @@ export function diagramRelationshipMembership(diagrams: readonly Diagram[]) {
   }
 }
 
-export function diagramRouteRect(position: RouteRect & { element: ModelElement }): RouteRect {
+/** Use the original notation coordinates for writes. These compact bounds belong to the canvas only. */
+export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack[]): CanvasPosition[] {
+  if (!stacks.length) return positions
+  const byId = new Map(positions.map(position => [position.element.id, position]))
+  const blocks = new Map<string, CanvasPosition>()
+  const rows = new Map<string, CanvasPosition>()
+  for (const stack of stacks) {
+    const block = byId.get(stack.header.element.id)
+    if (!block || shapeVariantOf(block.element.type, block.style)) continue
+    const fontSize = numberValue(block.style, 'fontSize', 12)
+    const headerHeight = Math.ceil(fontSize * 2 + 16)
+    const rowFont = Math.max(9, fontSize - 1)
+    const headingHeight = Math.ceil(rowFont + 10)
+    const sections: NonNullable<CanvasPosition['compartments']>['sections'] = []
+    const grouped = new Map<string, CanvasPosition[]>()
+    for (const item of stack.rows) {
+      const row = byId.get(item.element.id)
+      const label = row && bddCompartmentOf(row.element.type)
+      if (!row || !label) continue
+      const group = grouped.get(label) ?? []
+      group.push(row)
+      grouped.set(label, group)
+    }
+    let top = headerHeight
+    for (const [label, group] of grouped) {
+      sections.push({ label, top, height: headingHeight })
+      top += headingHeight
+      for (const row of group) {
+        const font = numberValue(row.style, 'fontSize', rowFont)
+        const height = Math.ceil(font + 6)
+        rows.set(row.element.id, {
+          ...row, x: block.x, y: block.y + top, w: block.w, h: height,
+          compartmentRow: { ownerId: block.element.id, fontSize: font },
+        })
+        top += height
+      }
+      top += 4
+    }
+    if (sections.length) blocks.set(block.element.id, {
+      ...block, h: top, compartments: { headerHeight, sections },
+    })
+  }
+  if (!blocks.size) return positions
+  return [
+    ...positions.filter(position => !rows.has(position.element.id))
+      .map(position => blocks.get(position.element.id) ?? position),
+    ...rows.values(),
+  ]
+}
+
+export function diagramRouteRect(position: RouteRect & { element: ModelElement; compartmentRow?: CanvasPosition['compartmentRow'] }): RouteRect {
+  if (position.compartmentRow) return position
   const shape = shapeOf(position.element.type)
   if (shape === 'interface') return interfaceCircleBox(position)
   if (shape !== 'port' && shape !== 'flowport') return position
@@ -42,6 +98,7 @@ export function diagramRoutingNodes(
   const stacks = fieldStacks(kind, positions)
   const footprints = fieldStackObstacles(stacks)
   const headers = new Map(stacks.map(({ header, bounds }) => [header.element.id, bounds]))
+  const blocks = new Map(positions.filter(position => position.compartments).map(position => [position.element.id, position]))
   return positions.map((position) => {
     const shape = shapeOf(position.element.type)
     const variant = shapeVariantOf(position.element.type, position.style)
@@ -49,8 +106,8 @@ export function diagramRoutingNodes(
     return {
       id: position.element.id,
       rect: headers.get(position.element.id) ?? { x, y, w, h },
-      footprint: footprints.get(position.element.id),
-      avoid: !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
+      footprint: position.compartmentRow ? blocks.get(position.compartmentRow.ownerId) : footprints.get(position.element.id),
+      avoid: !position.compartmentRow && !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
     }
   })
 }
@@ -68,6 +125,7 @@ export function detachedDiagramPorts(items: CanvasPosition[], byId: ReadonlyMap<
   return items.flatMap((position): DiagramEdge[] => {
     const { element } = position
     const shape = shapeOf(element.type)
+    if (position.compartmentRow) return []
     if ((shape !== 'port' && shape !== 'flowport') || !element.ownerId || ownershipLinks.has(element.id)) return []
     const owner = byId.get(element.ownerId)
     if (!owner) return []

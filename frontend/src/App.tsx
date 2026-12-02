@@ -60,7 +60,7 @@ import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
-import { fieldStackLayout, fieldStacks } from './fieldStacks'
+import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
@@ -97,7 +97,7 @@ import { isDiagramType, isTagDefinition } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
-  clipDiagramEnd, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
+  clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
@@ -3622,8 +3622,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const passesLegend = (id: string) => !legendMatches || legendMatches.has(id)
   const legendAllowsRelation = ({ sourceId, targetId }: Relationship) => passesLegend(sourceId) && passesLegend(targetId)
 
-  const basePositions = useMemo(() => diagramPositions(visibleElements, model.notations, activeDiagramId, nodeSize),
+  const baseNotationPositions = useMemo(() => diagramPositions(visibleElements, model.notations, activeDiagramId, nodeSize),
     [visibleElements, model.notations, activeDiagramId, nodeSize])
+  const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, baseNotationPositions.filter(position =>
+    !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, baseNotationPositions])
+  const basePositions = useMemo(() => compactBddFields(baseNotationPositions, fieldGroups), [baseNotationPositions, fieldGroups])
+  const movableSelection = useMemo(() => movableFieldSelection(selectionSet, fieldGroups), [selectionSet, fieldGroups])
 
   const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
   useLayoutEffect(() => {
@@ -3649,9 +3653,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [canvasScope, pendingCanvasMoves])
 
   const moving = drag?.moved ? drag : null
-  const nudged = nudge ? selectionSet : null
-  const positions = useMemo(() => {
-    if (!moving && !nudge && !pendingGeometry.positions.size) return basePositions
+  const nudged = nudge ? movableSelection : null
+  const notationPositions = useMemo(() => {
+    if (!moving && !nudge && !pendingGeometry.positions.size) return baseNotationPositions
     const moves = new Map(pendingGeometry.positions)
     if (moving) {
       moves.set(moving.elementId, { x: moving.x, y: moving.y })
@@ -3662,14 +3666,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         })
       }
     }
-    return basePositions.map((position) => {
+    return baseNotationPositions.map((position) => {
       const point = moves.get(position.element.id) ?? position
       const nudgeNode = nudge && nudged?.has(position.element.id)
       const x = point.x + (nudgeNode ? nudge.dx : 0)
       const y = point.y + (nudgeNode ? nudge.dy : 0)
       return x === position.x && y === position.y ? position : { ...position, x, y }
     })
-  }, [basePositions, moving, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
+  }, [baseNotationPositions, moving, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
+  const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions : compactBddFields(notationPositions, fieldGroups),
+    [notationPositions, baseNotationPositions, basePositions, fieldGroups])
 
   const currentDiagramRelationships = useMemo(() => model.relationships.filter(relation =>
     diagramShowsRelationship(activeDiagramId, relation.id)),
@@ -4502,8 +4508,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   /**
-   * 华望式「+」：以选中图形为宿主直接建子元素，并落到当前图其右侧。
-   * 与工具箱拖放走同一条 CREATE_ELEMENT 命令，坐标一条下发，不补 MOVE_NOTATION。
+   * 以选中图形为宿主建子元素。BDD 属性追加到宿主隔间，其余子元素放在宿主右侧。
    */
   const createQuickChild = async (typeCode: string) => {
     if (!quickMenu || quickMenu.mode !== 'child' || elementCreatingRef.current) {
@@ -4523,20 +4528,26 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     elementCreatingRef.current = true
     try {
-      const ownerPos = positions.find((entry) => entry.element.id === ownerId)
+      const ownerPos = notationPositions.find((entry) => entry.element.id === ownerId)
       const size = nodeSizeFor(typeCode)
       const x = Math.round(clamp((ownerPos?.x ?? 40) + (ownerPos?.w ?? 160) + 36, 0, canvas.maxX))
       const y = Math.round(clamp((ownerPos?.y ?? 40) + Math.max(0, ((ownerPos?.h ?? 80) - size.height) / 2), 0, canvas.maxY))
       const label = pick(info.label, info.labelEn) ?? typeCode
       const id = `e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-      const ok = await runCommand('CREATE_ELEMENT', {
-        id,
-        type: info.uml ?? typeCode,
+      const element = {
+        id, type: info.uml ?? typeCode,
         name: t('新建{label} {count}', { label, count: model.elements.length + 1 }),
-        ownerId,
-        stereotypes: info.stereotype ? [info.stereotype] : [],
-        ...(activeDiagramId ? { diagramId: activeDiagramId, x, y } : {}),
-      })
+        ownerId, stereotypes: info.stereotype ? [info.stereotype] : [],
+      }
+      const attached = activeDiagramKind === 'bdd' && activeDiagramId && ownerPos
+        && isBddFieldOwner(ownerPos.element.type) && bddCompartmentOf(element.type)
+        && !shapeVariantOf(ownerPos.element.type, ownerPos.style)
+      const stack = fieldGroups.find(entry => entry.header.element.id === ownerId)
+      const ok = attached
+        ? await runCommand('PASTE_ELEMENTS', { diagramId: activeDiagramId, elements: [element],
+          notations: [{ elementId: id, x: ownerPos.x,
+            y: ownerPos.y + (stack?.bounds.h ?? ownerPos.h), width: ownerPos.w, height: 38 }] })
+        : await runCommand('CREATE_ELEMENT', { ...element, ...(activeDiagramId ? { diagramId: activeDiagramId, x, y } : {}) })
       if (ok) {
         selectOnTree({ kind: 'element', id })
         say('已在「{owner}」下新建「{label}」', { owner: ownerName, label })
@@ -4751,7 +4762,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /* ---------------- 画布多选编辑：复制 / 粘贴 / 对齐 / 微调 ---------------- */
 
-  /** 方向键微调落库：positions 已含偏移量，直接写绝对坐标；刷新完成后再清偏移避免回跳。 */
+  /** 微调按原记法落库，刷新完成后再清除预览偏移。 */
   const commitNudge = () => {
     if (nudgeTimer.current !== null) {
       window.clearTimeout(nudgeTimer.current)
@@ -4761,8 +4772,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setNudge(null)
       return
     }
-    const items = positions
-      .filter((item) => selectionSet.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type)))
+    const items = notationPositions
+      .filter((item) => movableSelection.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type)))
       .map((item) => ({
         diagramId: activeDiagramId,
         elementId: item.element.id,
@@ -4800,8 +4811,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 冻结当前选择为剪贴板快照：含选中元素的后代（深拷贝语义）与两端都在批内的关系。 */
   const buildSnapshot = (): ClipboardSnapshot | null => {
-    const onCanvas = positions.filter((item) =>
-      selectionSet.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type)))
+    const onCanvas = notationPositions.filter((item) =>
+      (selectionSet.has(item.element.id) || movableSelection.has(item.element.id))
+      && !isBackdropShape(shapeOf(item.element.type)))
     if (onCanvas.length === 0) {
       return null
     }
@@ -4976,7 +4988,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     const sel = positions.filter((item) =>
-      selectionSet.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type)))
+      movableSelection.has(item.element.id) && !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type)))
     const minCount = mode === 'distH' || mode === 'distV' ? 3 : 2
     if (sel.length < minCount) {
       return
@@ -5017,16 +5029,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         cursor += item.h + gap
       }
     }
-    const items = sel.map((item) => {
-      const target = targets.get(item.element.id) as { x: number; y: number }
-      return {
+    const items = notationPositions.flatMap((item) => {
+      const compact = positionById.get(item.element.id)
+      const ownerId = compact?.compartmentRow?.ownerId ?? item.element.id
+      const target = targets.get(ownerId)
+      const origin = positionById.get(ownerId)
+      if (!target || !origin) return []
+      return [{
         diagramId: activeDiagramId,
         elementId: item.element.id,
-        x: clamp(Math.round(target.x), 0, canvas.maxX),
-        y: clamp(Math.round(target.y), 0, canvas.maxY),
-        width: item.w,
-        height: item.h,
-      }
+        x: clamp(Math.round(item.x + target.x - origin.x), 0, canvas.maxX),
+        y: clamp(Math.round(item.y + target.y - origin.y), 0, canvas.maxY),
+      }]
     })
     void runCommand('SET_NOTATIONS', { items })
     say('已对齐 {count} 个图形', { count: items.length })
@@ -5035,8 +5049,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 当前选中的可编辑图形数（排除垫底形状）：对齐菜单与浮动工具条的启用依据。 */
   const alignableCount = useMemo(
     () => positions.filter((item) =>
-      selectionSet.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type))).length,
-    [positions, selectionSet],
+      movableSelection.has(item.element.id) && !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type))).length,
+    [positions, movableSelection],
   )
 
   /**
@@ -5128,7 +5142,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           const movable = canEdit && !busy && activeDiagramId
-            && positions.some((item) => selectionSet.has(item.element.id) && !isBackdropShape(shapeOf(item.element.type)))
+            && positions.some((item) => movableSelection.has(item.element.id) && !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type)))
           if (!movable) {
             return
           }
@@ -5187,7 +5201,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, propDialog, moveMessage, selectedRelationId,
     marquee, selectedIds, selectedId, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
-    activeDiagramId, positions, copySelection, pasteClipboard,
+    activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
   const addToCurrentDiagram = async (elementId: string) => {
@@ -5845,7 +5859,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setSelectedRelationId(null)
       return
     }
-    if (!canEdit) {
+    if (!canEdit || positionById.get(element.id)?.compartmentRow) {
       event.stopPropagation()
       selectLegendElements([element.id])
       return
@@ -5867,11 +5881,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       setNudge(null)
     }
-    const group = groupDrag
-      ? positions
-        .filter((item) => selectionSet.has(item.element.id) && item.element.id !== element.id)
-        .map((item) => ({ id: item.element.id, originX: item.x, originY: item.y }))
-      : undefined
+    const groupIds = groupDrag ? movableSelection : movableFieldSelection(new Set([element.id]), fieldGroups)
+    const group = notationPositions
+      .filter((item) => groupIds.has(item.element.id) && item.element.id !== element.id)
+      .map((item) => ({ id: item.element.id, originX: item.x, originY: item.y }))
     gestureRoutes.current = baseRoutes
     setDrag({
       elementId: element.id,
@@ -6054,8 +6067,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const moveNodeTo = (gesture: DragState, point: RoutePoint): DragState => {
-    const x = clamp(gesture.originX + point.x - gesture.startX, 0, canvas.maxX)
-    const y = clamp(gesture.originY + point.y - gesture.startY, 0, canvas.maxY)
+    const members = gesture.group ?? []
+    const dx = clamp(point.x - gesture.startX, -Math.min(gesture.originX, ...members.map(item => item.originX)),
+      canvas.maxX - Math.max(gesture.originX, ...members.map(item => item.originX)))
+    const dy = clamp(point.y - gesture.startY, -Math.min(gesture.originY, ...members.map(item => item.originY)),
+      canvas.maxY - Math.max(gesture.originY, ...members.map(item => item.originY)))
+    const x = gesture.originX + dx
+    const y = gesture.originY + dy
     const moved = Math.hypot(x - gesture.originX, y - gesture.originY) > 2 / zoom
     return x === gesture.x && y === gesture.y && moved === gesture.moved ? gesture : { ...gesture, x, y, moved }
   }
@@ -6227,21 +6245,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const glyph = controlSizeOf(elementById.get(finished.elementId)?.type ?? '')
       if (finished.group && finished.group.length > 0) {
         // 整体拖动：主图形与组员同一增量，一条 SET_NOTATIONS 落库 = 一步撤销。
-        const dx = finished.x - finished.originX
-        const dy = finished.y - finished.originY
+        const dx = Math.round(finished.x - finished.originX)
+        const dy = Math.round(finished.y - finished.originY)
         const items = [{
           diagramId: activeDiagramId,
           elementId: finished.elementId,
-          x: clamp(Math.round(finished.x), 0, canvas.maxX),
-          y: clamp(Math.round(finished.y), 0, canvas.maxY),
+          x: clamp(finished.originX + dx, 0, canvas.maxX),
+          y: clamp(finished.originY + dy, 0, canvas.maxY),
           ...(glyph ? { width: glyph.w, height: glyph.h } : {}),
         }, ...finished.group.map((member) => {
           const memberGlyph = controlSizeOf(elementById.get(member.id)?.type ?? '')
           return {
             diagramId: activeDiagramId,
             elementId: member.id,
-            x: clamp(Math.round(member.originX + dx), 0, canvas.maxX),
-            y: clamp(Math.round(member.originY + dy), 0, canvas.maxY),
+            x: clamp(member.originX + dx, 0, canvas.maxX),
+            y: clamp(member.originY + dy, 0, canvas.maxY),
             ...(memberGlyph ? { width: memberGlyph.w, height: memberGlyph.h } : {}),
           }
         })]
