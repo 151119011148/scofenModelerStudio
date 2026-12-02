@@ -56,7 +56,7 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipCaption, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
@@ -70,6 +70,7 @@ import {
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
 import { autoLayout, hasLayoutOverlap, isLayoutImmutable, type LayoutInput } from './layout'
+import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
 import type { LayoutChoice as StandardLayoutChoice } from './layout'
 import { DiagramIcon, FAMILIES, RelationIcon, TypeIcon, familyOfType } from './icons'
@@ -98,7 +99,7 @@ import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
   clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
-  diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
+  diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
   moveDocTab, openDocTab, readWorkspaceTabs, saveWorkspaceTabs, tabKey, togglePin, validTabs,
@@ -3734,8 +3735,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     basePositionById.has(relation.sourceId) && basePositionById.has(relation.targetId)
     && !seqMessageIds.has(relation.id) && !isLaneMembershipRelation(relation.type, activeDiagramKind)),
     [currentDiagramRelationships, basePositionById, activeDiagramKind, seqMessageIds])
-  const diagramEdges = useMemo(() => diagramEdgesFor(visibleRelations, activeDiagramId, baseRoutingNodes),
-    [visibleRelations, activeDiagramId, baseRoutingNodes])
+  const diagramEdges = useMemo(() => diagramEdgesFor(visibleRelations, activeDiagramId, baseRoutingNodes, activeDiagramKind),
+    [visibleRelations, activeDiagramId, baseRoutingNodes, activeDiagramKind])
   const committedRouting = useMemo(() => ({ nodes: baseRoutingNodes, edges: [...diagramEdges, ...basePortLinks] }),
     [baseRoutingNodes, diagramEdges, basePortLinks])
   const baseRoutes = useDiagramRoutes(canvasScope, committedRouting)
@@ -3757,11 +3758,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const edgeLabels = useMemo(() => visibleRelations.flatMap((relation) => {
     const route = baseRoutes.routes.get(relation.id)
     if (!route?.length) return []
-    const style = relationshipStyle(relation.type)
     const labelSize = numberValue(relationStyleOf(relation, activeDiagramId), 'labelFontSize', 10.5)
-    const text = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
+    const text = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
     return text ? [{ id: relation.id, route, width: textWidth(text, labelSize) + 10, height: labelSize + 4.5 }] : []
-  }), [visibleRelations, baseRoutes.routes, activeDiagramId])
+  }), [visibleRelations, baseRoutes.routes, activeDiagramId, activeDiagramKind])
   const labelPositions = useMemo(() => placeRelationshipLabels(edgeLabels,
     baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes),
   [edgeLabels, baseRoutingNodes, baseRoutes.routes])
@@ -3998,7 +3998,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         placements = expand(units)
       } else {
-        placements = autoLayout(layoutInput).placements
+        const useCases = diagram.kind === 'uc' && (strategy === 'auto' || strategy === 'layered')
+          ? layoutUseCases(layoutInput) : null
+        placements = useCases ?? autoLayout(layoutInput).placements
       }
       if (placements.length !== elements.length) continue
       const items = placements
@@ -7350,7 +7352,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const sEdge = clipDiagramEnd(from.type, startPoint, route[1], sourceRect)
     const tEdge = clipDiagramEnd(to.type, endPoint, route[route.length - 2], targetRect)
     const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
-    const style = relationshipStyle(relation.type)
+    const style = relationshipStyle(relation.type, activeDiagramKind)
     const ends = associationEnds(relation)
     const arrowStyle = ends.length ? 'none' : style.arrow
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
@@ -7359,7 +7361,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
     const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
-    const labelText = wrapLabel(style.label ? `«${style.label}»` : relation.name?.trim() ?? '', 164, labelSize, 1)[0]
+    const labelText = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
     const labelWidth = textWidth(labelText, labelSize) + 10
     const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
     const mid = labelPosition ?? routeMidpoint(route)
@@ -7367,7 +7369,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const midY = mid.y
     const path = [sEdge, ...route.slice(1, -1), tEdge]
     const routePoints = path.map((point) => `${point.x},${point.y}`).join(' ')
-    const straight = relation.sourceId !== relation.targetId && lineStyle.lineRouting === 'straight'
+    const straight = relation.sourceId !== relation.targetId && (lineStyle.lineRouting === 'straight'
+      || (!lineStyle.lineRouting && usesDirectUseCaseDefault(activeDiagramKind, relation.type) && route.length === 2))
     const sourceName = from.name
     const targetName = to.name
     return (
@@ -7524,7 +7527,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
       </g>
     )
-  }, [activeDiagramId, canEdit, locale, relationLabel, relationTool, zoom])
+  }, [activeDiagramId, activeDiagramKind, canEdit, locale, relationLabel, relationTool, zoom])
 
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
@@ -9476,6 +9479,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 selectionCount={selectedRelationId ? 1 : styleTargetIds.length}
                 nodeStyle={selectionNotation?.style ?? {}}
                 lineStyle={currentLineStyle}
+                automaticDirectRouting={!!selectedRelation && usesDirectUseCaseDefault(activeDiagramKind, selectedRelation.type)}
                 lineRoutingDisabled={!selectedRelation || selectedRelation.sourceId === selectedRelation.targetId
                   || !renderedRoutes.has(selectedRelation.id)}
                 frameStyle={frameStyle}

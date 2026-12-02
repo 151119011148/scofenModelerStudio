@@ -424,6 +424,8 @@ function cmp(a: string, b: string): number {
   return a.localeCompare(b, 'zh-Hans-CN-u-co-pinyin')
 }
 
+export { cmp as compareLayoutNames }
+
 /* ── layered：分层 + 中位数排序 + 拆段与蛇形折行 ── */
 
 function layoutLayered(graph: Graph, ranks: string[][], axis: LayoutAxis,

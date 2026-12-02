@@ -9,14 +9,16 @@ const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
     contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'
-      export { compactBddFields, diagramRelationshipMembership, diagramRoutingNodes } from './diagramGeometry'
+      export { clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
-      export { interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
+      export { layoutUseCases } from './useCaseLayout'
+      export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
-  compactBddFields, diagramRelationshipMembership, diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection,
+  actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
+  diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
@@ -67,6 +69,63 @@ test('shared endpoints do not pull in a relation explicitly listed on a differen
   assert.deepEqual(visible('physical'), ['physical-link', 'shared', 'second-physical-link', 'new-link'])
   assert.deepEqual(visible('logical'), ['logical-link', 'shared', 'new-link'])
   assert.deepEqual(visible('legacy'), relations)
+})
+
+test('actor leads reach the painted arms and use-case diagonals reach the ellipse', () => {
+  const actor = diagramRouteRect({ x: 100, y: 100, w: 168, h: 84, element: { type: 'Actor' } })
+  const arm = actorParts(actor).segments[1][1]
+  assert.deepEqual(clipDiagramEnd('Actor', arm, { x: arm.x + 100, y: arm.y }, actor), arm)
+  const oval = { x: 300, y: 150, w: 152, h: 52 }
+  const next = { x: 200, y: 132 }
+  const point = { x: 300, y: 168 }
+  const hit = clipDiagramEnd('UseCase', point, next, oval)
+  assert(Math.abs(((hit.x - 376) / 76) ** 2 + ((hit.y - 176) / 26) ** 2 - 1) < 0.00001)
+  assert(Math.abs((hit.x - next.x) * (point.y - next.y) - (hit.y - next.y) * (point.x - next.x)) < 0.00001)
+})
+
+test('use-case automatic straight lines fall back when a node blocks the route', () => {
+  const nodes = [box('a', 0, 0, 44, 56), box('b', 360, 110, 152, 52)]
+  const edges = diagramEdgesFor([{ id: 'link', type: 'association', sourceId: 'a', targetId: 'b' }], 'uc-1', nodes, 'uc')
+  const straight = routeDiagramEdges(nodes, edges).get('link')
+  assert.equal(straight.length, 2)
+  assert.notEqual(straight[0].y, straight[1].y)
+  const edited = [{ ...edges[0], manual: [{ x: 44, y: 24 }, { x: 360, y: 148 }] }]
+  assert.deepEqual(applyManualRoutes({ nodes, edges: edited }, new Map([['link', straight]])).get('link'), edited[0].manual)
+  const blocked = routeDiagramEdges([...nodes, box('between', 165, 40, 60, 110)], edges).get('link')
+  assert(blocked.length > 2)
+  assert(blocked.slice(1).every((point, i) => point.x === blocked[i].x || point.y === blocked[i].y))
+})
+
+test('use-case routing tries another clear straight line when the center path is blocked', () => {
+  const nodes = [box('actor', 20, 40, 40, 60), box('usecase', 300, 40, 140, 60), box('note', 160, 64, 30, 12)]
+  const edges = diagramEdgesFor([{ id: 'link', type: 'association', sourceId: 'actor', targetId: 'usecase' }], 'uc-1', nodes, 'uc')
+  const route = routeDiagramEdges(nodes, edges).get('link')
+  assert.equal(route.length, 2)
+  const [start, end] = route
+  const y = start.y + (end.y - start.y) * (175 - start.x) / (end.x - start.x)
+  assert(y < 64 || y > 76)
+})
+
+test('use-case layout aligns use cases and separates participants with shared associations', () => {
+  const element = (id, type) => ({ id, type, name: id })
+  const actors = ['primary', 'secondary', 'external'].map(id => element(id, 'Actor'))
+  const cases = ['a', 'b', 'c', 'd'].map(id => element(id, 'UseCase'))
+  const link = (sourceId, targetId) => ({ id: sourceId + targetId, type: 'association', sourceId, targetId })
+  const relationships = cases.flatMap(({ id }) => [link('primary', id), link(id, 'secondary')])
+  relationships.push(link('external', 'c'))
+  const input = { elements: [...actors, ...cases], relationships, nodeSize: { width: 175, height: 75 },
+    sizeOf: id => ({ w: id.length === 1 ? 240 + (id.charCodeAt(0) - 97) * 20 : 175, h: 75 }),
+    bounds: { maxX: 1600, maxY: 1200 } }
+  const right = new Map(layoutUseCases(input).map(p => [p.elementId, p]))
+  assert.equal(right.size, input.elements.length)
+  assert.equal(new Set(cases.map(({ id }) => right.get(id).x + input.sizeOf(id).w / 2)).size, 1)
+  assert(right.get('primary').x < right.get('a').x)
+  assert(right.get('secondary').x > right.get('a').x)
+  assert(right.get('external').x > right.get('a').x)
+  const down = new Map(layoutUseCases({ ...input, direction: 'down', nameOrder: 'desc' }).map(p => [p.elementId, p]))
+  assert(down.get('primary').y < down.get('a').y)
+  assert(down.get('d').x < down.get('a').x)
+  assert.equal(layoutUseCases({ ...input, bounds: { maxX: 200, maxY: 200 } }), null)
 })
 
 test('interface endpoints follow the circle and retain each lead axis', () => {

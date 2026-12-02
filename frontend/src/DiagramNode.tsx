@@ -2,7 +2,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import type { ElementTypeInfo, ModelElement } from './types'
 import type { CanvasPosition, InterfaceNamePlacement } from './diagramGeometry'
 import type { SeqLifeline } from './sequenceLayout'
-import { controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, textWidth, wrapLabel } from './notation'
+import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, textWidth, wrapLabel } from './notation'
 import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } from './diagramStyle'
 import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
@@ -49,8 +49,10 @@ export function renderDiagramNode(
   const bx = isPort ? x + w / 2 - bw / 2 : lifeline?.x ?? x
   const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
   const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
-  const quickX = interfaceBox ? interfaceBox.x + interfaceBox.w * 0.85 + 2 : bx + bw
-  const quickY = interfaceBox ? interfaceBox.y + interfaceBox.h * 0.15 - 6 : by + 10
+  const actorBox = shape === 'actor' ? actorBodyBox({ x: bx, y: by, w: bw, h: bh }) : null
+  const quickX = actorBox ? actorBox.x + actorBox.w + 6
+    : interfaceBox ? interfaceBox.x + interfaceBox.w * 0.85 + 2 : bx + bw
+  const quickY = actorBox ? actorBox.y + 3 : interfaceBox ? interfaceBox.y + interfaceBox.h * 0.15 - 6 : by + 10
   const children = childrenByOwner.get(element.id) ?? []
   // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
   const look = appearanceOf(shape)
@@ -62,6 +64,7 @@ export function renderDiagramNode(
   const isClass = shape === 'classifier' && !compartments
   const requestedFontSize = numberValue(style, 'fontSize', 12)
   const fontSize = isClass ? Math.min(requestedFontSize, bh * 0.21) : requestedFontSize
+  const actorName = actorBox && actorCaption({ x: bx, y: by, w: bw, h: bh }, actorBox, element.name, fontSize)
   const smallFontSize = isClass ? fontSize * 0.82 : Math.max(8, fontSize - 2)
   const fontColor = shapeVariant && (selected || isLinkSource) ? look.textColor : colorOr(style, 'fontColor', look.textColor)
   const fontWeight = style.fontWeight === 'bold' ? 700 : undefined
@@ -164,16 +167,16 @@ export function renderDiagramNode(
     case 'pseudostate':
       shapeSvg = glyphFor('pseudostate', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
       break
-    case 'actor': {
-      // 火柴人只占框体上部，底部留给名字（UML 规范：参与者名字在人形下方）。
-      // 人形本身是窄的：宽画布上画个 168 宽的火柴人只会更像一根棍。
-      const glyphW = Math.min(bw, 78)
-      const glyphH = bh * 0.7
-      shapeSvg = glyphFor('actor',
-        { x: bx + (bw - glyphW) / 2, y: by + bh * 0.05, w: glyphW, h: glyphH },
-        { fill, stroke: colorOr(style, 'stroke', look.stroke), strokeWidth: strokeW })
+    case 'actor':
+      if (actorBox) {
+        shapeSvg = <>
+          {onDown && <rect {...{ x: actorBox.x - 3, y: actorBox.y - 3,
+            width: actorBox.w + 6, height: actorBox.h + 6 }} fill="transparent" data-export="omit" />}
+          {glyphFor('actor', actorBox, { fill, stroke, strokeWidth: selected || isLinkSource
+            ? strokeW : numberValue(style, 'strokeWidth', 1.45) })}
+        </>
+      }
       break
-    }
     case 'port':
     case 'flowport':
       shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
@@ -292,7 +295,7 @@ export function renderDiagramNode(
   const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
   const showText =
     !compartments && !compartmentRow && !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
-  const showLabel = shape === 'actor' || shape === 'pseudostate'
+  const showLabel = shape === 'pseudostate'
   // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
   const showCompartment =
     !compartments && !compartmentRow && !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
@@ -304,13 +307,13 @@ export function renderDiagramNode(
   // 有隔间的形状名字只能占隔间线以上一行；其余按框高折行，末行省略，杜绝标签跨框。
   const nameLines = wrapLabel(
     element.name,
-    bw - 24,
+    isUsecase ? Math.max(1, bw * 0.78) : bw - 24,
     fontSize,
     showCompartment ? 1 : Math.max(1, Math.floor((bh - 50) / (fontSize + 2)) + 1),
   )
   // 名称基线：用例 / 动作 / 对象节点按 UML 规范居中；类三栏固定在名称栏内。
   const nameBaseline = isCentredShape
-    ? by + bh / 2 + fontSize / 3
+    ? by + bh / 2 + fontSize / 3 - (isUsecase ? (nameLines.length - 1) * (fontSize + 2) / 2 : 0)
     : isEnum ? by + 24 : by + TEXT.nameBaseline
   const variantLines = shapeVariant
     ? wrapLabel(element.name, Math.max(1, bw - (shapeVariant === 'database' ? 32 : 20)), fontSize,
@@ -473,9 +476,15 @@ export function renderDiagramNode(
           {wrapLabel(element.name, Math.max(20, bw * 0.72 - 12), fontSize, 1)[0]}
         </text>
       )}
+      {actorName && <>
+        <title>{element.name}</title>
+        <text x={bx + bw / 2} y={actorName.bounds.y + actorName.fontSize / 2}
+          textAnchor="middle" dominantBaseline="central" className="node-name"
+          style={{ ...nameTextStyle, fontSize: actorName.fontSize, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }}
+          fillOpacity={1}>{actorName.text}</text>
+      </>}
       {showLabel && (
-        <text x={shape === 'actor' ? bx + bw / 2 : labelX} y={by + bh - 4}
-          textAnchor={shape === 'actor' ? 'middle' : labelAnchor}
+        <text x={labelX} y={by + bh - 4} textAnchor={labelAnchor}
           className="node-name" style={{ ...nameTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>{element.name}</text>
       )}
       {showCompartment && (

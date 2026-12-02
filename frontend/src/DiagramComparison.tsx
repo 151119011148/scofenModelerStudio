@@ -9,7 +9,7 @@ import { renderDiagramNode } from './DiagramNode'
 import { fieldStacks } from './fieldStacks'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
-import { arrowGeometry, isLaneMembershipRelation, relationshipStyle, routeMidpoint, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { arrowGeometry, isLaneMembershipRelation, relationshipCaption, relationshipStyle, routeMidpoint, textWidth, wrapLabel, type RoutePoint } from './notation'
 import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
 import { CANVAS_GRADIENTS } from './shapeStyle'
 import { useDiagramRoutes } from './useDiagramRoutes'
@@ -56,7 +56,7 @@ function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string,
       && !messageIds.has(relation.id) && !isLaneMembershipRelation(relation.type, diagram?.kind ?? ''))
     const nodes = diagramRoutingNodes(diagram?.kind ?? '', positions)
     const ports = detachedDiagramPorts(positions, byId, ownershipLinksFor(byId, relationships))
-    const routing = { nodes, edges: [...diagramEdgesFor(relations, id, nodes), ...ports] }
+    const routing = { nodes, edges: [...diagramEdgesFor(relations, id, nodes, diagram?.kind), ...ports] }
     return { diagram, positions, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner }
   }, [snapshot, id, context.nodeSize])
   const { routes } = useDiagramRoutes(JSON.stringify([side, snapshot?.revision, id]), data.routing)
@@ -147,12 +147,12 @@ function boundsOf(scene: Scene) {
     ? { left: left - 32, top: top - 55, right: right + 32, bottom: bottom + 42 } : null
 }
 
-function Stroke({ relation, path, diagramId, change, message }: {
-  relation: Relationship; path: RoutePoint[]; diagramId: string; change?: Change; message?: SeqMessage
+function Stroke({ relation, path, diagramId, diagramKind, change, message }: {
+  relation: Relationship; path: RoutePoint[]; diagramId: string; diagramKind?: string; change?: Change; message?: SeqMessage
 }) {
   const style = relationStyleOf(relation, diagramId)
   const messageStyle = message ? messageSortStyle(message.sort) : null
-  const spec = relationshipStyle(relation.type)
+  const spec = relationshipStyle(relation.type, diagramKind)
   const color = colorOr(style, 'lineColor', messageStyle?.color ?? spec.color)
   const width = numberValue(style, 'lineWidth', spec.width ?? 1)
   const dash = style.lineDash ? dashArray(style, 'lineDash') : (messageStyle ? messageStyle.dash : spec.dashed ? '5 4' : undefined)
@@ -165,7 +165,7 @@ function Stroke({ relation, path, diagramId, change, message }: {
   const mid = routeMidpoint(path)
   const size = numberValue(style, 'labelFontSize', 10.5)
   const label = wrapLabel(message ? `${message.seqNo}: ${message.label}`
-    : spec.label ? `«${spec.label}»` : relation.name?.trim() ?? '', 164, size, 1)[0]
+    : relationshipCaption(relation.type, relation.name, diagramKind ?? ''), 164, size, 1)[0]
   const labelWidth = textWidth(label, size) + 8
   return <g data-preview-relation={relation.id} data-change={change}>
     {change && <polyline points={points} fill="none" stroke={CHANGE_COLORS[change]} strokeWidth={width + 5} opacity=".26" />}
@@ -277,7 +277,7 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       if (!route || route.length < 2 || !source || !target || !from || !to) return null
       const path = [clipDiagramEnd(from.element.type, route[0], route[1], source),
         ...route.slice(1, -1), clipDiagramEnd(to.element.type, route.at(-1)!, route.at(-2)!, target)]
-      return <Stroke key={relation.id} relation={relation} path={path} diagramId={diagram.id} change={changeOnSide(changes?.lines, relation.id)} />
+      return <Stroke key={relation.id} relation={relation} path={path} diagramId={diagram.id} diagramKind={diagram.kind} change={changeOnSide(changes?.lines, relation.id)} />
     })}
   </svg>
 }

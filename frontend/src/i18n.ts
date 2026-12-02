@@ -963,6 +963,7 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
   '被引用 {count}': { zh: '被引用 {count}', en: 'Referenced by {count}' },
   '属性引用 {count}': { zh: '属性引用 {count}', en: 'Property references {count}' },
   '端点': { zh: '端点', en: 'Endpoints' },
+  '自动走线': { zh: '自动走线', en: 'Automatic routing' },
   '部件属性': { zh: '部件属性', en: 'Parts' },
   '引用属性': { zh: '引用属性', en: 'References' },
   '值属性': { zh: '值属性', en: 'Values' },

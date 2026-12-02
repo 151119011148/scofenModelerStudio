@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { interfaceCircleBox } from './notation'
+import { actorParts, interfaceCircleBox } from './notation'
 import { ACCENT, INK, METRICS } from './shapeStyle'
 
 /**
@@ -274,25 +274,12 @@ export function objectGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNo
  */
 export function actorGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode {
   const s = st(style)
-  const { x, y, w, h } = box
-  const cx = x + w / 2
-  const headR = Math.max(1.8, Math.min(h * 0.115, w * 0.22))
-  const headCy = y + headR + 1
-  const neckY = headCy + headR
-  const hipY = y + h * 0.56
-  const armY = y + h * 0.4
-  const armHalf = Math.min(w * 0.34, h * 0.2)
-  const legHalf = Math.min(w * 0.26, h * 0.15)
-  const footY = y + h - 2
-  const lineWidth = s.strokeWidth * 1.5
+  const { head, headR, segments } = actorParts(box)
   return (
-    <g fill="none" stroke={s.stroke} strokeWidth={lineWidth}
+    <g fill="none" stroke={s.stroke} strokeWidth={s.strokeWidth}
       strokeLinecap="round" strokeLinejoin="round">
-      <circle cx={cx} cy={headCy} r={headR} fill={s.fill} />
-      <line x1={cx} y1={neckY} x2={cx} y2={hipY} />
-      <line x1={cx - armHalf} y1={armY} x2={cx + armHalf} y2={armY} />
-      <line x1={cx} y1={hipY} x2={cx - legHalf} y2={footY} />
-      <line x1={cx} y1={hipY} x2={cx + legHalf} y2={footY} />
+      <circle cx={head.x} cy={head.y} r={headR} fill={s.fill} />
+      {segments.map(([a, b], index) => <line key={index} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />)}
     </g>
   )
 }

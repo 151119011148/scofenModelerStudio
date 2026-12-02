@@ -84,12 +84,22 @@ export function normalizeRelKey(type: string): string {
   return type.toLowerCase().replace(/[^a-z]/g, '')
 }
 
-export function relationshipStyle(type: string): RelStyle {
+export function relationshipStyle(type: string, diagramKind?: string): RelStyle {
   const base = RELATIONSHIP_STYLES[normalizeRelKey(type)]
   if (base) {
-    return { ...base, width: base.width ?? 1 }
+    const arrow = diagramKind === 'uc' && normalizeRelKey(type) === 'association' ? 'none' : base.arrow
+    return { ...base, arrow, width: base.width ?? 1 }
   }
   return { color: '#8a95a3', dashed: false, arrow: 'open', label: '', width: 1 }
+}
+
+/** Preserve user captions and omit imported generic association captions in use-case diagrams. */
+export function relationshipCaption(type: string, name: string | undefined, diagramKind: string): string {
+  const label = relationshipStyle(type).label
+  if (label) return `«${label}»`
+  const caption = name?.trim() ?? ''
+  return diagramKind === 'uc' && normalizeRelKey(type) === 'association'
+    && /^(association|关联)$/i.test(caption) ? '' : caption
 }
 
 // 元素类型（uml 名或枚举 code，忽略大小写） → 形状
@@ -510,12 +520,83 @@ export function routeAnchorPoint({ side, ratio }: RouteAnchor, box: RouteRect): 
   return { x: box.x + ratio * box.w, y: box.y + (side === 'bottom' ? box.h : 0) }
 }
 
-/** Clip along the direction of the lead so an oval keeps the route orthogonal. */
+/** Geometry shared by the participant glyph and its connection endpoints. */
+export function actorBodyBox({ x, y, w, h }: RouteRect): RouteRect {
+  const height = Math.min(54, Math.max(h * 0.42, h - 18))
+  const width = Math.min(w, height * 0.96)
+  return { x: x + (w - width) / 2, y: y + Math.max(0, (h - height - 18) / 2), w: width, h: height }
+}
+
+export function actorCaption(box: RouteRect, body: RouteRect, name: string, requestedSize: number) {
+  const top = body.y + body.h + 4
+  const fontSize = Math.min(requestedSize, Math.max(3, box.y + box.h - top))
+  const text = wrapLabel(name, Math.max(1, box.w - 6), fontSize, 1)[0]
+  const w = textWidth(text, fontSize)
+  return { text, fontSize, bounds: { x: box.x + (box.w - w) / 2, y: top, w, h: fontSize } }
+}
+
+export function actorParts({ x, y, w, h }: RouteRect) {
+  const cx = x + w / 2
+  const headR = Math.min(h * 0.137, w * 0.22)
+  const headCy = y + headR
+  const arms = y + h * 0.53
+  const hips = y + h * 0.66
+  return { head: { x: cx, y: headCy }, headR, segments: [
+    [{ x: cx, y: headCy + headR }, { x: cx, y: hips }],
+    [{ x, y: arms }, { x: x + w, y: arms }],
+    [{ x: cx, y: hips }, { x, y: y + h }],
+    [{ x: cx, y: hips }, { x: x + w, y: y + h }],
+  ] as const }
+}
+
+/** Locate the first painted part of the actor on the lead. */
+export function actorRoutePoint(point: RoutePoint, next: RoutePoint, box: RouteRect): RoutePoint {
+  const { head, headR, segments } = actorParts(box)
+  const dx = point.x - next.x, dy = point.y - next.y
+  const square = dx * dx + dy * dy
+  if (!square) return point
+  const sx = next.x - head.x, sy = next.y - head.y
+  const dot = sx * dx + sy * dy
+  const discriminant = dot * dot - square * (sx * sx + sy * sy - headR * headR)
+  const circle = discriminant >= 0 ? (-dot - Math.sqrt(discriminant)) / square : -1
+  let nearest = circle >= 0 ? circle : Infinity
+  for (const [a, b] of segments) {
+    const vx = b.x - a.x, vy = b.y - a.y
+    const px = a.x - next.x, py = a.y - next.y
+    const det = dx * vy - dy * vx
+    if (Math.abs(det) < 0.000001) {
+      if (Math.abs(px * dy - py * dx) < 0.000001) {
+        const first = (px * dx + py * dy) / square
+        const last = first + (vx * dx + vy * dy) / square
+        if (Math.max(first, last) >= 0) nearest = Math.min(nearest, Math.max(0, Math.min(first, last)))
+      }
+      continue
+    }
+    const along = (px * dy - py * dx) / det
+    const distance = (px * vy - py * vx) / det
+    if (along >= 0 && along <= 1 && distance >= 0) nearest = Math.min(nearest, distance)
+  }
+  return Number.isFinite(nearest) ? { x: next.x + nearest * dx, y: next.y + nearest * dy }
+    : { x: head.x, y: segments[1][0].y }
+}
+
+/** Clip along the actual lead to preserve straight and orthogonal segments. */
 export function ellipseRoutePoint(point: RoutePoint, next: RoutePoint, box: RouteRect): RoutePoint {
   if (box.w <= 0 || box.h <= 0) return point
   const rx = box.w / 2, ry = box.h / 2
   const x = box.x + rx, y = box.y + ry
-  const horizontalLead = next.y === point.y || (next.x !== point.x && (point.x === box.x || point.x === box.x + box.w))
+  if (next.x !== point.x && next.y !== point.y) {
+    const sx = (next.x - x) / rx, sy = (next.y - y) / ry
+    const dx = (point.x - next.x) / rx, dy = (point.y - next.y) / ry
+    const a = dx * dx + dy * dy
+    const b = sx * dx + sy * dy
+    const discriminant = b * b - a * (sx * sx + sy * sy - 1)
+    const contact = discriminant >= 0 ? (-b - Math.sqrt(discriminant)) / a : -1
+    if (contact >= 0) return { x: next.x + contact * dx * rx, y: next.y + contact * dy * ry }
+    const scale = Math.hypot((point.x - x) / rx, (point.y - y) / ry)
+    return scale ? { x: x + (point.x - x) / scale, y: y + (point.y - y) / scale } : { x: x + rx, y }
+  }
+  const horizontalLead = next.y === point.y
   if (horizontalLead) {
     const dx = rx * Math.sqrt(Math.max(0, 1 - ((point.y - y) / ry) ** 2))
     return { x: x + (point.x < x ? -dx : dx), y: point.y }

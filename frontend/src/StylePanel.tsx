@@ -32,6 +32,7 @@ export interface StylePanelProps {
   nodeStyle: StyleMap
   lineStyle: StyleMap
   lineRoutingDisabled?: boolean
+  automaticDirectRouting?: boolean
   frameStyle: StyleMap
   onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void
   onApplyLine: (patch: StyleMap, replace?: boolean) => void
@@ -57,7 +58,7 @@ export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
     selectionLabel, selectionCount, targetKind,
-    nodeStyle, lineStyle, lineRoutingDisabled, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
+    nodeStyle, lineStyle, lineRoutingDisabled, automaticDirectRouting, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
   void locale
@@ -201,12 +202,14 @@ export function StylePanel(props: StylePanelProps) {
     }
     if (field.kind === 'enum') {
       if (field.key === 'lineRouting' && lineRoutingDisabled) return null
-      const active = current || (field.key === 'lineRouting' ? 'orthogonal' : '')
+      const auto = field.key === 'lineRouting' && automaticDirectRouting
+      const active = current || (field.key === 'lineRouting' && !auto ? 'orthogonal' : '')
+      const options = auto ? [{ value: '', label: '自动走线' }, ...(field.options ?? [])] : (field.options ?? [])
       return (
         <div className="sp-row" key={field.key}>
           <span className="sp-label">{t(field.label)}</span>
           <div className="sp-enum" role="group" aria-label={t(field.label)}>
-            {(field.options ?? []).map((option) => (
+            {options.map((option) => (
               <button
                 key={option.value}
                 type="button"

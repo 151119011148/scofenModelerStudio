@@ -1,6 +1,6 @@
 import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './types'
-import { controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
-  readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
+import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
+  normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
 import { numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { bddCompartmentOf, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
@@ -86,6 +86,7 @@ export function diagramRouteRect(position: RouteRect & { element: ModelElement; 
   if (position.compartmentRow) return position
   const shape = shapeOf(position.element.type)
   if (shape === 'interface') return interfaceCircleBox(position)
+  if (shape === 'actor') return actorBodyBox(position)
   if (shape !== 'port' && shape !== 'flowport') return position
   const size = METRICS.portSize
   return { x: position.x + (position.w - size) / 2, y: position.y + (position.h - size) / 2, w: size, h: size }
@@ -102,10 +103,13 @@ export function diagramRoutingNodes(
   return positions.map((position) => {
     const shape = shapeOf(position.element.type)
     const variant = shapeVariantOf(position.element.type, position.style)
-    const { x, y, w, h } = diagramRouteRect(position)
+    const rect = diagramRouteRect(position)
+    const caption = shape === 'actor'
+      ? actorCaption(position, rect, position.element.name, numberValue(position.style, 'fontSize', 12)).bounds : undefined
     return {
       id: position.element.id,
-      rect: headers.get(position.element.id) ?? { x, y, w, h },
+      rect: headers.get(position.element.id) ?? rect,
+      caption,
       footprint: position.compartmentRow ? blocks.get(position.compartmentRow.ownerId) : footprints.get(position.element.id),
       avoid: !position.compartmentRow && !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
     }
@@ -165,7 +169,11 @@ export function diagramPositions(visibleElements: ModelElement[], notations: Not
   }).sort((a, b) => paintOrder(a.element, a.style) - paintOrder(b.element, b.style))
 }
 
-export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramId: string, baseRoutingNodes: RoutingNode[]): DiagramEdge[] {
+export function usesDirectUseCaseDefault(kind: string, type: string) {
+  return kind === 'uc' && ['association', 'include', 'extend'].includes(normalizeRelKey(type))
+}
+
+export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramId: string, baseRoutingNodes: RoutingNode[], kind = ''): DiagramEdge[] {
   const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
   return visibleRelations.flatMap((relation): DiagramEdge[] => {
     const source = byId.get(relation.sourceId)
@@ -176,9 +184,11 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
     const targetAnchor = stored?.at(-1)?.anchor
     const adjusted = stored && !sourceAnchor && !targetAnchor && !routeAnchored(stored, source, target)
       ? reattachRoute(stored, source, target) : stored
+    const lineRouting = relationStyleOf(relation, activeDiagramId).lineRouting
     return [{
       id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId,
-      straight: relationStyleOf(relation, activeDiagramId).lineRouting === 'straight',
+      straight: lineRouting === 'straight',
+      preferStraight: !lineRouting && usesDirectUseCaseDefault(kind, relation.type),
       manual: adjusted ?? undefined,
       cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
       sourceAnchor, targetAnchor,
@@ -221,5 +231,6 @@ export function interfaceNamePlacementsOf(basePositionById: ReadonlyMap<string, 
 export function clipDiagramEnd(type: string, point: RoutePoint, next: RoutePoint, rect: RouteRect) {
   const shape = shapeOf(type)
   if (shape === 'interface') return interfaceRoutePoint(point, next, rect)
+  if (shape === 'actor') return actorRoutePoint(point, next, rect)
   return shape === 'usecase' ? ellipseRoutePoint(point, next, rect) : point
 }
