@@ -5,7 +5,8 @@
  *   3) 成品 SVG 资源 HTTP 200（子路径前缀拼接正确），且确实有绘图内容
  *   4) 未命中映射的类型回退内联 Glyph，图标零缺失
  *   5) 浅色和深色主题的菜单、工作区控件文字对比度
- *   6) 深色主题的编辑画布与白底导出，页面无 console error / 无失败请求
+ *   6) 工作台字号随窗口宽度调整，工具栏保持可用
+ *   7) 深色主题的编辑画布与白底导出，页面无 console error / 无失败请求
  *
  * 运行方式见 tools/verify/README.md：Chrome 必须与本脚本在同一次 Bash 调用内启动。
  * 本脚本只读，不写任何数据。
@@ -208,7 +209,33 @@ async function checkMenusAndWorkspace(themeName) {
 console.log('[5] 深浅主题的菜单与项目工作区')
 await checkMenusAndWorkspace('浅色主题')
 
-console.log('[6] 主题画布和导出')
+console.log('[6] 工作台自适应字号')
+const workbenchSizes = []
+for (const width of [1024, 1440, 2560, 3840]) {
+  await page.call('Emulation.setDeviceMetricsOverride', { width, height: 960, deviceScaleFactor: 1, mobile: false })
+  const sizes = await page.evaluate(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const menu = document.querySelector('.mb-btn')
+    const tool = document.querySelector('.tbi.wide')
+    const palette = document.querySelector('.tb-group-head')
+    const font = element => parseFloat(getComputedStyle(element).fontSize)
+    const clipped = [...document.querySelectorAll('.mb-btn, .toolbar .tbi, .project-menu-button, .theme-switch')]
+      .some(element => element.getBoundingClientRect().right > innerWidth + 1)
+    const label = document.querySelector('.canvas > svg g.node text')
+    return { menu: font(menu), tool: font(tool), palette: font(palette), hitHeight: tool.offsetHeight,
+      clipped, label: label ? font(label) : null }
+  })()`, true)
+  check(`${width}px 下常用工具文字可读且按钮完整`, sizes.menu >= 14 && sizes.tool >= 14 && sizes.palette >= 14
+    && sizes.hitHeight >= 30 && !sizes.clipped, JSON.stringify(sizes))
+  workbenchSizes.push(sizes)
+}
+check('4K 下工具文字和按钮随窗口增大', workbenchSizes[3].menu >= 17
+  && workbenchSizes[3].tool > workbenchSizes[2].tool && workbenchSizes[3].hitHeight > workbenchSizes[1].hitHeight)
+check('工作台字号随窗口变化时图内标注字号保持独立',
+  workbenchSizes[0].label !== null && workbenchSizes.every(size => size.label === workbenchSizes[0].label))
+await page.call('Emulation.clearDeviceMetricsOverride')
+
+console.log('[7] 主题画布和导出')
 // 触发一次工具箱切换，确保图标密集区域都已渲染
 await page.evaluate(`(()=>{const t=[...document.querySelectorAll('.tb-tabs button')];if(t[1])t[1].click();return 1})()`)
 await sleep(600)
