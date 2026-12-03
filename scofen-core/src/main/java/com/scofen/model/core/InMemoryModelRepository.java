@@ -675,7 +675,9 @@ public final class InMemoryModelRepository {
                         double width = dbl(row, "width", before == null ? NODE_WIDTH : before.width());
                         double height = dbl(row, "height", before == null ? NODE_HEIGHT : before.height());
                         Notation after = new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
-                                width, height, before == null ? Map.of() : before.style());
+                                width, height, row.containsKey("style")
+                                        ? NotationStyle.fromPropertyValue(row.get("style"))
+                                        : before == null ? Map.of() : before.style());
                         notations.put(id, after);
                         changes.add(new Change(before == null ? "add" : "update", "notation", id, before, after));
                         affected.add(id);

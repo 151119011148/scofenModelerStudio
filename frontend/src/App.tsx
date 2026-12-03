@@ -64,6 +64,7 @@ import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movab
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
+import { RESIZE_HANDLES, resizeShape, type ResizeHandle } from './shapeResize'
 import {
   layoutSequence, messageSortStyle, nextMessageOrder, reorderMessages, reorderMessagesTo,
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
@@ -779,6 +780,21 @@ interface DragState {
   group?: { id: string; originX: number; originY: number }[]
 }
 
+interface ShapeResizeState {
+  elementId: string
+  pointerId: number
+  handle: ResizeHandle
+  start: RoutePoint
+  origin: RouteRect
+  rect: RouteRect
+  rows: { id: string; rect: RouteRect }[]
+}
+
+function resizedNotations({ elementId, rect, rows }: ShapeResizeState): [string, RouteRect][] {
+  return [[elementId, rect], ...rows.map(({ id, rect: row }): [string, RouteRect] =>
+    [id, { x: rect.x, y: row.y, w: rect.w, h: row.h }])]
+}
+
 /** 空白处拖拽的框选矩形（模型坐标）。 */
 interface MarqueeState {
   startX: number
@@ -813,7 +829,7 @@ const CanvasNode = memo(function CanvasNode({ position, selected, multiSelected,
 interface PendingCanvasMove {
   id: number
   scope: string
-  positions?: Map<string, RoutePoint>
+  positions?: Map<string, RoutePoint & Partial<Pick<RouteRect, 'w' | 'h'>>>
   routes?: Map<string, RoutePoint[]>
 }
 
@@ -1119,11 +1135,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [createStereotype, setCreateStereotype] = useState('')
   const [joinDiagram, setJoinDiagram] = useState(true)
   const [drag, setDrag] = useState<DragState | null>(null)
+  const [shapeResize, setShapeResize] = useState<ShapeResizeState | null>(null)
   const [edgeDrag, setEdgeDrag] = useState<EdgeDragState | null>(null)
   const [pendingCanvasMoves, setPendingCanvasMoves] = useState<PendingCanvasMove[]>([])
   const canvasMoveId = useRef(0)
   const gestureFrame = useRef(0)
-  const latestPointer = useRef<{ x: number; y: number } | null>(null)
+  const latestPointer = useRef<{ x: number; y: number; shift: boolean } | null>(null)
   const gestureRoutes = useRef<RoutingReference | null>(null)
   useEffect(() => () => cancelAnimationFrame(gestureFrame.current), [])
   /**
@@ -3682,44 +3699,53 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     latestPointer.current = null
     gestureRoutes.current = null
     setDrag(null)
+    setShapeResize(null)
     setEdgeDrag(null)
     setLegendOpen(false)
     setLegendFilter(null)
     exitPresentation()
   }, [canvasScope, activeViewId, exitPresentation])
   const pendingGeometry = useMemo(() => {
-    const positions = new Map<string, RoutePoint>()
+    const positions: NonNullable<PendingCanvasMove['positions']> = new Map()
     const routes = new Map<string, RoutePoint[]>()
     for (const move of pendingCanvasMoves) {
       if (move.scope !== canvasScope) continue
-      move.positions?.forEach((point, id) => positions.set(id, point))
+      move.positions?.forEach((point, id) => positions.set(id, { ...positions.get(id), ...point }))
       move.routes?.forEach((route, id) => routes.set(id, route))
     }
     return { positions, routes }
   }, [canvasScope, pendingCanvasMoves])
 
   const moving = drag?.moved ? drag : null
+  const resizing = shapeResize && shapeResize.rect !== shapeResize.origin ? shapeResize : null
   const nudged = nudge ? movableSelection : null
   const notationPositions = useMemo(() => {
-    if (!moving && !nudge && !pendingGeometry.positions.size) return baseNotationPositions
+    if (!moving && !resizing && !nudge && !pendingGeometry.positions.size) return baseNotationPositions
     const moves = new Map(pendingGeometry.positions)
     if (moving) {
-      moves.set(moving.elementId, { x: moving.x, y: moving.y })
+      moves.set(moving.elementId, { ...moves.get(moving.elementId), x: moving.x, y: moving.y })
       for (const member of moving.group ?? []) {
         moves.set(member.id, {
+          ...moves.get(member.id),
           x: clamp(member.originX + moving.x - moving.originX, 0, canvas.maxX),
           y: clamp(member.originY + moving.y - moving.originY, 0, canvas.maxY),
         })
       }
+    }
+    if (resizing) {
+      for (const [id, rect] of resizedNotations(resizing)) moves.set(id, rect)
     }
     return baseNotationPositions.map((position) => {
       const point = moves.get(position.element.id) ?? position
       const nudgeNode = nudge && nudged?.has(position.element.id)
       const x = point.x + (nudgeNode ? nudge.dx : 0)
       const y = point.y + (nudgeNode ? nudge.dy : 0)
-      return x === position.x && y === position.y ? position : { ...position, x, y }
+      const w = point.w ?? position.w
+      const h = point.h ?? position.h
+      return x === position.x && y === position.y && w === position.w && h === position.h
+        ? position : { ...position, x, y, w, h }
     })
-  }, [baseNotationPositions, moving, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
+  }, [baseNotationPositions, moving, resizing, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
   const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions : compactBddFields(notationPositions, fieldGroups),
     [notationPositions, baseNotationPositions, basePositions, fieldGroups])
 
@@ -3786,7 +3812,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [baseRoutingNodes, diagramEdges, basePortLinks])
   const baseRoutes = useDiagramRoutes(canvasScope, committedRouting)
   const movingEdge = edgeDrag?.moved ? edgeDrag : null
-  const previewReference = (moving || edgeDrag ? gestureRoutes.current : null) ?? baseRoutes
+  const previewReference = (moving || shapeResize || edgeDrag ? gestureRoutes.current : null) ?? baseRoutes
   const renderedRoutes = useMemo(() => {
     if (routingNodes === baseRoutingNodes && !movingEdge && !pendingGeometry.routes.size) return previewReference.routes
     const edges = diagramEdges.map((edge): DiagramEdge => {
@@ -3936,6 +3962,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setRelationSource(null)
     setMarquee(null)
     setDrag(null)
+    setShapeResize(null)
     setEdgeDrag(null)
     setSeqDrag(null)
     if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
@@ -3975,7 +4002,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 一条 SET_NOTATIONS 写完整批，撤销一步回到排布前；超过服务端批量上限按图切分多批。
    */
   const runAutoLayout = async (strategy: LayoutChoice, scope: LayoutScope) => {
+    if (busyCountRef.current > 0) return
     setLayoutDialog(null)
+    const projectId = activeProjectId
+    let expectedRevision = model.revision
     const targets = scope === 'diagram' ? (activeDiagramObj ? [activeDiagramObj] : []) : model.diagrams
     const elementById = new Map(model.elements.map((item) => [item.id, item]))
     const notationBy = new Map(model.notations.map((item) => [`${item.diagramId}|${item.elementId}`, item]))
@@ -4014,7 +4044,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
         const notation = notationBy.get(diagram.id + '|' + element.id)
-        return notation ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
+        return notation && !shapeVariantOf(element.type, notation.style)
+          ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
       }))
       const { input, expand } = fieldStackLayout(layoutInput, stacks)
       let placements
@@ -4056,29 +4087,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       if (placements.length !== elements.length) continue
       const items = placements
-        .map((placement) => ({ placement, notation: notationBy.get(`${diagram.id}|${placement.elementId}`) }))
-        .filter(({ placement, notation }) => {
-          const glyph = controlSizeOf(elementById.get(placement.elementId)?.type ?? '')
-          const wantW = glyph?.w ?? placement.w
-          const wantH = glyph?.h ?? placement.h
-          return !notation
-            || Math.abs(notation.x - placement.x) > 1
-            || Math.abs(notation.y - placement.y) > 1
-            || (wantW !== undefined && Math.abs(notation.width - wantW) > 1)
-            || (wantH !== undefined && Math.abs(notation.height - wantH) > 1)
-        })
-        .map(({ placement }) => {
-          const glyph = controlSizeOf(elementById.get(placement.elementId)?.type ?? '')
-          return {
+        .flatMap((placement) => {
+          const notation = notationBy.get(`${diagram.id}|${placement.elementId}`)
+          const type = elementById.get(placement.elementId)?.type ?? ''
+          const glyph = controlSizeOf(type)
+          const width = glyph?.w ?? (isPartitionType(type) ? placement.w : notation?.width) ?? placement.w
+          const height = glyph?.h ?? (isPartitionType(type) ? placement.h : notation?.height) ?? placement.h
+          if (notation && Math.abs(notation.x - placement.x) < 0.01
+            && Math.abs(notation.y - placement.y) < 0.01
+            && (width === undefined || Math.abs(notation.width - width) < 0.01)
+            && (height === undefined || Math.abs(notation.height - height) < 0.01)) return []
+          return [{
             diagramId: diagram.id,
             elementId: placement.elementId,
             x: placement.x,
             y: placement.y,
-            // 泳道排布会随内容改记法尺寸；控制节点锁规范图形尺寸；其余沿用原尺寸。
-            ...(placement.w !== undefined ? { width: placement.w } : {}),
-            ...(placement.h !== undefined ? { height: placement.h } : {}),
-            ...(glyph ? { width: glyph.w, height: glyph.h } : {}),
-          }
+            ...(width !== undefined ? { width } : {}),
+            ...(height !== undefined ? { height } : {}),
+            style: notation?.style ?? {},
+          }]
         })
       if (items.length === 0) {
         unchanged += 1
@@ -4104,10 +4131,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     fitAfterLayout.current = true
     for (const payload of batches) {
-      const done = await runCommand('SET_NOTATIONS', payload)
+      if (modelProjectRef.current !== projectId) return
+      const done = await runCommandDeferred('SET_NOTATIONS', () => {
+        if (revisionRef.current !== expectedRevision) {
+          throw new Error(pick('排布期间模型已更新，请重新排布', 'The model changed during layout. Run layout again.'))
+        }
+        return payload
+      })
       if (!done) {
+        fitAfterLayout.current = false
         return
       }
+      expectedRevision = revisionRef.current
     }
     say('自动排布：{count} 个记法已重排 · 位置未变 {same} 个元素 · 跳过不可排图 {skipped} 张', {
       count: moved, same: unchanged, skipped: immutable,
@@ -5162,6 +5197,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         return
       }
       if (event.key === 'Escape') {
+        if (shapeResize) {
+          cancelShapeResize()
+          return
+        }
         if (marquee) {
           setMarquee(null)
           return
@@ -5257,7 +5296,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
-    marquee, canvasPicks, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
+    marquee, shapeResize, canvasPicks, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
@@ -5889,7 +5928,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     x: number,
     y: number,
   ) => {
-    if (event.button !== 0 || presentation) return
+    if (event.button !== 0 || presentation || shapeResize) return
     event.preventDefault()
     setTreeElementSelectionId(null)
     // 连线模式下节点点击不再进入拖拽，而是依次作为关系的起点 / 终点。
@@ -6074,6 +6113,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [activeViewId, zoomAtCursor, panByPixels])
 
   const handleCanvasPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (shapeResize) return
     const onBackground = event.target === event.currentTarget
     const onFrame = event.target instanceof Element && event.target.hasAttribute('data-frame-pan')
     if (event.button === 0 && onBackground && event.pointerType !== 'touch' && !presentation) {
@@ -6121,6 +6161,39 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return x === gesture.x && y === gesture.y && moved === gesture.moved ? gesture : { ...gesture, x, y, moved }
   }
 
+  const startShapeResize = (event: ReactPointerEvent<SVGRectElement>, elementId: string, handle: ResizeHandle) => {
+    if (event.button !== 0 || !event.isPrimary || !canEdit || !activeDiagramId || shapeResize || drag || nudge) return
+    const origin = notationPositions.find(position => position.element.id === elementId)
+    if (!origin) return
+    event.preventDefault()
+    event.stopPropagation()
+    gestureRoutes.current = baseRoutes
+    const rows = fieldGroups.find(group => group.header.element.id === elementId)?.rows ?? []
+    setShapeResize({
+      elementId,
+      pointerId: event.pointerId,
+      handle,
+      start: toSvgPoint(event.clientX, event.clientY),
+      origin,
+      rect: origin,
+      rows: rows.map(row => ({ id: row.element.id, rect: row })),
+    })
+  }
+
+  const moveShapeResize = (gesture: ShapeResizeState, point: RoutePoint, proportional: boolean) => {
+    const delta = { x: point.x - gesture.start.x, y: point.y - gesture.start.y }
+    const rect = Math.hypot(delta.x, delta.y) < pixelsToUnits(2) ? gesture.origin
+      : resizeShape(gesture.origin, gesture.handle, delta, canvas, proportional)
+    return rect.x === gesture.rect.x && rect.y === gesture.rect.y && rect.w === gesture.rect.w && rect.h === gesture.rect.h
+      ? gesture : { ...gesture, rect }
+  }
+
+  const cancelShapeResize = () => {
+    takePointer()
+    gestureRoutes.current = null
+    setShapeResize(null)
+  }
+
   const moveEdgeTo = (gesture: EdgeDragState, point: RoutePoint): EdgeDragState => {
     const delta = { x: point.x - gesture.startX, y: point.y - gesture.startY }
     if (gesture.endpoint) {
@@ -6154,7 +6227,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
   }
 
-  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement> | PointerEvent) => {
     if (marquee) {
       const point = toSvgPoint(event.clientX, event.clientY)
       setMarquee({ ...marquee, x: point.x, y: point.y })
@@ -6182,22 +6255,36 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setPan(clampPan(panDrag.panX - pixelsToUnits(dx), panDrag.panY - pixelsToUnits(dy)))
       return
     }
-    if (!edgeDrag && !drag) return
-    latestPointer.current = { x: event.clientX, y: event.clientY }
+    if (shapeResize ? shapeResize.pointerId !== event.pointerId : !edgeDrag && !drag) return
+    latestPointer.current = { x: event.clientX, y: event.clientY, shift: event.shiftKey }
     if (gestureFrame.current) return
     gestureFrame.current = requestAnimationFrame(() => {
       const pointer = takePointer()
       if (!pointer) return
       const point = toSvgPoint(pointer.x, pointer.y)
-      if (edgeDrag) setEdgeDrag(current => current && moveEdgeTo(current, point))
+      if (shapeResize) setShapeResize(current => current && moveShapeResize(current, point, pointer.shift))
+      else if (edgeDrag) setEdgeDrag(current => current && moveEdgeTo(current, point))
       else setDrag(current => current && moveNodeTo(current, point))
     })
   }
 
-  const handlePointerUp = (event?: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePointerUp = (event?: ReactPointerEvent<SVGSVGElement> | PointerEvent) => {
+    if (shapeResize && event && event.pointerId !== shapeResize.pointerId) return
     const pointer = takePointer()
     gestureRoutes.current = null
     const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
+    if (shapeResize) {
+      const finished = finalPoint ? moveShapeResize(shapeResize, finalPoint, event?.shiftKey ?? pointer?.shift ?? false) : shapeResize
+      setShapeResize(null)
+      if (canEdit && activeDiagramId && (finished.rect.w !== finished.origin.w || finished.rect.h !== finished.origin.h)) {
+        const positions = new Map(resizedNotations(finished))
+        const items = [...positions].map(([elementId, { x, y, w, h }]) => ({
+          diagramId: activeDiagramId, elementId, x, y, width: w, height: h,
+        }))
+        void saveCanvasMove('SET_NOTATIONS', { items }, { positions })
+      }
+      return
+    }
     if (marquee) {
       const finished = finalPoint ? { ...marquee, ...finalPoint } : marquee
       setMarquee(null)
@@ -6320,6 +6407,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     }
   }
+
+  useLayoutEffect(() => {
+    if (!shapeResize) return
+    // Like the dock dividers, keep the gesture active beyond the small handle and the SVG.
+    const onCancel = (event: PointerEvent) => {
+      if (event.pointerId === shapeResize.pointerId) cancelShapeResize()
+    }
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', handlePointerUp)
+    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('blur', cancelShapeResize)
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', cancelShapeResize)
+    }
+  })
 
   // 组件工具箱只显示「当前图」允许的元素与关系，清单全部来自后端 MetamodelRegistry，
   // 不再把九大图的分组一次性堆在面板里（参考 EA / StarUML 的按图联动工具箱）。
@@ -7369,7 +7474,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const quickNode = selectedId && canEdit && !relationTool && !moving && !panDrag && !marquee
     && canvasPicks.length <= 1 && !seqFragmentIds.has(selectedId) && seqLayout?.frame?.element.id !== selectedId
     ? positionById.get(selectedId) : undefined
-  const nodeShortcuts = quickNode && !quickNode.compartmentRow ? (() => {
+  const resizeNode = quickNode && activeDiagramId && !presentation && !nudge && !legendMatches &&
+    !quickNode.compartmentRow && !controlSizeOf(quickNode.element.type) &&
+    !isBackdropShape(shapeOf(quickNode.element.type)) && !['port', 'flowport'].includes(shapeOf(quickNode.element.type))
+    ? quickNode : null
+  const nodeShortcuts = quickNode && !quickNode.compartmentRow && !shapeResize ? (() => {
     const id = quickNode.element.id
     const canAdd = namespaceHostId(id) === id && childOptionsFor(id).length > 0
     const canConnect = relationEntries.length > 0
@@ -9800,9 +9909,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             role="img"
             aria-label={t('模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
             onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
+            onPointerMove={shapeResize ? undefined : handlePointerMove}
+            onPointerUp={shapeResize ? undefined : handlePointerUp}
             onPointerCancel={() => {
+              if (shapeResize) return
               takePointer()
               gestureRoutes.current = null
               setMarquee(null)
@@ -9959,6 +10069,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 source={source} target={target} selected={relationSelectionSet.has(relation.id)}
                 primary={selectedRelationId === relation.id} render={renderEdge} />
             })}
+            {resizeNode && (() => {
+              const { element, x, y, w, h, compartments } = resizeNode
+              const size = pixelsToUnits(9)
+              const handles = compartments ? RESIZE_HANDLES.filter(handle => handle.y === 0) : RESIZE_HANDLES
+              const hint = compartments ? pick('拖动调整宽度', 'Drag to resize width')
+                : pick('拖动调整大小 · Shift + 拖动角点保持比例', 'Drag to resize · Shift-drag a corner to preserve proportions')
+              return <g data-export="omit" data-resize-for={element.id} className="node-resize-handles">
+                <rect x={x} y={y} width={w} height={h} className="node-resize-outline" vectorEffect="non-scaling-stroke" />
+                {handles.map(handle => (
+                  <rect key={handle.key} data-resize-handle={handle.key} className="node-resize-handle"
+                    x={x + w * (handle.x + 1) / 2 - size / 2} y={y + h * (handle.y + 1) / 2 - size / 2}
+                    width={size} height={size} vectorEffect="non-scaling-stroke" style={{ cursor: handle.cursor }}
+                    onPointerDown={event => startShapeResize(event, element.id, handle)}>
+                    <title>{hint}</title>
+                  </rect>
+                ))}
+              </g>
+            })()}
             {marquee && (
               <rect
                 x={Math.min(marquee.startX, marquee.x)}

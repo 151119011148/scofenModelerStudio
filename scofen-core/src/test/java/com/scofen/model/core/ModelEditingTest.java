@@ -53,6 +53,33 @@ class ModelEditingTest {
                 .orElseThrow(() -> new AssertionError("missing notation " + diagramId + "/" + elementId));
     }
 
+    @Test
+    void layoutAndResizeKeepStylesAcrossUndoRedoAndNotationRestoration() {
+        seedTree();
+        Notation original = notation("d-ibd", "part");
+        Map<String, String> style = Map.of("fill", "#e6f6f3", "stroke", "#246183",
+                "fontColor", "#183857", "fontSize", "18", "strokeDash", "dashed");
+        cmd("SET_NOTATION_STYLE", Map.of("items", List.of(Map.of("notationId", original.id(), "style", style))));
+        Notation styled = notation("d-ibd", "part");
+        cmd("SET_NOTATIONS", Map.of("items", List.of(Map.of("diagramId", "d-ibd", "elementId", "part",
+                "x", 430, "y", 180, "width", 240, "height", 120, "style", style))));
+        Notation resized = notation("d-ibd", "part");
+        assertThat(resized.style()).isEqualTo(style);
+        executor.undo(SESSION);
+        assertThat(notation("d-ibd", "part")).isEqualTo(styled);
+        executor.redo(SESSION);
+        assertThat(notation("d-ibd", "part")).isEqualTo(resized);
+        cmd("SET_NOTATIONS", Map.of("items", List.of(), "removeIds", List.of(resized.id())));
+        executor.undo(SESSION);
+        assertThat(notation("d-ibd", "part")).isEqualTo(resized);
+        long revision = executor.revision();
+        assertThatThrownBy(() -> cmd("SET_NOTATIONS", Map.of("items", List.of(
+                Map.of("diagramId", "d-ibd", "elementId", "part", "x", 12, "y", 24, "style", Map.of("fontSize", "invalid"))))))
+                .isInstanceOf(ValidationException.class);
+        assertThat(executor.revision()).isEqualTo(revision);
+        assertThat(notation("d-ibd", "part")).isEqualTo(resized);
+    }
+
     private Diagram diagram(String id) {
         return executor.snapshot().diagrams().stream()
                 .filter(d -> d.id().equals(id)).findFirst().orElseThrow();

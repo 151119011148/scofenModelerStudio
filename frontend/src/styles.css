@@ -1787,6 +1787,9 @@ body.row-resizing * { cursor: row-resize !important; }
 .node { cursor: grab; }
 .node[data-bdd-field-row] { cursor: pointer; }
 .node.dragging { cursor: grabbing; }
+.node-resize-outline { fill: none; stroke: #2878db; stroke-width: 1; pointer-events: none; }
+.node-resize-handle { fill: #fff; stroke: #2878db; stroke-width: 1.5; touch-action: none; }
+.node-resize-handle:hover { fill: #dbeafe; }
 .canvas > svg.linking .node { cursor: crosshair; }
 .node.link-source { filter: drop-shadow(0 0 3px rgba(15, 118, 110, .45)); }
 .node-type { font-size: 11px; fill: #8a95a3; font-family: var(--mono); }

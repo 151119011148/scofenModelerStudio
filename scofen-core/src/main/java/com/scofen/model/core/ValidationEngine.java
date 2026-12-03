@@ -1133,6 +1133,7 @@ public final class ValidationEngine {
             assertPosition(rowDecimal(row, "x"), rowDecimal(row, "y"));
             assertOptionalSize(row, "width");
             assertOptionalSize(row, "height");
+            if (row.containsKey("style")) assertStylePatch(row.get("style"));
         }
     }
 
