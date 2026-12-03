@@ -280,8 +280,9 @@ public final class ValidationEngine {
             }
             case "DELETE_ELEMENTS" -> {
                 List<String> ids = cmd.strList("ids");
-                if (ids.isEmpty()) {
-                    throw new ValidationException("Missing required field: ids");
+                List<String> relationshipIds = cmd.strList("relationshipIds");
+                if (ids.isEmpty() && relationshipIds.isEmpty()) {
+                    throw new ValidationException("Missing ids or relationshipIds");
                 }
                 for (String id : ids) {
                     ModelElement target = repository.findElement(id)
@@ -291,6 +292,11 @@ public final class ValidationEngine {
                         throw new ValidationException("项目根节点不可删除");
                     }
                     assertNotExtensionRoot(target);
+                }
+                for (String id : relationshipIds) {
+                    if (repository.findRelationship(id).isEmpty()) {
+                        throw new ValidationException("Unknown relationship: " + id);
+                    }
                 }
             }
             case "CREATE_ELEMENTS" -> {
@@ -517,7 +523,7 @@ public final class ValidationEngine {
             }
             case "RESTORE_SUBTREE" -> {
                 require(cmd.str("rootId"), "rootId");
-                if (cmd.mapList("elements").isEmpty()) {
+                if (cmd.mapList("elements").isEmpty() && cmd.mapList("relationships").isEmpty()) {
                     throw new ValidationException("Nothing to restore");
                 }
             }

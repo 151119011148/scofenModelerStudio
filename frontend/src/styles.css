@@ -2844,6 +2844,8 @@ body.col-resizing * { cursor: col-resize !important; }
 /* ── SysML 标准图框头 + 工具条开关 ── */
 .diagram-frame text { font-family: var(--sans, inherit); user-select: none; }
 .diagram-frame [data-frame-header="true"] { cursor: pointer; }
+.frame-pan-handle { cursor: grab; }
+.canvas > svg.panning .frame-pan-handle { cursor: grabbing; }
 .diagram-frame.frame-focused > rect:first-child { stroke: #1890ff; }
 
 /* ── 工具箱「样式」页签：图形样式编辑器 ── */

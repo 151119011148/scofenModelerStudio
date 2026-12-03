@@ -721,11 +721,28 @@ interface CreateDialogState {
 }
 
 interface DeleteDialogState {
-  elementId: string
+  elementId?: string
   name: string
   count: number
   /** 批量删除的根 id 列表（多选时）；缺省按单元素删除。 */
   ids?: string[]
+  relationshipIds?: string[]
+}
+
+type CanvasPick = { kind: 'element' | 'relation'; id: string }
+
+const hasSelectionModifier = ({ ctrlKey, metaKey, shiftKey }: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey'>) =>
+  ctrlKey || metaKey || shiftKey
+
+const messagePick = (message: SeqMessage): CanvasPick => message.virtual
+  ? { kind: 'element', id: message.relation.id.slice('virtual:'.length) }
+  : { kind: 'relation', id: message.relation.id }
+
+function sequenceMessageGeometry(message: SeqMessage) {
+  const { fromX: startX, y: rowY, activation: bar } = message
+  // 斜向新生命线表头的消息保留指定终点，其余消息停在激活条边缘。
+  const endX = message.endY === undefined && bar ? (message.toX >= startX ? bar.x : bar.x + bar.width) : message.toX
+  return { startX, endX, rowY, endY: message.endY ?? rowY, selfY: rowY + SEQ_SELF_HEIGHT }
 }
 
 interface DiagramDialogState {
@@ -756,7 +773,7 @@ interface DragState {
   group?: { id: string; originX: number; originY: number }[]
 }
 
-/** Shift+空白拖拽的框选矩形（模型坐标）。 */
+/** 空白处拖拽的框选矩形（模型坐标）。 */
 interface MarqueeState {
   startX: number
   startY: number
@@ -803,6 +820,7 @@ interface CanvasEdgeGeometry {
   from: ModelElement
   to: ModelElement
   selected: boolean
+  primary: boolean
 }
 
 type CanvasEdgeRenderer = (geometry: CanvasEdgeGeometry) => ReactNode
@@ -815,7 +833,7 @@ const CanvasEdge = memo(function CanvasEdge({ render, ...geometry }: CanvasEdgeP
   return render(geometry)
 }, (a, b) => a.render === b.render && a.relation === b.relation && a.route === b.route
   && a.labelPosition === b.labelPosition
-  && a.from === b.from && a.to === b.to && a.selected === b.selected
+  && a.from === b.from && a.to === b.to && a.selected === b.selected && a.primary === b.primary
   && sameRect(a.source.rect, b.source.rect) && sameRect(a.source.footprint, b.source.footprint)
   && sameRect(a.target.rect, b.target.rect) && sameRect(a.target.footprint, b.target.footprint))
 
@@ -1002,14 +1020,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [activeDiagramId, setActiveDiagramId] = useState('')
   /** 当前打开的需求表 / 通用表 / 通用矩阵视图；与 activeDiagramId 并存，切回图标签即恢复画布。 */
   const [activeViewId, setActiveViewId] = useState<TableViewId | ''>('')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setPrimaryElementId] = useState<string | null>(null)
   const [treeElementSelectionId, setTreeElementSelectionId] = useState<string | null>(null)
-  const [selectedDiagramId, setSelectedDiagramId] = useState<string | null>(null)
+  const [selectedDiagramId, setPrimaryDiagramId] = useState<string | null>(null)
   // 关系是独立模型对象：选中连线后在属性窗口按关系类型的元类链编辑属性。
-  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null)
-  // 画布多选：selectedId 仍是主选中（属性窗口 / 树定位的对象），selectedIds 是完整选择集。
-  // Shift/Ctrl+点选切换成员，Shift+空白拖拽框选；主选中变化且不在集合内时集合收敛为单选。
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [selectedRelationId, setPrimaryRelationId] = useState<string | null>(null)
+  const [canvasPicks, setCanvasPicks] = useState<CanvasPick[]>([])
+  const setSelectedId = useCallback((id: string | null) => {
+    setCanvasPicks([])
+    setPrimaryElementId(id)
+  }, [])
+  const setSelectedRelationId = useCallback((id: string | null) => {
+    setCanvasPicks([])
+    setPrimaryRelationId(id)
+  }, [])
+  const setSelectedDiagramId = useCallback((id: string | null) => {
+    if (id) setCanvasPicks([])
+    setPrimaryDiagramId(id)
+  }, [])
   const [marquee, setMarquee] = useState<MarqueeState | null>(null)
   const [clipboard, setClipboard] = useState<ClipboardSnapshot | null>(null)
   // 方向键微调：先本地偏移实时预览，停顿 350ms 后一条 SET_NOTATIONS 落库（一次 bursts 一步撤销）。
@@ -1261,9 +1289,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     startY: number
     panX: number
     panY: number
-    /** 起手落在空白画布上：没拖动的话按「取消选择」处理，拖了才算平移。 */
-    onBackground: boolean
-    moved: boolean
   } | null>(null)
 
   // ── B2 导航与性能：全局搜索 / 小地图 / 模型树虚拟化 ──
@@ -1964,7 +1989,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // 元素 / 图与关系是互斥选择：选中元素或图时自动放开关系，避免属性窗口停留在已取消的对象上。
   useEffect(() => {
     if (selectedId || selectedDiagramId) {
-      setSelectedRelationId(null)
+      setPrimaryRelationId(null)
     }
   }, [selectedId, selectedDiagramId])
 
@@ -2301,27 +2326,33 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [model.elements, selectedId],
   )
 
-  /** 画布操作使用的选择集：多选状态为空时退回主选中，保证单选路径行为不变。 */
-  const selectionSet = useMemo(() => {
-    if (selectedIds.size > 0) {
-      return selectedIds
-    }
-    return selectedId ? new Set([selectedId]) : new Set<string>()
-  }, [selectedIds, selectedId])
-
-  // 主选中切换到集合外的对象（树点选 / 新建 / 定位）时，多选收敛为单选；
-  // Shift+点选先把新主选中写进集合再改 selectedId，这里看到 has=true 就保留整组。
+  const activePicks = useMemo<CanvasPick[]>(() => canvasPicks.length ? canvasPicks
+    : selectedId ? [{ kind: 'element', id: selectedId }]
+      : selectedRelationId ? [{ kind: 'relation', id: selectedRelationId }] : [], [canvasPicks, selectedId, selectedRelationId])
+  const selectionSet = useMemo(() => new Set(activePicks.filter(pick => pick.kind === 'element').map(pick => pick.id)), [activePicks])
+  const relationSelectionSet = useMemo(() => new Set(activePicks.filter(pick => pick.kind === 'relation').map(pick => pick.id)), [activePicks])
+  const selectCanvasPicks = useCallback((picks: CanvasPick[]) => {
+    const primary = picks.at(-1)
+    setCanvasPicks(picks.length > 1 ? picks : [])
+    setPrimaryElementId(primary?.kind === 'element' ? primary.id : null)
+    setPrimaryRelationId(primary?.kind === 'relation' ? primary.id : null)
+    setPrimaryDiagramId(null)
+    setTreeElementSelectionId(null)
+  }, [])
+  const toggleCanvasPick = (kind: CanvasPick['kind'], id: string) => {
+    const current = activePicks.filter(pick => pick.kind === 'element'
+      ? basePositionById.has(pick.id) || seqMessageIds.has(`virtual:${pick.id}`)
+      : renderedRoutes.has(pick.id) || seqMessageIds.has(pick.id))
+    const keep = current.filter(pick => pick.kind !== kind || pick.id !== id)
+    selectCanvasPicks(keep.length === current.length ? [...keep, { kind, id }] : keep)
+  }
   useEffect(() => {
-    setSelectedIds((previous) => {
-      if (!selectedId) {
-        return previous.size === 0 ? previous : new Set()
-      }
-      if (previous.has(selectedId)) {
-        return previous
-      }
-      return new Set([selectedId])
-    })
-  }, [selectedId])
+    if (!canvasPicks.length) return
+    const elements = new Set(model.elements.map(({ id }) => id))
+    const relationships = new Set(model.relationships.map(({ id }) => id))
+    const remaining = canvasPicks.filter(({ kind, id }) => (kind === 'element' ? elements : relationships).has(id))
+    if (remaining.length !== canvasPicks.length) selectCanvasPicks(remaining)
+  }, [canvasPicks, model.elements, model.relationships, selectCanvasPicks])
 
   /** 元素 id → 元素：引用型属性据此把 id 还原成「缩略图 + 名称」。 */
   const elementById = useMemo(
@@ -3596,14 +3627,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return model.elements.filter((element) => ids.has(element.id))
   }, [model.elements, activeDiagramObj])
 
-  const selectLegendElements = (ids: string[]) => {
-    setSelectedIds(new Set(ids))
-    setSelectedId(ids[0] ?? null)
-    setSelectedDiagramId(null)
-    setSelectedRelationId(null)
-    setTreeElementSelectionId(null)
-  }
-
   const legendEntries = useMemo(() => {
     const entries = new Map<string, { label: string; type?: string; ids: string[] }>()
     const add = (key: string, label: string, id: string, type?: string) => {
@@ -3897,7 +3920,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
     nudgeTimer.current = null
     setNudge(null)
-    selectLegendElements([])
+    selectCanvasPicks([])
     setPresentation(true)
     void canvasRef.current?.requestFullscreen?.().catch(() => undefined)
   }
@@ -4675,16 +4698,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!deleteDialog) {
       return
     }
-    const ids = deleteDialog.ids && deleteDialog.ids.length > 0 ? deleteDialog.ids : [deleteDialog.elementId]
+    const ids = deleteDialog.ids ?? (deleteDialog.elementId ? [deleteDialog.elementId] : [])
+    const relationshipIds = deleteDialog.relationshipIds ?? []
     const removedIds = new Set(ids.flatMap((id) => [id, ...descendants(id)]))
-    const ok = ids.length > 1
-      ? await runCommand('DELETE_ELEMENTS', { ids })
+    const ok = ids.length > 1 || relationshipIds.length > 0
+      ? await runCommand('DELETE_ELEMENTS', { ids, relationshipIds })
       : await runCommand('DELETE_ELEMENT', { id: ids[0] })
     if (ok) {
       if (selectedId && removedIds.has(selectedId)) {
         setSelectedId(null)
       }
-      setSelectedIds((previous) => new Set([...previous].filter((id) => !removedIds.has(id))))
+      if (selectedRelation && (relationshipIds.includes(selectedRelation.id)
+        || removedIds.has(selectedRelation.sourceId) || removedIds.has(selectedRelation.targetId))) {
+        setSelectedRelationId(null)
+      }
+      setCanvasPicks([])
     }
     setDeleteDialog(null)
   }
@@ -4812,12 +4840,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   useEffect(() => {
     setMarquee(null)
     setNudge(null)
-    setSelectedIds(new Set())
+    setCanvasPicks([])
     if (nudgeTimer.current !== null) {
       window.clearTimeout(nudgeTimer.current)
       nudgeTimer.current = null
     }
-  }, [activeDiagramId])
+  }, [activeDiagramId, activeProjectId, activeViewId])
 
   /** 冻结当前选择为剪贴板快照：含选中元素的后代（深拷贝语义）与两端都在批内的关系。 */
   const buildSnapshot = (): ClipboardSnapshot | null => {
@@ -4949,9 +4977,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (ok) {
       const newIds = notations.map((item) => item.elementId)
       if (newIds.length > 0) {
-        setSelectedIds(new Set(newIds))
-        setSelectedId(newIds[0])
-        setSelectedRelationId(null)
+        selectCanvasPicks(newIds.map(id => ({ kind: 'element', id })))
       }
       say('已粘贴 {count} 个副本{relations}', {
         count: rows.length,
@@ -4978,18 +5004,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const selectAllInDiagram = () => {
-    const ids = positions
-      .filter((item) => passesLegend(item.element.id) && !isBackdropShape(shapeOf(item.element.type))
+    const picks: CanvasPick[] = positions
+      .filter((item) => !isBackdropShape(shapeOf(item.element.type))
+        && passesLegend(item.element.id)
         && !(seqLayout?.frame && seqLayout.frame.element.id === item.element.id)
         && !seqFragmentIds.has(item.element.id))
-      .map((item) => item.element.id)
-    if (ids.length === 0) {
-      return
-    }
-    setSelectedIds(new Set(ids))
-    setSelectedId(ids[0])
-    setSelectedRelationId(null)
-    say('已全选当前图 {count} 个图形', { count: ids.length })
+      .map((item) => ({ kind: 'element', id: item.element.id }))
+    const seen = new Set(picks.map(({ id }) => id))
+    const lines = visibleRelations.filter(relation => legendAllowsRelation(relation) && renderedRoutes.has(relation.id))
+      .map(({ id }): CanvasPick => ({ kind: 'relation', id }))
+    const messages = (seqLayout?.messages ?? []).filter(message => legendAllowsRelation(message.relation))
+      .map(messagePick).filter(({ kind, id }) => kind === 'relation' || !seen.has(id))
+    selectCanvasPicks([...lines, ...messages, ...picks])
   }
 
   /** 对齐 / 分布：只动记法坐标，一条 SET_NOTATIONS 一步撤销。分布要求至少 3 个图形。 */
@@ -5119,8 +5145,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setMarquee(null)
           return
         }
-        if (selectedIds.size > 1) {
-          setSelectedIds(selectedId ? new Set([selectedId]) : new Set())
+        if (canvasPicks.length > 1) {
+          setCanvasPicks([])
           return
         }
       }
@@ -5210,7 +5236,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, propDialog, moveMessage, selectedRelationId,
-    marquee, selectedIds, selectedId, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
+    marquee, canvasPicks, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
@@ -5854,35 +5880,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     // Shift/Ctrl/⌘+点选：切换多选成员，不起拖拽；阻止冒泡免得画布把 Shift 当平移。
-    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    if (hasSelectionModifier(event)) {
       event.stopPropagation()
-      const next = new Set(selectionSet)
-      if (next.has(element.id)) {
-        next.delete(element.id)
-      } else {
-        next.add(element.id)
-      }
-      setSelectedIds(next)
-      const remaining = [...next]
-      setSelectedId(next.has(element.id) ? element.id : remaining[remaining.length - 1] ?? null)
-      setSelectedDiagramId(null)
-      setSelectedRelationId(null)
+      toggleCanvasPick('element', element.id)
       return
     }
     if (!canEdit || positionById.get(element.id)?.compartmentRow) {
       event.stopPropagation()
-      selectLegendElements([element.id])
+      selectCanvasPicks([{ kind: 'element', id: element.id }])
       return
     }
     const point = toSvgPoint(event.clientX, event.clientY)
     event.currentTarget.setPointerCapture(event.pointerId)
     // 按住已多选成员：保持整组选择并整体拖动；点普通图形则收敛为单选。
     const groupDrag = selectionSet.size > 1 && selectionSet.has(element.id)
-    if (!groupDrag) {
-      setSelectedId(element.id)
-    }
-    setSelectedDiagramId(null)
-    setSelectedRelationId(null)
+    const pick: CanvasPick = { kind: 'element', id: element.id }
+    selectCanvasPicks(groupDrag ? [...activePicks.filter(({ kind, id }) => kind !== pick.kind || id !== pick.id), pick] : [pick])
     // 未落库的方向键微调并进本次拖拽：起手坐标已含偏移，松手一次写回，避免两条命令竞态。
     if (nudge) {
       if (nudgeTimer.current !== null) {
@@ -6039,34 +6052,33 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return () => svg.removeEventListener('wheel', onWheel)
   }, [activeViewId, zoomAtCursor, panByPixels])
 
-  /**
-   * 画布起手：空白左键拖 = 平移；Shift+空白拖 = 框选；中键拖 = 任意位置平移。
-   * 左键按在图形上时不动视口，交给图形自己的拖拽 / 多选。
-   */
-  const handleCanvasPanStart = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const handleCanvasPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     const onBackground = event.target === event.currentTarget
-    if (!presentation && !legendMatches && event.button === 0 && event.shiftKey && onBackground && !relationTool) {
+    const onFrame = event.target instanceof Element && event.target.hasAttribute('data-frame-pan')
+    if (event.button === 0 && onBackground && event.pointerType !== 'touch' && !presentation) {
+      if (relationTool) {
+        setRelationSource(null)
+        return
+      }
+      if (legendMatches) return
       event.preventDefault()
       event.currentTarget.setPointerCapture(event.pointerId)
       const start = toSvgPoint(event.clientX, event.clientY)
       setMarquee({ startX: start.x, startY: start.y, x: start.x, y: start.y })
       return
     }
-    if (event.button !== 1 && !(event.button === 0 && onBackground)) {
-      return
-    }
+    if (event.button !== 1 && !(event.button === 0 &&
+      (onFrame || (onBackground && (presentation || event.pointerType === 'touch'))))) return
     event.preventDefault()
-    // 捕获指针：拖到画布外再松手也能正常结束平移，不会卡在 panning 状态。
     event.currentTarget.setPointerCapture(event.pointerId)
-    setPanDrag({
-      startX: event.clientX,
-      startY: event.clientY,
-      panX: clampedPan.x,
-      panY: clampedPan.y,
-      onBackground,
-      moved: false,
-    })
+    setPanDrag({ startX: event.clientX, startY: event.clientY, panX: clampedPan.x, panY: clampedPan.y })
   }
+
+  const framePanHandle = ({ x, y, w, h }: RouteRect) => (
+    <rect x={x} y={y} width={w} height={h} fill="none" stroke="transparent" strokeWidth={12}
+      vectorEffect="non-scaling-stroke" pointerEvents="stroke" className="frame-pan-handle"
+      data-frame-pan="true" data-export="omit" aria-hidden="true" />
+  )
 
   const takePointer = () => {
     cancelAnimationFrame(gestureFrame.current)
@@ -6146,11 +6158,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (panDrag) {
       const dx = event.clientX - panDrag.startX
       const dy = event.clientY - panDrag.startY
-      const moved = panDrag.moved || Math.abs(dx) > 2 || Math.abs(dy) > 2
       setPan(clampPan(panDrag.panX - pixelsToUnits(dx), panDrag.panY - pixelsToUnits(dy)))
-      if (moved !== panDrag.moved) {
-        setPanDrag({ ...panDrag, moved })
-      }
       return
     }
     if (!edgeDrag && !drag) return
@@ -6170,31 +6178,32 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     gestureRoutes.current = null
     const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
     if (marquee) {
-      const finished = marquee
+      const finished = finalPoint ? { ...marquee, ...finalPoint } : marquee
       setMarquee(null)
       const left = Math.min(finished.startX, finished.x)
       const right = Math.max(finished.startX, finished.x)
       const top = Math.min(finished.startY, finished.y)
       const bottom = Math.max(finished.startY, finished.y)
-      if (right - left < 3 && bottom - top < 3) {
+      if (right - left < pixelsToUnits(3) && bottom - top < pixelsToUnits(3)) {
+        selectCanvasPicks([])
         return
       }
-      // 框选只收前景图形：垫底的泳道 / 生命线、序列图框与片段不参与，否则一框一个准。
-      const hits = positions
+      // 只框选前景图形；连线需要整条落在框内，避免擦过线段就把远处的关系选进来。
+      const hits: CanvasPick[] = positions
         .filter((item) => !isBackdropShape(shapeOf(item.element.type))
           && !(seqLayout?.frame && seqLayout.frame.element.id === item.element.id)
           && !seqFragmentIds.has(item.element.id)
           && item.x < right && item.x + item.w > left
           && item.y < bottom && item.y + item.h > top)
-        .map((item) => item.element.id)
-      setSelectedIds(new Set(hits))
-      setTreeElementSelectionId(null)
-      setSelectedId(hits[0] ?? null)
-      setSelectedRelationId(null)
-      setSelectedDiagramId(null)
-      if (hits.length > 0) {
-        say('已框选 {count} 个图形 · 拖动整体移动，Ctrl/⌘+C 复制', { count: hits.length })
-      }
+        .map((item) => ({ kind: 'element', id: item.element.id }))
+      const inside = ({ x, y }: RoutePoint) => x >= left && x <= right && y >= top && y <= bottom
+      const lines = visibleRelations.filter(({ id }) => renderedRoutes.get(id)?.every(inside))
+        .map(({ id }): CanvasPick => ({ kind: 'relation', id }))
+      const messages = (seqLayout?.messages ?? []).filter((message) => {
+        const { startX, endX, rowY, endY, selfY } = sequenceMessageGeometry(message)
+        return inside({ x: startX, y: rowY }) && (message.self ? inside({ x: startX + SEQ_SELF_BUMP, y: selfY }) : inside({ x: endX, y: endY }))
+      }).map(messagePick).filter(({ kind, id }) => kind === 'relation' || !hits.some(hit => hit.id === id))
+      selectCanvasPicks([...lines, ...messages, ...hits])
       return
     }
     if (edgeDrag) {
@@ -6235,14 +6244,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     if (panDrag) {
-      // 空白处按下又没拖动就是「点空白」：取消连线起点或关系选择。拖过了就只是平移，不改选择。
-      if (!panDrag.moved && panDrag.onBackground) {
-        if (relationTool) {
-          setRelationSource(null)
-        } else {
-          setSelectedRelationId(null)
-        }
-      }
       setPanDrag(null)
       return
     }
@@ -7350,9 +7351,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 激活条统一由 seqLayout 画——它们可能跨越多行，不能挂在某一条消息上。
    * 线型按 UML 规范的 messageSort：同步调用实心三角、异步开放箭头、信号/创建/删除/回复带构造型。
    */
-  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes })
-  useLayoutEffect(() => { edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes } })
-  const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, labelPosition, from, to, source, target, selected: isSelected }) => {
+  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, selectCanvasPicks, toggleCanvasPick })
+  useLayoutEffect(() => {
+    edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, selectCanvasPicks, toggleCanvasPick }
+  })
+  const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, labelPosition, from, to, source, target, selected: isSelected, primary }) => {
     const sourceRect = source.rect
     const targetRect = target.rect
     const startPoint = route[0]
@@ -7378,7 +7381,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const path = [sEdge, ...route.slice(1, -1), tEdge]
     const routePoints = path.map((point) => `${point.x},${point.y}`).join(' ')
     const straight = relation.sourceId !== relation.targetId && (lineStyle.lineRouting === 'straight'
-      || (!lineStyle.lineRouting && usesDirectUseCaseDefault(activeDiagramKind, relation.type) && route.length === 2))
+      || (route.length === 2 && startPoint.x !== endPoint.x && startPoint.y !== endPoint.y))
     const sourceName = from.name
     const targetName = to.name
     return (
@@ -7390,10 +7393,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       <g
         key={relation.id}
         data-canvas-relation-id={relation.id}
+        data-canvas-selected={isSelected || undefined}
         className={isSelected ? 'canvas-edge selected' : 'canvas-edge'}
         pointerEvents="none"
         onDoubleClick={(event) => {
           event.stopPropagation()
+          if (hasSelectionModifier(event)) return
           if (readRoute(relation.properties, activeDiagramId ?? '')) {
             void edgeActions.current.runCommand('UPDATE_PROPERTY', {
               id: relation.id,
@@ -7463,12 +7468,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           onPointerDown={(event) => {
             if (event.button !== 0 || relationTool) return
             event.stopPropagation()
+            if (hasSelectionModifier(event)) {
+              event.preventDefault()
+              edgeActions.current.toggleCanvasPick('relation', relation.id)
+              return
+            }
             if (!isSelected) {
               edgeActions.current.say('已选中连线：拖拽线段调整走线，双击恢复自动路由')
             }
-            setSelectedRelationId(relation.id)
-            setSelectedId(null)
-            setSelectedDiagramId(null)
+            edgeActions.current.selectCanvasPicks([{ kind: 'relation', id: relation.id }])
             if (!canEdit) return
             const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
             event.currentTarget.setPointerCapture(event.pointerId)
@@ -7495,7 +7503,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             {'：'}{sourceName} → {targetName}{t('｜点击查看 / 编辑关系属性')}
           </title>
         </polyline>
-        {canEdit && isSelected && !relationTool && (['source', 'target'] as const).map((endpoint) => {
+        {canEdit && primary && !relationTool && (['source', 'target'] as const).map((endpoint) => {
           const point = endpoint === 'source' ? sEdge : tEdge
           const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
           return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
@@ -7505,6 +7513,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               if (event.button !== 0) return
               event.preventDefault()
               event.stopPropagation()
+              if (hasSelectionModifier(event)) {
+                edgeActions.current.toggleCanvasPick('relation', relation.id)
+                return
+              }
               event.currentTarget.setPointerCapture(event.pointerId)
               const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
               gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
@@ -7520,7 +7532,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <title>{hint}</title>
           </circle>
         })}
-        {isSelected && !relationTool && route.slice(1, -1).map((point, index) => (
+        {primary && !relationTool && route.slice(1, -1).map((point, index) => (
           <circle
             key={`vtx-${index}`}
             cx={point.x}
@@ -7540,23 +7552,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
     const notation = message.virtual ? { ...style, color: '#8a97a8' } : style
-    const isSelected = selectedRelationId === message.relation.id || seqDrag?.relationId === message.relation.id
+    const pick = messagePick(message)
+    const isSelected = (pick.kind === 'relation' ? relationSelectionSet : selectionSet).has(pick.id)
+      || seqDrag?.relationId === message.relation.id
     // 序列消息与通用连线共用同一份「按图的连线样式」。
     const lineStyle = relationStyleOf(message.relation, activeDiagramId)
     const lineColor = colorOr(lineStyle, 'lineColor', notation.color)
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
     const dash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : notation.dashed ? (notation.dash || '6 4') : undefined
-    const bar = message.activation
-    // 箭头停在激活条边缘，不扎进条里；没有激活条才贴到生命线中心。
-    // createMessage 例外：它斜指新生命线的表头顶边，终点不能被激活条挤偏。
-    const startX = message.fromX
-    const endX = message.endY !== undefined
-      ? message.toX
-      : bar ? (message.toX >= startX ? bar.x : bar.x + bar.width) : message.toX
-    const rowY = message.y
-    const endY = message.endY ?? rowY
-    const selfY = rowY + SEQ_SELF_HEIGHT
+    const { startX, endX, rowY, endY, selfY } = sequenceMessageGeometry(message)
     const points = message.self
       ? `${startX},${rowY} ${startX + SEQ_SELF_BUMP},${rowY} ${startX + SEQ_SELF_BUMP},${selfY} ${startX},${selfY}`
       : ''
@@ -7589,21 +7594,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       </title>
     )
     const pickMessage = (event: ReactPointerEvent<SVGElement>) => {
+      if (event.button !== 0 || relationTool) return
       event.stopPropagation()
-      if (relationTool) {
+      if (hasSelectionModifier(event)) {
+        event.preventDefault()
+        toggleCanvasPick(pick.kind, pick.id)
         return
       }
-      setSelectedId(null)
-      setSelectedDiagramId(null)
+      selectCanvasPicks([pick])
       if (message.virtual) {
-        // 虚拟消息没有真实关系：选中树上的 Message 元素，别让属性面板去查一个不存在的 id。
-        setSelectedRelationId(null)
-        setSelectedId(message.relation.id.slice('virtual:'.length))
         say('这条消息由导入的 Message 元素补全，没有对应关系，不能改顺序')
         return
       }
-      setSelectedRelationId(message.relation.id)
-      if (!canEdit || event.button !== 0 || !seqLayout) {
+      if (!canEdit || !seqLayout) {
         return
       }
       const fromIndex = seqLayout.messages.findIndex((item) => item.relation.id === message.relation.id)
@@ -7639,6 +7642,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         key={message.relation.id}
         className={`seq-message sort-${message.sort}${message.self ? ' self' : ''}${message.virtual ? ' virtual' : ''}`}
         data-seq-sort={message.sort}
+        data-canvas-selected={isSelected || undefined}
         pointerEvents="none"
       >
         {isSelected && (
@@ -7651,6 +7655,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             strokeWidth={strokeWidth + 7}
             strokeOpacity={0.18}
             strokeLinecap="round"
+            data-export="omit"
           />
         )}
         {message.self ? (
@@ -7743,6 +7748,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     />
   )
 
+  const pickSequenceShape = (event: ReactPointerEvent<SVGPathElement>, id: string) => {
+    if (event.button !== 0) return
+    event.stopPropagation()
+    if (hasSelectionModifier(event)) {
+      event.preventDefault()
+      toggleCanvasPick('element', id)
+    } else {
+      selectCanvasPicks([{ kind: 'element', id }])
+    }
+  }
+
   /**
    * 交互图框：UML 里 Interaction 就是序列图的边框（左上五边形「sd 名称」），
    * 不是画布上可以随便拖的一个方块。图里有 Interaction 就按它框住整张图。
@@ -7762,9 +7778,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const title = frameStyle.frameTitle?.trim() ? frameStyle.frameTitle : `sd ${frame.label}`
     const tabHeight = 22 + Math.max(0, labelSize - 12)
     const tabWidth = Math.max(84, estimateTextWidth(title, labelSize) + 34)
-    const focused = selectedId === frame.element.id
+    const focused = selectionSet.has(frame.element.id)
     return (
-      <g key="seq-frame" className="seq-frame" pointerEvents="none">
+      <g key="seq-frame" className="seq-frame" data-canvas-selected={focused || undefined} pointerEvents="none">
         <rect
           x={frame.x}
           y={frame.y}
@@ -7774,6 +7790,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           stroke={focused ? '#1890ff' : border}
           strokeWidth={focused ? 2 : borderW}
         />
+        {framePanHandle({ x: frame.x, y: frame.y, w: frame.width, h: frame.height })}
         <path
           d={`M${frame.x},${frame.y} h${tabWidth - 12} l12,${tabHeight} h-${tabWidth} z`}
           fill={labelFill}
@@ -7781,13 +7798,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={1}
           pointerEvents="auto"
           style={{ cursor: 'pointer' }}
-          onPointerDown={(event) => {
-            // 五边形标签就是交互本身：点它等于选中 Interaction（框体不挡画布，别把整张图变成一块死区）。
-            event.stopPropagation()
-            setSelectedId(frame.element.id)
-            setSelectedRelationId(null)
-            setSelectedDiagramId(null)
-          }}
+          onPointerDown={(event) => pickSequenceShape(event, frame.element.id)}
         />
         <text
           x={frame.x + 9}
@@ -7805,14 +7816,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 框体不吃指针，只有左上角的 operator 标签可选中（属性面板里改区间与守卫）。
    */
   const renderSeqFragment = (fragment: SeqFragment): ReactNode => {
-    const focused = selectedId === fragment.element.id
+    const focused = selectionSet.has(fragment.element.id)
     const stroke = focused ? '#1890ff' : '#8a97a8'
     const firstGuard = fragment.guards[0]?.trim()
     const label = `${fragment.operator}${firstGuard ? ` [${firstGuard}]` : ''}`
     const tabWidth = Math.max(58, label.length * 8 + 24)
     const tabHeight = 19
     return (
-      <g key={`seq-fragment-${fragment.element.id}`} className="seq-fragment" pointerEvents="none">
+      <g key={`seq-fragment-${fragment.element.id}`} className="seq-fragment" data-canvas-selected={focused || undefined} pointerEvents="none">
         <rect
           x={fragment.x}
           y={fragment.y}
@@ -7849,12 +7860,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={1}
           pointerEvents="auto"
           style={{ cursor: 'pointer' }}
-          onPointerDown={(event) => {
-            event.stopPropagation()
-            setSelectedId(fragment.element.id)
-            setSelectedRelationId(null)
-            setSelectedDiagramId(null)
-          }}
+          onPointerDown={(event) => pickSequenceShape(event, fragment.element.id)}
         />
         <text x={fragment.x + 8} y={fragment.y + 13} className="seq-fragment-label">{label}</text>
       </g>
@@ -7873,19 +7879,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const deleteSelection = () => {
-    // 画布多选：批量删除选中图形（含后代），一条 DELETE_ELEMENTS、一步撤销。
+    // 多选命令同时删除显式选中的关系及图形的级联内容，一步撤销。
     const multi = [...selectionSet].filter((id) => {
       const element = elementById.get(id)
       return element !== undefined && !isProjectRoot(element) && !extensionRootIds.has(id)
         && positions.some((item) => item.element.id === id)
     })
-    if (multi.length > 1) {
+    const relationshipIds = model.relationships.filter(({ id }) => relationSelectionSet.has(id)).map(({ id }) => id)
+    if (canvasPicks.length > 1 && multi.length + relationshipIds.length > 0) {
       const count = multi.reduce((sum, id) => sum + descendants(id).length, 0)
       setDeleteDialog({
-        elementId: multi[0],
-        name: t('{count} 个对象', { count: multi.length }),
+        name: t('{count} 个对象', { count: multi.length + relationshipIds.length }),
         count,
         ids: multi,
+        relationshipIds,
       })
       return
     }
@@ -8127,7 +8134,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       entries: [
         {
           label: '快捷键',
-          run: () => say('Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Shift+点选多选 · Shift+空白拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 空白拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放'),
+          run: () => say('Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Ctrl/⌘ 或 Shift+点选图形与连线 · 空白处拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 拖动图框边缘、中键拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放'),
         },
         {
           label: '关于 Scofen Modeler Studio',
@@ -9703,12 +9710,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               <button type="button" aria-pressed={legendKey === key} onClick={() => {
                 setRelationTool(null)
                 setRelationSource(null)
-                selectLegendElements([])
+                selectCanvasPicks([])
                 setLegendFilter(legendKey === key ? null : { diagram: activeDiagramId, key })
               }}>{t('筛选')}</button>
               <button type="button" onClick={() => {
                 if (legendKey && legendKey !== key) setLegendFilter(null)
-                selectLegendElements(entry.ids)
+                selectCanvasPicks(entry.ids.map(id => ({ kind: 'element', id })))
               }}>{t('选中')}</button>
             </div>)}
           </aside>}
@@ -9718,16 +9725,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             className={`${relationTool ? 'linking' : ''}${panDrag ? ' panning' : ''}`.trim() || undefined}
             viewBox={viewBox}
             role="img"
-            aria-label={t('模型画布，图形可拖拽；Shift+点选多选，Shift+空白拖拽框选；空白处拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
-            onPointerDown={handleCanvasPanStart}
+            aria-label={t('模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
+            onPointerDown={handleCanvasPointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={() => {
               takePointer()
-              if (edgeDrag || drag) {
-                setEdgeDrag(null)
-                setDrag(null)
-              } else handlePointerUp()
+              gestureRoutes.current = null
+              setMarquee(null)
+              setPanDrag(null)
+              setEdgeDrag(null)
+              setDrag(null)
+              setSeqDrag(null)
             }}
             onDragOver={(event) => {
               if (!canEdit) return
@@ -9763,6 +9772,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   stroke={diagramFrame.border}
                   strokeWidth={diagramFrame.borderW}
                 />
+                {framePanHandle(diagramFrame)}
                 {/* 首页标签可点：选中图框并切到「样式」页签，标题与配色可直接编辑。 */}
                 <path
                   d={`M ${diagramFrame.x} ${diagramFrame.y} H ${diagramFrame.x + diagramFrame.headerW - diagramFrame.notch} L ${diagramFrame.x + diagramFrame.headerW} ${diagramFrame.y + diagramFrame.headerH} H ${diagramFrame.x} Z`}
@@ -9776,10 +9786,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation()
-                    setSelectedId(null)
-                    setSelectedIds(new Set())
-                    setSelectedRelationId(null)
-                    setSelectedDiagramId(null)
+                    selectCanvasPicks([])
                     setToolboxTab('styles')
                     say('已选中图框，可在「样式」页签调整')
                   }}
@@ -9823,7 +9830,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               const id = position.element.id
               if (!passesLegend(id) || seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
               return <CanvasNode key={id} position={position} render={renderNode}
-                selected={selectedId === id} multiSelected={selectedIds.size > 1 && selectedIds.has(id)}
+                selected={selectedId === id} multiSelected={canvasPicks.length > 1 && selectionSet.has(id)}
                 isLinkSource={relationSource === id} dragging={moving?.elementId === id}
                 interfaceNamePlacement={interfaceNamePlacements.get(id) ?? 'below'} />
             })}
@@ -9876,7 +9883,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               if (!route || route.length < 2 || !from || !to || !source || !target) return null
               return <CanvasEdge key={relation.id} relation={relation} route={route} from={from} to={to}
                 labelPosition={baseRoutes.routes.get(relation.id) === route ? labelPositions.get(relation.id) : undefined}
-                source={source} target={target} selected={selectedRelationId === relation.id} render={renderEdge} />
+                source={source} target={target} selected={relationSelectionSet.has(relation.id)}
+                primary={selectedRelationId === relation.id} render={renderEdge} />
             })}
             {marquee && (
               <rect
@@ -9890,31 +9898,40 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 strokeWidth={1}
                 strokeDasharray="5 3"
                 pointerEvents="none"
+                data-marquee="true"
                 data-export="omit"
               />
             )}
           </svg>
-          {canEdit && activeDiagramObj && alignableCount >= 2 && (
-            <div className="multi-toolbar" role="toolbar" aria-label={t('多选对齐工具')}>
-              <span className="multi-count">{t('{count} 个图形', { count: alignableCount })}</span>
-              <button type="button" disabled={busy} title={t('左对齐')} onClick={() => alignSelection('left')}>{t('左齐')}</button>
-              <button type="button" disabled={busy} title={t('水平居中')} onClick={() => alignSelection('centerH')}>{t('水平中')}</button>
-              <button type="button" disabled={busy} title={t('右对齐')} onClick={() => alignSelection('right')}>{t('右齐')}</button>
-              <span className="multi-sep" aria-hidden="true" />
-              <button type="button" disabled={busy} title={t('顶对齐')} onClick={() => alignSelection('top')}>{t('顶齐')}</button>
-              <button type="button" disabled={busy} title={t('垂直居中')} onClick={() => alignSelection('centerV')}>{t('垂直中')}</button>
-              <button type="button" disabled={busy} title={t('底对齐')} onClick={() => alignSelection('bottom')}>{t('底齐')}</button>
-              <span className="multi-sep" aria-hidden="true" />
-              <button type="button" disabled={busy || alignableCount < 3} title={t('横向等间距（至少 3 个）')} onClick={() => alignSelection('distH')}>{t('横等距')}</button>
-              <button type="button" disabled={busy || alignableCount < 3} title={t('纵向等间距（至少 3 个）')} onClick={() => alignSelection('distV')}>{t('纵等距')}</button>
-              <span className="multi-sep" aria-hidden="true" />
-              <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={copySelection}>{t('复制')}</button>
+          {canEdit && activeDiagramObj && canvasPicks.length > 1 && (
+            <div className="multi-toolbar" role="toolbar" aria-label={t('多选工具')}>
+              <span className="multi-count">
+                {selectionSet.size > 0 && t('{count} 个图形', { count: selectionSet.size })}
+                {selectionSet.size > 0 && relationSelectionSet.size > 0 && ' · '}
+                {relationSelectionSet.size > 0 && t('{count} 条连线', { count: relationSelectionSet.size })}
+              </span>
+              {alignableCount >= 2 && (
+                <>
+                  <button type="button" disabled={busy} title={t('左对齐')} onClick={() => alignSelection('left')}>{t('左齐')}</button>
+                  <button type="button" disabled={busy} title={t('水平居中')} onClick={() => alignSelection('centerH')}>{t('水平中')}</button>
+                  <button type="button" disabled={busy} title={t('右对齐')} onClick={() => alignSelection('right')}>{t('右齐')}</button>
+                  <span className="multi-sep" aria-hidden="true" />
+                  <button type="button" disabled={busy} title={t('顶对齐')} onClick={() => alignSelection('top')}>{t('顶齐')}</button>
+                  <button type="button" disabled={busy} title={t('垂直居中')} onClick={() => alignSelection('centerV')}>{t('垂直中')}</button>
+                  <button type="button" disabled={busy} title={t('底对齐')} onClick={() => alignSelection('bottom')}>{t('底齐')}</button>
+                  <span className="multi-sep" aria-hidden="true" />
+                  <button type="button" disabled={busy || alignableCount < 3} title={t('横向等间距（至少 3 个）')} onClick={() => alignSelection('distH')}>{t('横等距')}</button>
+                  <button type="button" disabled={busy || alignableCount < 3} title={t('纵向等间距（至少 3 个）')} onClick={() => alignSelection('distV')}>{t('纵等距')}</button>
+                  <span className="multi-sep" aria-hidden="true" />
+                </>
+              )}
+              {selectionSet.size > 0 && <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={copySelection}>{t('复制')}</button>}
               <button type="button" disabled={busy} className="multi-danger" title={t('删除（Del）')} onClick={deleteSelection}>{t('删除')}</button>
               <button
                 type="button"
                 className="multi-close"
                 title={t('取消多选（Esc）')}
-                onClick={() => setSelectedIds(selectedId ? new Set([selectedId]) : new Set())}
+                onClick={() => setCanvasPicks([])}
               >✕</button>
             </div>
           )}
@@ -11067,7 +11084,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               {t('确认删除「{name}」？', { name: deleteDialog.name })}
               {deleteDialog.count > 0 && t(' 将级联删除 {count} 个后代元素、相关关系与图形记法。', { count: deleteDialog.count })}
             </p>
-            <p className="hint">{t('服务端以单条原子命令完成，所有在线会话同步；可用「撤销」恢复整棵子树。')}</p>
+            <p className="hint">{t('可以一次撤销恢复本次删除的内容。')}</p>
             <div className="modal-actions">
               <button type="button" onClick={() => setDeleteDialog(null)}>{t('取消')}</button>
               <button type="button" className="primary danger" disabled={busy} onClick={() => void submitDelete()}>

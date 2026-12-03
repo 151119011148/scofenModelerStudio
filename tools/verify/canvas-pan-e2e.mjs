@@ -2,11 +2,11 @@
  * 画布平移 / 缩放的浏览器级实测（headless Chrome + CDP，无 puppeteer 依赖）：
  *   1) 双指滚动、鼠标滚轮 = 平移视口，缩放百分比一律不动（原来这些手势全被拿去做缩放）；
  *   2) 捏合（Chrome 报成带 ctrlKey 的滚轮）= 以光标为锚点缩放，光标下的模型点不跑位；
- *   3) 空白处左键拖动 = 平移，且一个字节都不写（revision 不动、记法坐标不动）；
+ *   3) 空白左拖框选图形和关系，图框边缘左拖平移，视口操作均无写入；
  *   4) 空白处轻点（没拖动）仍然是「点击」：取消已选关系；
  *   5) 图形上的左键拖动照旧只挪图形，视口不许跟着动；
  *   6) 一路狂滚不会把图推丢：视口与内容包围盒始终保留可见交集（夹紧见 clampPanTo）；
- *   7) Shift+左键、中键拖动这两条老路子照旧平移。
+ *   7) Shift+图形用于多选，中键可从任意位置起手平移。
  *
  * 数据由本脚本自己在本地沙箱里造：一个 30 节点的用例图铺到 2500×1400，
  * 空图时代找不到「需要平移」的感觉。只连本地端口，不碰线上。
@@ -20,9 +20,10 @@ const PORT = Number(process.env.CDP_PORT ?? 9457)
 const PASSWORD = process.env.SCOFEN_PASSWORD ?? ''
 const PROJECT_NAME = process.env.SCOFEN_PROJECT_NAME ?? '画布平移实测'
 const DIAGRAM_NAME = '平移实测图'
-const SHOTS = '/tmp/scofen-pan-shots'
+const SHOTS = process.env.SCOFEN_SHOTS ?? '/tmp/scofen-pan-shots'
 const NODE = { width: 168, height: 84 }
 const PAN_KEEP = 60
+const PAN_EDGE_PADDING = 36
 // 视口夹紧用的是**含图框**的内容盒（expandBoxForFrame 会把盒四周各扩 FRAME_MARGIN），
 // 而这里量的是节点本身包围盒——差一个图框边距，期望值要跟着减。
 const FRAME_MARGIN = 28
@@ -133,7 +134,7 @@ async function seed() {
     if (knownRelations.has(relation.id)) continue
     await cmd('CREATE_RELATIONSHIP', {
       id: relation.id, type: relation.type, sourceId: relation.sourceId,
-      targetId: relation.targetId, name: '', documentation: '',
+      targetId: relation.targetId, name: relation.id === 'cp-r2' ? '参与' : 'association', documentation: '',
     })
   }
   await cmd('SET_NOTATIONS', {
@@ -160,7 +161,7 @@ async function seed() {
 const snapshot = () => api('api/model')
 const health = () => api('api/health')
 const notationsOf = (model) => model.notations.filter((n) => n.diagramId === 'cp-uc')
-  .map((n) => ({ id: n.elementId, x: n.x, y: n.y }))
+  .map((n) => ({ id: n.elementId, x: n.x, y: n.y, width: n.width, height: n.height }))
 
 // ── CDP ────────────────────────────────────────────────────────────────────
 async function connect() {
@@ -379,9 +380,25 @@ console.log(`    初始视口 x=${start.x.toFixed(1)} y=${start.y.toFixed(1)} `
   + `${start.w.toFixed(0)}×${start.h.toFixed(0)} · 1px=${(1 / start.pxPerUnit).toFixed(3)} 模型单位 · rev ${startRevision}`)
 check('找到画布空白点', !!(await pickEmpty(page)))
 check('找到图形命中点', !!(await pickNode(page)))
+check('用例普通关联显示无箭头直线，保留用户关系名', await page.evaluate(`(() => {
+  const path = document.querySelector('[data-canvas-relation-id="cp-r1"]')
+  const named = document.querySelector('[data-canvas-relation-id="cp-r2"]')
+  return path?.querySelector('[data-edge-path]').points.numberOfItems === 2
+    && path.querySelectorAll('polyline:not([data-export="omit"])').length === 1
+    && !path.querySelector('.edge-label')
+    && named?.querySelector('.edge-label')?.textContent === '参与'
+})()`))
 
 console.log('\n[2] 双指滚动 / 鼠标滚轮 → 平移，不再缩放')
 let empty = await pickEmpty(page)
+// Measure wheel scaling away from the fit-to-window clamp.
+for (let i = 0; i < 4; i++) {
+  await page.evaluate(`document.querySelector('.sb-btn[title="放大"]').click()`)
+  await sleep(80)
+}
+empty = await pickEmpty(page)
+await wheel(page, empty, 0, -260)
+const wheelZoom = await page.evaluate(zoomExpr)
 const v0 = await view(page)
 await wheel(page, empty, 0, 120)
 let v = await view(page)
@@ -391,7 +408,7 @@ check('往下滚就是往下滚：视口往下推', v.y > v0.y, `${v.y - v0.y}`)
 check('平移量与像素换算一致（±8%）', near(v.y, v0.y + wheelUnits, wheelUnits * 0.08 + 1),
   `Δ=${(v.y - v0.y).toFixed(2)} 期望≈${wheelUnits.toFixed(2)}`)
 check('纵向滚动不横移', near(v.x, v0.x, 0.5), `Δx=${(v.x - v0.x).toFixed(2)}`)
-check('缩放百分比没变（这才是「双指=平移」）', (await page.evaluate(zoomExpr)) === 100,
+check('缩放百分比没变（这才是「双指=平移」）', (await page.evaluate(zoomExpr)) === wheelZoom,
   `${await page.evaluate(zoomExpr)}%`)
 
 empty = await pickEmpty(page)
@@ -433,20 +450,63 @@ check('光标下的模型点不跑位',
   `${anchorBefore.x.toFixed(1)},${anchorBefore.y.toFixed(1)} → ${anchorAfter.x.toFixed(1)},${anchorAfter.y.toFixed(1)}`)
 check('捏合同样不写数据', (await snapshot()).revision === startRevision)
 
-console.log('\n[4] 空白处左键拖动 → 平移，内容跟着手走')
-empty = await pickEmpty(page)
+console.log('\n[4] 空白处左拖框选，图框边缘左拖平移')
+const fit = () => page.evaluate(`[...document.querySelectorAll('.sb-btn')].find(b=>b.title==='适应窗口').click()`)
+await fit()
+await sleep(300)
+
+const originNode = await pickNode(page)
+const ctrlTarget = await page.evaluate(String.raw`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  for (const line of svg.querySelectorAll('[data-edge-hit]')) {
+    const matrix = line.getScreenCTM()
+    const length = line.getTotalLength()
+    for (const fraction of [0.5, 0.38, 0.62, 0.25, 0.75]) {
+      const point = line.getPointAtLength(length * fraction).matrixTransform(matrix)
+      const x=Math.round(point.x), y=Math.round(point.y)
+      if (document.elementFromPoint(x,y)===line) return {x,y}
+    }
+  }
+  return null
+})()`)
+if (!ctrlTarget) throw Error('找不到可用于 Ctrl 多选的连线')
+await clickAt(page, originNode)
+await clickAt(page, ctrlTarget, { modifiers: 2 })
+check('Ctrl+点选连线可保留已选图形', await page.evaluate(String.raw`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  return svg.querySelectorAll('.node[data-canvas-selected]').length === 1
+    && svg.querySelectorAll('.canvas-edge[data-canvas-selected]').length === 1
+})()`))
+await clickAt(page, ctrlTarget, { modifiers: 2 })
+check('再次 Ctrl+点选仅取消该连线', await page.evaluate(String.raw`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  return svg.querySelectorAll('.node[data-canvas-selected]').length === 1
+    && svg.querySelectorAll('.canvas-edge[data-canvas-selected]').length === 0
+})()`))
+
+const dragOrigin = await page.evaluate(`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  const handle = svg.querySelector('[data-frame-pan]')
+  if (!handle) return null
+  const r = handle.getBoundingClientRect()
+  const canvas = svg.getBoundingClientRect()
+  const start = { x: Math.round(r.left), y: Math.round((r.top + r.bottom) / 2) }
+  return document.elementFromPoint(start.x, start.y) === handle
+    && start.x + 24 < canvas.right && start.y + 10 < canvas.bottom ? start : null
+})()`)
+if (!dragOrigin) throw Error('图框边缘未进入视口')
 const vBefore = await view(page)
 const notesBeforeDrag = notationsOf(await snapshot())
-const target = { x: empty.x + 180, y: empty.y + 120 }
+const target = { x: dragOrigin.x + 24, y: dragOrigin.y + 10 }
 await page.call('Input.dispatchMouseEvent',
-  { type: 'mousePressed', x: empty.x, y: empty.y, button: 'left', clickCount: 1 })
+  { type: 'mousePressed', x: dragOrigin.x, y: dragOrigin.y, button: 'left', clickCount: 1 })
 check('平移过程中画布进入 grabbing 光标态',
   await page.evaluate(`document.querySelector('.canvas > svg').classList.contains('panning')`))
 for (let i = 1; i <= 6; i++) {
   await page.call('Input.dispatchMouseEvent', {
     type: 'mouseMoved',
-    x: Math.round(empty.x + ((target.x - empty.x) * i) / 6),
-    y: Math.round(empty.y + ((target.y - empty.y) * i) / 6),
+    x: Math.round(dragOrigin.x + ((target.x - dragOrigin.x) * i) / 6),
+    y: Math.round(dragOrigin.y + ((target.y - dragOrigin.y) * i) / 6),
     button: 'left',
   })
   await sleep(50)
@@ -455,17 +515,44 @@ await page.call('Input.dispatchMouseEvent',
   { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', clickCount: 1 })
 await sleep(250)
 const vAfter = await view(page)
-console.log(`    右下拖 180×120px：视口 ${vBefore.x.toFixed(1)},${vBefore.y.toFixed(1)} `
+console.log(`    右下拖 24×10px：视口 ${vBefore.x.toFixed(1)},${vBefore.y.toFixed(1)} `
   + `→ ${vAfter.x.toFixed(1)},${vAfter.y.toFixed(1)}`)
 check('往右下拖，视口往左上移（内容跟着手）',
   vAfter.x < vBefore.x && vAfter.y < vBefore.y)
 check('拖动量与像素换算一致（±8%）',
-  near(vBefore.y - vAfter.y, 120 / vBefore.pxPerUnit, 120 / vBefore.pxPerUnit * 0.08 + 1),
-  `Δ=${(vBefore.y - vAfter.y).toFixed(2)} 期望≈${(120 / vBefore.pxPerUnit).toFixed(2)}`)
-check('拖动空白不改任何坐标',
+  near(vBefore.y - vAfter.y, 10 / vBefore.pxPerUnit, 10 / vBefore.pxPerUnit * 0.08 + 1),
+  `Δ=${(vBefore.y - vAfter.y).toFixed(2)} 期望≈${(10 / vBefore.pxPerUnit).toFixed(2)}`)
+check('拖动图框不改任何坐标',
   JSON.stringify(notationsOf(await snapshot())) === JSON.stringify(notesBeforeDrag))
-check('拖动空白不推进 revision', (await snapshot()).revision === startRevision)
+check('拖动图框不推进 revision', (await snapshot()).revision === startRevision)
 await page.screenshot('pan-by-drag')
+await fit()
+await sleep(300)
+const marqueeBox = await page.evaluate(`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  const r = svg.querySelector('[data-frame-pan]').getBoundingClientRect()
+  const canvas = svg.getBoundingClientRect()
+  const x = Math.ceil(r.left + 10)
+  for (const y of [r.bottom - 10, r.bottom + 12, r.bottom + 22]) {
+    const from = { x, y: Math.round(y) }
+    if (from.y < canvas.bottom && document.elementFromPoint(from.x, from.y) === svg) {
+      return { from, to: { x: Math.floor(r.right - 8), y: Math.ceil(r.top + 8) } }
+    }
+  }
+  return null
+})()`)
+if (!marqueeBox) throw Error('找不到可用于框选的空白起点')
+const beforeMarquee = await view(page)
+await drag(page, marqueeBox.from, marqueeBox.to)
+check('空白处直接拖动可同时框选多个图形和连线', await page.evaluate(`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  return svg.querySelectorAll('.node[data-canvas-selected]').length > 1
+    && svg.querySelectorAll('.canvas-edge[data-canvas-selected]').length > 0
+})()`))
+const afterMarquee = await view(page)
+check('框选不平移或写入', near(afterMarquee.x, beforeMarquee.x, 0.01)
+  && near(afterMarquee.y, beforeMarquee.y, 0.01) && (await snapshot()).revision === startRevision)
+await page.screenshot('marquee-mixed')
 
 console.log('\n[5] 空白处轻点仍然是「点击」：取消已选关系')
 const nodeHit = await pickNode(page)
@@ -509,12 +596,11 @@ check('撤销一步图形坐标复原',
   JSON.stringify(notationsOf(await snapshot())) === JSON.stringify(notesBeforeNode),
   `rev ${(await snapshot()).revision}`)
 
-console.log('\n[7] Shift+左键 / 中键拖动照旧平移')
+console.log('\n[7] Shift+左键多选与中键拖动平移')
 const revBeforeShift = (await snapshot()).revision
 const vBeforeShift = await view(page)
 const nodeOnShift = await pickNode(page)
-// 产品语义（见 App.tsx handleCanvasPanStart）：Shift+空白拖 = 框选，
-// 中键拖 = 任意位置平移；图形上的左键拖只挪图形，不带动视口。
+// Shift+点图形用于多选，中键拖动可在任意位置平移。
 // 因此 Shift+左键按在图形上应当「什么都不发生」——不动视口、不挪图形、不写数据。
 await drag(page, nodeOnShift, { x: nodeOnShift.x + 90, y: nodeOnShift.y + 60 }, { modifiers: 8 })
 const vAfterShift = await view(page)
@@ -536,10 +622,10 @@ check('中键拖动（起手压在图形上）也平移视口',
 empty = await pickEmpty(page)
 const revBeforeMiddle = (await snapshot()).revision
 const vBeforeMiddle = await view(page)
-await drag(page, empty, { x: empty.x + 60, y: empty.y + 40 }, { button: 'middle' })
+await drag(page, empty, { x: empty.x - 20, y: empty.y - 15 }, { button: 'middle' })
 const vAfterMiddle = await view(page)
 check('中键拖动平移视口',
-  vAfterMiddle.x < vBeforeMiddle.x && vAfterMiddle.y < vBeforeMiddle.y,
+  vAfterMiddle.x > vBeforeMiddle.x && vAfterMiddle.y > vBeforeMiddle.y,
   JSON.stringify({ before: [vBeforeMiddle.x.toFixed(1), vBeforeMiddle.y.toFixed(1)],
     after: [vAfterMiddle.x.toFixed(1), vAfterMiddle.y.toFixed(1)] }))
 check('中键拖动同样不写数据', (await snapshot()).revision === revBeforeMiddle)
@@ -578,7 +664,7 @@ await sleep(600)
 const fitted = await view(page)
 const fittedNotes = notationsOf(await snapshot())
 const outside = fittedNotes.filter((n) => n.x < fitted.x || n.y < fitted.y
-  || n.x + NODE.width > fitted.x + fitted.w || n.y + NODE.height > fitted.y + fitted.h).length
+  || n.x + (n.width ?? NODE.width) > fitted.x + fitted.w || n.y + (n.height ?? NODE.height) > fitted.y + fitted.h).length
 check('适应窗口后所有图形都在视口内', outside === 0, `${outside} 个在视口外`)
 check('适应窗口把缩放降到 100% 以下', (await page.evaluate(zoomExpr)) < 100,
   `${await page.evaluate(zoomExpr)}%`)
@@ -586,9 +672,15 @@ const centerBefore = { x: fitted.x + fitted.w / 2, y: fitted.y + fitted.h / 2 }
 await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.sb-btn')].find(x=>x.textContent.trim()==='＋');if(b)b.click();return !!b})()`)
 await sleep(400)
 const zoomed = await view(page)
-check('放大保持视口中心（±2 模型单位）',
-  near(centerBefore.x, zoomed.x + zoomed.w / 2, 2)
-  && near(centerBefore.y, zoomed.y + zoomed.h / 2, 2),
+const frameBox = await page.evaluate(`(() => {
+  const r = document.querySelector('[data-frame-pan]').getBBox()
+  return { top: r.y, bottom: r.y + r.height }
+})()`)
+const pad = PAN_EDGE_PADDING / zoomed.pxPerUnit
+const expectedY = Math.min(Math.max(frameBox.top, frameBox.bottom + pad - zoomed.h),
+  Math.max(frameBox.top - pad, centerBefore.y - zoomed.h / 2))
+check('放大按视口中心定位并遵守边界（±2 模型单位）',
+  near(centerBefore.x, zoomed.x + zoomed.w / 2, 2) && near(zoomed.y, expectedY, 2),
   `${centerBefore.x.toFixed(0)},${centerBefore.y.toFixed(0)} `
   + `→ ${(zoomed.x + zoomed.w / 2).toFixed(0)},${(zoomed.y + zoomed.h / 2).toFixed(0)}`)
 await page.screenshot('pan-fit')

@@ -3,6 +3,7 @@ package com.scofen.model.core;
 import com.scofen.model.metamodel.Diagram;
 import com.scofen.model.metamodel.ModelElement;
 import com.scofen.model.metamodel.Notation;
+import com.scofen.model.metamodel.Relationship;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -55,6 +56,38 @@ class ModelEditingTest {
     private Diagram diagram(String id) {
         return executor.snapshot().diagrams().stream()
                 .filter(d -> d.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    @Test
+    void mixedAndRelationshipOnlySelectionsDeleteAndRestoreInOneStep() {
+        seedTree();
+        cmd("CREATE_ELEMENT", Map.of("id", "spare", "type", "PartProperty", "name", "备用", "ownerId", "blk"));
+        cmd("CREATE_RELATIONSHIP", Map.of("id", "peer", "type", "connector", "sourceId", "spare", "targetId", "port",
+                "properties", Map.of("route:d-ibd", List.of(Map.of("x", 10, "y", 20), Map.of("x", 30, "y", 20)))));
+        var original = executor.snapshot();
+        var revision = executor.revision();
+
+        assertThatThrownBy(() -> cmd("DELETE_ELEMENTS", Map.of("ids", List.of("part"), "relationshipIds", List.of("missing"))))
+                .isInstanceOf(ValidationException.class);
+        assertThat(executor.revision()).isEqualTo(revision);
+        cmd("DELETE_ELEMENTS", Map.of("ids", List.of("part"), "relationshipIds", List.of("rel", "peer")));
+        assertThat(executor.snapshot().relationships()).isEmpty();
+        assertThat(executor.snapshot().elements()).extracting(ModelElement::id).doesNotContain("part").contains("spare");
+        executor.undo(SESSION);
+        assertThat(executor.snapshot().elements()).containsExactlyInAnyOrderElementsOf(original.elements());
+        assertThat(executor.snapshot().relationships()).containsExactlyInAnyOrderElementsOf(original.relationships());
+        assertThat(executor.snapshot().notations()).containsExactlyInAnyOrderElementsOf(original.notations());
+        assertThat(diagram("d-ibd").elementIds()).containsExactly("part", "port");
+        executor.redo(SESSION);
+        assertThat(executor.snapshot().relationships()).isEmpty();
+        executor.undo(SESSION);
+
+        cmd("DELETE_ELEMENTS", Map.of("relationshipIds", List.of("rel", "peer")));
+        assertThat(executor.snapshot().relationships()).isEmpty();
+        assertThat(executor.snapshot().elements()).containsExactlyInAnyOrderElementsOf(original.elements());
+        executor.undo(SESSION);
+        assertThat(executor.snapshot().relationships()).extracting(Relationship::id).containsExactlyInAnyOrder("rel", "peer");
+        assertThat(executor.snapshot().relationships()).containsExactlyInAnyOrderElementsOf(original.relationships());
     }
 
     @Test

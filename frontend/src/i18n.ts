@@ -755,8 +755,9 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
   '横向等间距（至少 3 个）': { zh: '横向等间距（至少 3 个）', en: 'Distribute horizontally (at least 3)' },
   '纵向等间距（至少 3 个）': { zh: '纵向等间距（至少 3 个）', en: 'Distribute vertically (at least 3)' },
   '导出当前图为 PNG': { zh: '导出当前图为 PNG', en: 'Export current diagram as PNG' },
-  '多选对齐工具': { zh: '多选对齐工具', en: 'Multi-selection alignment tools' },
+  '多选工具': { zh: '多选工具', en: 'Multi-selection tools' },
   '{count} 个图形': { zh: '{count} 个图形', en: '{count} shapes' },
+  '可以一次撤销恢复本次删除的内容。': { zh: '可以一次撤销恢复本次删除的内容。', en: 'Undo once to restore everything deleted in this operation.' },
   '{count} 个对象': { zh: '{count} 个对象', en: '{count} objects' },
   '左齐': { zh: '左齐', en: 'Left' },
   '水平中': { zh: '水平中', en: 'Center H' },
@@ -802,13 +803,13 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
     en: 'PNG exported ({width}×{height})',
   },
   '导出 PNG 失败：{error}': { zh: '导出 PNG 失败：{error}', en: 'PNG export failed: {error}' },
-  '模型画布，图形可拖拽；Shift+点选多选，Shift+空白拖拽框选；空白处拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放': {
-    zh: '模型画布，图形可拖拽；Shift+点选多选，Shift+空白拖拽框选；空白处拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放',
-    en: 'Model canvas: drag shapes; Shift+click for multi-select, Shift+drag on blank for marquee; drag blank or two-finger scroll to pan, pinch or Ctrl/⌘+wheel to zoom',
+  '模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放': {
+    zh: '模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放',
+    en: 'Model canvas: drag shapes; Ctrl/⌘ or Shift+click to select shapes and connections, drag empty space to select; drag the frame border, middle-drag, or two-finger scroll to pan, pinch or Ctrl/⌘+wheel to zoom',
   },
-  'Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Shift+点选多选 · Shift+空白拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 空白拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放': {
-    zh: 'Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Shift+点选多选 · Shift+空白拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 空白拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放',
-    en: 'Ctrl/⌘+K global search · Ctrl/⌘+Z undo · Ctrl+Y redo · Shift+click multi-select · Shift+drag on blank marquee · Ctrl/⌘+C/V/D copy/paste/duplicate · Ctrl/⌘+A select all · Del delete · F2 rename · arrow keys nudge (Shift ×10) · Esc clear selection/exit link tool · drag blank or two-finger scroll to pan · pinch or Ctrl/⌘+wheel to zoom',
+  'Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Ctrl/⌘ 或 Shift+点选图形与连线 · 空白处拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 拖动图框边缘、中键拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放': {
+    zh: 'Ctrl/⌘+K 全局搜索 · Ctrl/⌘+Z 撤销 · Ctrl+Y 重做 · Ctrl/⌘ 或 Shift+点选图形与连线 · 空白处拖拽框选 · Ctrl/⌘+C/V/D 复制/粘贴/副本 · Ctrl/⌘+A 全选 · Del 删除 · F2 重命名 · 方向键微调（Shift ×10） · Esc 取消多选/退出连线 · 拖动图框边缘、中键拖动或双指滚动平移 · 捏合或 Ctrl/⌘+滚轮缩放',
+    en: 'Ctrl/⌘+K global search · Ctrl/⌘+Z undo · Ctrl+Y redo · Ctrl/⌘ or Shift+click to select shapes and connections · drag empty space to select · Ctrl/⌘+C/V/D copy/paste/duplicate · Ctrl/⌘+A select all · Del delete · F2 rename · arrow keys nudge (Shift ×10) · Esc clear selection/exit link tool · drag the frame border, middle-drag, or two-finger scroll to pan · pinch or Ctrl/⌘+wheel to zoom',
   },
   // ── B2 导航查找与性能：全局搜索 / Where-used / 小地图 ──
   '全局搜索': { zh: '全局搜索', en: 'Global search' },

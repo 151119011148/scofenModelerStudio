@@ -392,7 +392,8 @@ public final class InMemoryModelRepository {
                 }
                 case "DELETE_ELEMENTS" -> {
                     List<String> ids = cmd.strList("ids");
-                    if (ids.isEmpty()) {
+                    Set<String> explicitRelationships = new LinkedHashSet<>(cmd.strList("relationshipIds"));
+                    if (ids.isEmpty() && explicitRelationships.isEmpty()) {
                         throw new ValidationException("DELETE_ELEMENTS requires at least one id");
                     }
                     Set<String> subtree = new LinkedHashSet<>();
@@ -400,10 +401,15 @@ public final class InMemoryModelRepository {
                         requireElement(id);
                         subtree.addAll(collectSubtree(id));
                     }
-                    DeletedSubtree removed = removeSubtree(subtree, changes, affected);
+                    for (String id : explicitRelationships) {
+                        if (!relationships.containsKey(id)) {
+                            throw new ValidationException("Unknown relationship: " + id);
+                        }
+                    }
+                    DeletedSubtree removed = removeSubtree(subtree, explicitRelationships, changes, affected);
 
                     inverse = Command.of("RESTORE_SUBTREE", revision, "delete-elements:inverse", Map.of(
-                            "rootId", ids.get(0),
+                            "rootId", ids.isEmpty() ? explicitRelationships.iterator().next() : ids.get(0),
                             "elements", removed.elements(),
                             "relationships", removed.relationships(),
                             "notations", removed.notations(),
@@ -583,7 +589,9 @@ public final class InMemoryModelRepository {
                             "notations", List.copyOf(restoredNotations)));
                 }
                 case "RESTORE_SUBTREE" -> {
-                    for (Map<String, Object> row : cmd.mapList("elements")) {
+                    List<Map<String, Object>> restoredElements = cmd.mapList("elements");
+                    List<Map<String, Object>> restoredRelationships = cmd.mapList("relationships");
+                    for (Map<String, Object> row : restoredElements) {
                         ModelElement element = new ModelElement(str(row, "id"), str(row, "type"), str(row, "name"),
                                 strList(row, "stereotypes"), blankToNull(str(row, "ownerId")),
                                 orEmpty(str(row, "documentation")), strMap(row, "taggedValues"),
@@ -592,7 +600,7 @@ public final class InMemoryModelRepository {
                         changes.add(new Change("add", "element", element.id(), null, element));
                         affected.add(element.id());
                     }
-                    for (Map<String, Object> row : cmd.mapList("relationships")) {
+                    for (Map<String, Object> row : restoredRelationships) {
                         Relationship relation = new Relationship(str(row, "id"), str(row, "type"),
                                 str(row, "sourceId"), str(row, "targetId"),
                                 orEmpty(str(row, "name")), orEmpty(str(row, "documentation")),
@@ -621,8 +629,9 @@ public final class InMemoryModelRepository {
                             affected.add(diagramId);
                         }
                     }
-                    inverse = Command.of("DELETE_ELEMENT", revision, "restore:" + cmd.str("rootId") + ":inverse",
-                            Map.of("id", cmd.str("rootId")));
+                    inverse = Command.of("DELETE_ELEMENTS", revision, "restore:" + cmd.str("rootId") + ":inverse", Map.of(
+                            "ids", restoredElements.stream().map(row -> str(row, "id")).toList(),
+                            "relationshipIds", restoredRelationships.stream().map(row -> str(row, "id")).toList()));
                 }
                 case "MOVE_NOTATION" -> {
                     String diagramId = cmd.str("diagramId");
@@ -986,6 +995,11 @@ public final class InMemoryModelRepository {
      * 因此只把图里的引用摘掉，图本身保留。</p>
      */
     private DeletedSubtree removeSubtree(Set<String> subtree, List<Change> changes, List<String> affected) {
+        return removeSubtree(subtree, Set.of(), changes, affected);
+    }
+
+    private DeletedSubtree removeSubtree(Set<String> subtree, Set<String> explicitRelationships,
+                                         List<Change> changes, List<String> affected) {
         List<Map<String, Object>> removedElements = new ArrayList<>();
         List<Map<String, Object>> removedRelationships = new ArrayList<>();
         List<Map<String, Object>> removedNotations = new ArrayList<>();
@@ -1009,7 +1023,7 @@ public final class InMemoryModelRepository {
         }
         for (String id : List.copyOf(relationships.keySet())) {
             Relationship relation = relationships.get(id);
-            if (subtree.contains(relation.sourceId()) || subtree.contains(relation.targetId())) {
+            if (explicitRelationships.contains(id) || subtree.contains(relation.sourceId()) || subtree.contains(relation.targetId())) {
                 relationships.remove(id);
                 removedRelationships.add(relationshipToMap(relation));
                 changes.add(new Change("remove", "relationship", id, relation, null));
