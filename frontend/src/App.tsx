@@ -56,7 +56,7 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { placeRelationshipLabels, routeIntersectsRect, spreadDiagram } from './diagramSpacing'
@@ -100,7 +100,7 @@ import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
-  diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
+  diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
   moveDocTab, openDocTab, readWorkspaceTabs, saveWorkspaceTabs, tabKey, togglePin, validTabs,
@@ -1147,7 +1147,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [relationTool, setRelationTool] = useState<string | null>(null)
   const [relationSource, setRelationSource] = useState<string | null>(null)
   /** 图形右上角「+」浮层：child=华望式添加子元素；relation=以该图形为起点建关系（右键入口）。 */
-  const [quickMenu, setQuickMenu] = useState<{ x: number; y: number; targetId: string; mode: 'child' | 'relation' } | null>(null)
+  const [quickMenu, setQuickMenu] = useState<{
+    left: number; top: number; bottom: number; targetId: string; mode: 'child' | 'relation'
+  } | null>(null)
+  const quickMenuRef = useRef<HTMLDivElement>(null)
+  const quickMenuTrigger = useRef<HTMLButtonElement>(null)
   /** 连线创建防重入：一次点击到命令落地之间，快速双击会建出多条同源同目标的关系。 */
   const relationCreatingRef = useRef(false)
   /** 工具箱建元素防重入：快速双击会在第一条命令落地前再发一条，树里就多出重复元素。 */
@@ -1869,14 +1873,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return () => window.removeEventListener('pointerdown', close)
   }, [menu])
 
-  // 画布「+」快捷菜单：点击菜单之外任意位置即收起（菜单自身阻止冒泡）。
+  useLayoutEffect(() => {
+    const popup = quickMenuRef.current
+    if (!popup || !quickMenu) return
+    const gap = 4
+    const maxTop = window.innerHeight - popup.offsetHeight - gap
+    const top = quickMenu.bottom + gap <= maxTop ? quickMenu.bottom + gap : quickMenu.top - gap - popup.offsetHeight
+    popup.style.left = `${clamp(quickMenu.left, gap, Math.max(gap, window.innerWidth - popup.offsetWidth - gap))}px`
+    popup.style.top = `${clamp(top, gap, Math.max(gap, maxTop))}px`
+  }, [quickMenu, locale])
+
   useEffect(() => {
-    if (!quickMenu) {
-      return
+    if (!quickMenu) return
+    if (quickMenuTrigger.current) quickMenuRef.current?.querySelector('button')?.focus({ preventScroll: true })
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.quick-menu, .node-quick-actions')) return
+      setQuickMenu(null)
     }
-    const close = () => setQuickMenu(null)
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
+    window.addEventListener('pointerdown', close, true)
+    return () => window.removeEventListener('pointerdown', close, true)
   }, [quickMenu])
 
   // 项目选择器：点击面板之外关闭；面板自身阻止冒泡，内部按钮可正常点击。
@@ -4432,19 +4447,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }
 
-  /** 图形右上角「+」：华望式「添加子元素」，宿主即该图形。 */
-  const openQuickMenu = (event: ReactMouseEvent, ownerId: string) => {
+  const openQuickMenu = (event: ReactMouseEvent<HTMLButtonElement>, targetId: string, mode: 'child' | 'relation') => {
     event.preventDefault()
     event.stopPropagation()
-    setQuickMenu({ x: event.clientX, y: event.clientY, targetId: ownerId, mode: 'child' })
-  }
-
-  /** 图形右键「快捷创建关系」：复用同一浮层，列当前图允许的关系类型。 */
-  const openRelationQuickMenu = (event: ReactMouseEvent, sourceId: string) => {
-    event.preventDefault()
-    event.stopPropagation()
+    const { left, top, bottom } = event.currentTarget.getBoundingClientRect()
+    quickMenuTrigger.current = event.detail === 0 ? event.currentTarget : null
     setMenu(null)
-    setQuickMenu({ x: event.clientX, y: event.clientY, targetId: sourceId, mode: 'relation' })
+    setQuickMenu(current => current?.targetId === targetId && current.mode === mode
+      ? null : { left, top, bottom, targetId, mode })
   }
 
   // 空白处的「新建」一律落到项目根 Package 下，保证模型树始终只有一个根。
@@ -5134,6 +5144,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         setMenu(null)
         return
       }
+      if (event.key === 'Escape' && quickMenu) {
+        setQuickMenu(null)
+        quickMenuTrigger.current?.focus({ preventScroll: true })
+        return
+      }
       if (event.key === 'Escape' && propDialog) {
         setPropDialog(null)
         setRefPicker(null)
@@ -5241,7 +5256,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleUndo, handleRedo, relationTool, busy, health, menu, propDialog, moveMessage, selectedRelationId,
+  }, [handleUndo, handleRedo, relationTool, busy, health, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
     marquee, canvasPicks, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
@@ -6237,8 +6252,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         if (points.length < 2) return
         const first = points[0]
         const last = points[points.length - 1]
-        const sourceAnchor = finished.endpoint ? finished.sourceAnchor : nearestRouteAnchor(first, finished.sourceRect, finished.sourceFootprint)
-        const targetAnchor = finished.endpoint ? finished.targetAnchor : nearestRouteAnchor(last, finished.targetRect, finished.targetFootprint)
+        const sourceAnchor = finished.endpoint ? finished.sourceAnchor
+          : routeEndAnchor(first, points[1], finished.sourceRect, finished.sourceFootprint)
+        const targetAnchor = finished.endpoint ? finished.targetAnchor
+          : routeEndAnchor(last, points[points.length - 2], finished.targetRect, finished.targetFootprint)
         const value = points.map(({ x, y }, i) => i === 0 ? { x, y, anchor: sourceAnchor }
           : i === points.length - 1 ? { x, y, anchor: targetAnchor } : { x, y })
         void saveCanvasMove('UPDATE_PROPERTY', {
@@ -7349,16 +7366,59 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ? (activeSpec?.allowedTypes.includes(codeOf(menuElement.type)) ?? false)
     : false
 
-  const nodeActions = useRef({ handlePointerDown, openMenu, openQuickMenu })
-  useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu, openQuickMenu } })
+  const quickNode = selectedId && canEdit && !relationTool && !moving && !panDrag && !marquee
+    && canvasPicks.length <= 1 && !seqFragmentIds.has(selectedId) && seqLayout?.frame?.element.id !== selectedId
+    ? positionById.get(selectedId) : undefined
+  const nodeShortcuts = quickNode && !quickNode.compartmentRow ? (() => {
+    const id = quickNode.element.id
+    const canAdd = namespaceHostId(id) === id && childOptionsFor(id).length > 0
+    const canConnect = relationEntries.length > 0
+    if (!canAdd && !canConnect) return null
+
+    const lifeline = seqLifelineById.get(id)
+    const rect = lifeline ? { x: lifeline.x, y: lifeline.y, w: lifeline.width, h: lifeline.height }
+      : diagramRouteRect(quickNode)
+    const x = (rect.x - clampedPan.x) * zoom
+    const y = (rect.y - clampedPan.y) * zoom
+    const right = x + rect.w * zoom
+    const bottom = y + rect.h * zoom
+    if (right <= 0 || bottom <= 0 || x >= viewportWidth || y >= viewportHeight) return null
+
+    // HTML 工具条随图形移动，尺寸使用屏幕像素。贴近画布边缘时换到另一侧。
+    const width = canAdd && canConnect ? 72 : 38
+    const height = 38
+    const gap = 6
+    const maxX = viewportWidth - width - gap
+    const maxY = viewportHeight - height - gap
+    if (maxX < gap || maxY < gap) return null
+    const adjacentTop = clamp(y, gap, maxY)
+    const alignedRight = clamp(right - width, gap, maxX)
+    const candidates = [
+      { left: right + gap, top: adjacentTop },
+      { left: x - width - gap, top: adjacentTop },
+      { left: alignedRight, top: y - height - gap },
+      { left: alignedRight, top: bottom + gap },
+    ].filter(({ left, top }) => left >= gap && left <= maxX && top >= gap && top <= maxY)
+    const neighbors = positions.filter(position => position.element.id !== id && !position.compartmentRow
+      && !isBackdropShape(shapeOf(position.element.type))).map(diagramRouteRect)
+    const placement = candidates.find(({ left, top }) => {
+      const toolbarX = clampedPan.x + left / zoom
+      const toolbarY = clampedPan.y + top / zoom
+      return !neighbors.some(node => toolbarX < node.x + node.w && toolbarX + width / zoom > node.x
+        && toolbarY < node.y + node.h && toolbarY + height / zoom > node.y)
+    }) ?? candidates[0] ?? { left: alignedRight, top: adjacentTop }
+    return { id, canAdd, canConnect, width, height, left: placement.left, bottom: viewportHeight - height - placement.top }
+  })() : null
+
+  const nodeActions = useRef({ handlePointerDown, openMenu })
+  useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu } })
   const renderNode = useCallback<CanvasNodeRenderer>((position, selected, multiSelected, isLinkSource, dragging, namePlacement) =>
     renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById }, namePlacement, {
       selected, multiSelected, isLinkSource, dragging,
       onDown: (event, element, x, y) => nodeActions.current.handlePointerDown(event, element, x, y),
       onMenu: (event, id) => nodeActions.current.openMenu(event, { kind: 'element', id }),
-      onQuick: canEdit && !relationTool ? (event, id) => nodeActions.current.openQuickMenu(event, id) : undefined,
     }),
-  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, relationTool, canEdit, locale])
+  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
@@ -7521,7 +7581,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           const point = endpoint === 'source' ? sEdge : tEdge
           const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
           return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
-            cx={point.x} cy={point.y} r={5 / zoom} fill="#ffffff" stroke="#1890ff" strokeWidth={1.5 / zoom}
+            cx={point.x} cy={point.y} r={5 / zoom} fill={endpoint === 'source' ? '#ffffff' : 'transparent'}
+            stroke="#1890ff" strokeWidth={1.5 / zoom}
             pointerEvents="all" style={{ cursor: 'grab' }}
             onPointerDown={(event) => {
               if (event.button !== 0) return
@@ -7539,8 +7600,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 orig: route, points: route, moved: false, sourceRect, targetRect,
                 sourceFootprint: source.footprint,
                 targetFootprint: target.footprint,
-                sourceAnchor: startPoint.anchor ?? nearestRouteAnchor(startPoint, sourceRect),
-                targetAnchor: endPoint.anchor ?? nearestRouteAnchor(endPoint, targetRect),
+                sourceAnchor: routeEndAnchor(startPoint, route[1], sourceRect, source.footprint),
+                targetAnchor: routeEndAnchor(endPoint, route[route.length - 2], targetRect, target.footprint),
               })
             }}>
             <title>{hint}</title>
@@ -9915,6 +9976,26 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               />
             )}
           </svg>
+          {nodeShortcuts && (
+            <div className="node-quick-actions" role="group" aria-label={t('图形快捷操作')}
+              data-element-id={nodeShortcuts.id}
+              style={{ left: nodeShortcuts.left, bottom: nodeShortcuts.bottom, width: nodeShortcuts.width, height: nodeShortcuts.height }}>
+              {nodeShortcuts.canAdd && (
+                <button type="button" className="node-quick-add" title={t('添加子元素')} aria-label={t('添加子元素')}
+                  aria-expanded={quickMenu?.mode === 'child' && quickMenu.targetId === nodeShortcuts.id}
+                  onClick={event => openQuickMenu(event, nodeShortcuts.id, 'child')}>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg>
+                </button>
+              )}
+              {nodeShortcuts.canConnect && (
+                <button type="button" className="node-quick-connect" title={t('从此图形创建连线')} aria-label={t('从此图形创建连线')}
+                  aria-expanded={quickMenu?.mode === 'relation' && quickMenu.targetId === nodeShortcuts.id}
+                  onClick={event => openQuickMenu(event, nodeShortcuts.id, 'relation')}>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15h5V6h7m-3-3 3 3-3 3" /></svg>
+                </button>
+              )}
+            </div>
+          )}
           {canEdit && activeDiagramObj && canvasPicks.length > 1 && (
             <div className="multi-toolbar" role="toolbar" aria-label={t('多选工具')}>
               <span className="multi-count">
@@ -10290,7 +10371,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               {menuInDiagram && (
                 <button
                   type="button"
-                  onClick={(event) => openRelationQuickMenu(event, menuElement!.id)}
+                  onClick={(event) => openQuickMenu(event, menuElement!.id, 'relation')}
                 >{t('快捷创建关系…')}</button>
               )}
               {isProjectRoot(menuElement) ? (
@@ -10401,17 +10482,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
-      {/* 图形右上角「+」浮层：child=华望式子元素 ContextMenu；relation=右键发起的关系类型菜单 */}
       {quickMenu && (() => {
         const target = elementById.get(quickMenu.targetId)
         const targetName = target?.name ?? quickMenu.targetId
         return (
           <div
             className="quick-menu"
-            style={{
-              left: Math.min(quickMenu.x, window.innerWidth - 232),
-              top: Math.min(quickMenu.y, window.innerHeight - 430),
-            }}
+            ref={quickMenuRef}
             onPointerDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
           >
@@ -10449,6 +10526,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     activateRelationTool(rel.code)
                     setRelationSource(quickMenu.targetId)
                     setQuickMenu(null)
+                    say('起点：{name}；请点击终点元素', { name: targetName })
                   }}
                 >
                   <RelationIcon code={rel.code} size={14} />

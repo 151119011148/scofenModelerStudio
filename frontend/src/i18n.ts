@@ -631,6 +631,8 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
   '树上高亮': { zh: '树上高亮', en: 'Highlight in tree' },
   '查看关系属性': { zh: '查看关系属性', en: 'View relationship properties' },
   '添加子元素': { zh: '添加子元素', en: 'Add child element' },
+  '图形快捷操作': { zh: '图形快捷操作', en: 'Element shortcuts' },
+  '从此图形创建连线': { zh: '从此图形创建连线', en: 'Draw a relationship from this element' },
   '为「{name}」添加子元素': { zh: '为「{name}」添加子元素', en: 'Add child element to “{name}”' },
   '快捷创建关系…': { zh: '快捷创建关系…', en: 'Quick create relationship…' },
   '该图形不允许再包含子元素': { zh: '该图形不允许再包含子元素', en: 'This element cannot contain child elements' },

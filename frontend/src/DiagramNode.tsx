@@ -6,7 +6,6 @@ import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, 
 import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } from './diagramStyle'
 import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
-import { svgUrl } from './iconAssets'
 import { t } from './i18n'
 import { bddFieldText } from './fieldStacks'
 
@@ -26,7 +25,6 @@ interface NodeInteraction {
   dragging?: boolean
   onDown?: (event: ReactPointerEvent<SVGGElement>, element: ModelElement, x: number, y: number) => void
   onMenu?: (event: ReactMouseEvent, id: string) => void
-  onQuick?: (event: ReactMouseEvent, id: string) => void
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
@@ -35,7 +33,7 @@ export function renderDiagramNode(
   { element, x, y, w, h, style, compartments, compartmentRow }: CanvasPosition,
   { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
-  { selected, multiSelected, isLinkSource, dragging, onDown, onMenu, onQuick }: NodeInteraction = {},
+  { selected, multiSelected, isLinkSource, dragging, onDown, onMenu }: NodeInteraction = {},
 ) {
   const shape = shapeOf(element.type)
   const code = codeOf(element.type)
@@ -50,9 +48,6 @@ export function renderDiagramNode(
   const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
   const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
   const actorBox = shape === 'actor' ? actorBodyBox({ x: bx, y: by, w: bw, h: bh }) : null
-  const quickX = actorBox ? actorBox.x + actorBox.w + 6
-    : interfaceBox ? interfaceBox.x + interfaceBox.w * 0.85 + 2 : bx + bw
-  const quickY = actorBox ? actorBox.y + 3 : interfaceBox ? interfaceBox.y + interfaceBox.h * 0.15 - 6 : by + 10
   const children = childrenByOwner.get(element.id) ?? []
   // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
   const look = appearanceOf(shape)
@@ -113,10 +108,12 @@ export function renderDiagramNode(
     const fontSize = Math.min(smallFontSize, (height - 2 * padding) / 1.18 - 0.01)
     const memberStep = fontSize * 1.18
     const count = Math.min(4, Math.floor((height - 2 * padding) / memberStep))
-    const lines = names.length <= count ? names : [...names.slice(0, count - 1), `+${names.length - count + 1}`]
+    const hidden = names.length > count ? names.slice(count - 1) : []
+    const lines = hidden.length ? [...names.slice(0, count - 1), `… ${hidden.length}`] : names
     return lines.map((name, index) => (
       <text key={index} x={bx + METRICS.classPadX} y={top + padding + (index + 0.5) * memberStep}
         dominantBaseline="central" className="node-child" style={{ ...smallTextStyle, fontSize }} fillOpacity={1}>
+        {hidden.length > 0 && index === lines.length - 1 && <title>{hidden.join('\n')}</title>}
         {wrapLabel(name, Math.max(1, bw - 2 * METRICS.classPadX), fontSize, 1)[0]}
       </text>
     ))
@@ -425,26 +422,6 @@ export function renderDiagramNode(
           ))}
         </text>
       )}
-      {selected && !multiSelected && !compartmentRow && onQuick && (
-        <g
-          className="node-quick-add"
-          data-export="omit"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => onQuick(event, element.id)}
-        >
-          <title>{t('添加子元素')}</title>
-          {/* 华望 v4.6.0.1：图形右上角外侧 9×9 黑圆白十字；透明 rect 只放大点击热区，不改视觉。 */}
-          <rect x={quickX - 3} y={quickY - 3} width={15} height={15} fill="transparent" />
-          <image
-            href={svgUrl('Canvasiconaddh')}
-            x={quickX}
-            y={quickY}
-            width={9}
-            height={9}
-            pointerEvents="none"
-          />
-        </g>
-      )}
       {glyphKind && (
         <text x={labelX} y={by + bh + 15} textAnchor={labelAnchor} className="control-label"
           style={{ ...smallTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>
@@ -499,7 +476,7 @@ export function renderDiagramNode(
           {children.length > memberCount && memberCapacity > 0 && (
             <text x={labelX} y={by + memberY + memberCount * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
               <title>{children.slice(memberCount).map(child => child.name).join('\n')}</title>
-              +{children.length - memberCount}
+              … {children.length - memberCount}
             </text>
           )}
         </>
@@ -513,7 +490,10 @@ export function renderDiagramNode(
           ))}
           {children.length > 4 && (
             <text x={bx + METRICS.classPadX} y={enumDividerY + 16 + 4 * METRICS.classLineH}
-              className="node-child" style={smallTextStyle} fillOpacity={1}>+{children.length - 4}</text>
+              className="node-child" style={smallTextStyle} fillOpacity={1}>
+              <title>{children.slice(4).map(child => child.name).join('\n')}</title>
+              … {children.length - 4}
+            </text>
           )}
         </>
       )}

@@ -3191,11 +3191,41 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .tv-hint { font-size: 11px; color: var(--text-3); }
 
-/* 图形右上角「+」：华望 Canvasiconaddh.svg 黑圆白十字 9×9；透明 rect 只扩大点击热区。 */
-.node-quick-add { cursor: pointer; }
-.node-quick-add rect { pointer-events: all; }
-.node-quick-add image { pointer-events: none; }
-.node-quick-add:hover image { opacity: .8; }
+.node-quick-actions {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+.node-quick-actions button {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+}
+.node-quick-actions button:hover, .node-quick-actions button[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.node-quick-actions button:focus-visible { outline-offset: -2px; }
+.node-quick-actions svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
 
 /* 画布快捷菜单沿用紧凑的行高和方角，配色随主题切换。 */
 .quick-menu {
@@ -3203,7 +3233,7 @@ body.col-resizing * { cursor: col-resize !important; }
   z-index: 200100;
   min-width: 176px;
   max-width: 264px;
-  max-height: 430px;
+  max-height: min(430px, calc(100vh - 8px));
   overflow: auto;
   background-color: var(--surface);
   border: 1px solid var(--line-2);

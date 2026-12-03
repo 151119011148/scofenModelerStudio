@@ -1,9 +1,9 @@
 /**
- * 图形右上角「+」华望式浮层端到端验证（headless Chrome + CDP，无 puppeteer 依赖）：
- *   1) 选中图形后出现 9×9 的 Canvasiconaddh.svg 黑圆白十字，位于图形右上角外侧
- *   2) 点击 + 弹出的菜单是华望 ContextMenu：白底灰边方角三层阴影、28px 行高、14px 图标、分组分隔线
+ * 图形快捷操作端到端验证（headless Chrome + CDP，无 puppeteer 依赖）：
+ *   1) 选中图形后显示添加子元素与创建连线按钮，缩放画布时点击区域不变
+ *   2) 两个按钮分别打开子元素菜单和关系类型菜单，支持键盘操作
  *   3) 菜单项是当前宿主允许的子元素类型（containment 规则），点击后创建子元素并落到当前图
- *   4) 原「快捷创建关系」已从 + 号迁到图形右键菜单，功能保留
+ *   4) 图形右键仍可进入快捷创建关系菜单
  *   5) 页面无 console error / 加载失败
  *
  * 会建一个子元素并在末尾删除，可反复重跑。运行方式见 tools/verify/README.md：
@@ -14,7 +14,7 @@ import { writeFileSync, mkdirSync } from 'node:fs'
 const APP_URL = process.env.APP_URL ?? 'http://127.0.0.1:18080/'
 const PORT = Number(process.env.CDP_PORT ?? 9533)
 const PASSWORD = process.env.SCOFEN_PASSWORD ?? ''
-const SHOTS = '/tmp/scofen-node-add-menu-shots'
+const SHOTS = process.env.SCOFEN_SHOTS ?? '/tmp/scofen-node-add-menu-shots'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let passed = 0
@@ -122,8 +122,11 @@ check('登录成功进入工作台', await waitFor(page, `!!document.querySelect
 await sleep(1200)
 
 console.log('[2] 打开一张有图形的图')
-const diagramName = await api(`const d=await (await fetch('api/model',{headers:h})).json();
-  return (d.diagrams||[]).find(x=>x.kind==='bdd'||x.kind==='uc'||x.kind==='req')?.name ?? d.diagrams?.[0]?.name ?? null`)
+const fixture = await api(`const d=await (await fetch('api/model',{headers:h})).json();
+  const blocks = new Set(d.elements.filter(e=>/^(CLASS|BLOCK)$/i.test(e.type)).map(e=>e.id));
+  const diagram = d.diagrams.find(diagram => diagram.kind === 'bdd' && diagram.elementIds.filter(id => blocks.has(id)).length >= 2);
+  return diagram && { name: diagram.name, ids: diagram.elementIds.filter(id => blocks.has(id)) }`)
+const diagramName = fixture?.name
 check('模型里有图可打开', !!diagramName, String(diagramName))
 await page.evaluate(`(()=>{const b=document.querySelector('.tree-head-search'); if(b) b.click(); return !!b})()`)
 await sleep(400)
@@ -134,9 +137,10 @@ await page.evaluate(`(()=>{const rows=[...document.querySelectorAll('.search-row
   if(hit) hit.click(); return !!hit})()`)
 check('图已打开并渲染图形', await waitFor(page, `document.querySelectorAll('.canvas svg g.node[data-element-id]').length>0`, 80, 250))
 
-console.log('[3] 选中图形，核对右上角 + 号')
+console.log('[3] 选中模块，核对快捷按钮及画布缩放')
 const nodeInfo = await page.evaluate(`(()=>{
-  const nodes=[...document.querySelectorAll('.canvas svg g.node[data-element-id]')];
+  const ids=${JSON.stringify(fixture?.ids ?? [])};
+  const nodes=[...document.querySelectorAll('.canvas svg g.node[data-element-id]')].filter(n=>ids.includes(n.dataset.elementId));
   const g=nodes.find(n=>{const r=n.getBoundingClientRect(); return r.width>20&&r.height>14&&r.x>0&&r.y>0});
   if(!g) return null;
   const r=g.getBoundingClientRect();
@@ -148,44 +152,127 @@ if (!nodeInfo) { await page.close(); process.exit(1) }
 await page.clickAt(nodeInfo.x, nodeInfo.y)
 await sleep(350)
 
-const plus = await page.evaluate(`(()=>{
-  const g=document.querySelector('.node-quick-add'); if(!g) return null;
-  const img=g.querySelector('image'); if(!img) return null;
-  const r=img.getBoundingClientRect();
-  return {href:img.getAttribute('href'), x:img.getAttribute('x'), y:img.getAttribute('y'),
-    w:img.getAttribute('width'), h:img.getAttribute('height'),
-    left:r.left, top:r.top, width:r.width, height:r.height,
-    title:g.querySelector('title')?.textContent};
+const shortcut = (name) => page.evaluate(`(()=>{
+  const button=document.querySelector('.node-quick-${name}'); if(!button) return null;
+  const {left, top, width, height} = button.getBoundingClientRect();
+  const svg = document.querySelector('.canvas > svg').getBoundingClientRect();
+  const group = button.closest('.node-quick-actions');
+  const bounds = group.getBoundingClientRect();
+  const blocks = [...document.querySelectorAll('.canvas svg g.node[data-element-id]')]
+    .filter(n => ${JSON.stringify(fixture?.ids ?? [])}.includes(n.dataset.elementId));
+  const coversBlock = blocks.some(n => {
+    const box = n.getBoundingClientRect();
+    return bounds.left < box.right && bounds.right > box.left && bounds.top < box.bottom && bounds.bottom > box.top;
+  });
+  return {left, top, width, height, title:button.title,
+    shape:button.querySelector('path').getAttribute('d'),
+    coversBlock,
+    inside:left >= svg.left && left + width <= svg.right && top >= svg.top && top + height <= svg.bottom};
 })()`)
-check('选中图形后出现 + 号', !!plus, JSON.stringify(plus))
-if (plus) {
-  check('+ 号是华望 Canvasiconaddh.svg 黑圆白十字', /Canvasiconaddh\.svg$/.test(String(plus.href)), String(plus.href))
-  check('+ 号视觉尺寸 9×9', plus.w === '9' && plus.h === '9', `${plus.w}x${plus.h}`)
-  check('+ 号贴在图形右缘（非右侧垂直居中）',
-    plus.left >= nodeInfo.right - 4 && plus.left <= nodeInfo.right + 6,
-    `plus.left=${plus.left}, node.right=${nodeInfo.right}`)
-  check('+ 号在图形顶部（华望 absY+10）',
-    plus.top >= nodeInfo.top - 2 && plus.top <= nodeInfo.top + 24,
-    `plus.top=${plus.top}, node.top=${nodeInfo.top}`)
-  check('+ 号提示语已改为添加子元素', /添加子元素/.test(String(plus.title)), String(plus.title))
+const plus = await shortcut('add')
+const connectButton = await shortcut('connect')
+check('两个入口有独立图标和提示', plus?.title === '添加子元素'
+  && connectButton?.title === '从此图形创建连线' && plus.shape !== connectButton.shape)
+check('按钮贴近图形且处于视口内', plus?.inside && connectButton?.inside
+  && Math.abs(plus.top - nodeInfo.top) <= 24, JSON.stringify(plus))
+if (!plus || !connectButton) { page.close(); process.exit(1) }
+await page.evaluate(`document.querySelector('.sb-zoom').click()`)
+await waitFor(page, `document.querySelector('.sb-zoom').textContent === '100%'`)
+await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]').click()`)
+await waitFor(page, `document.querySelector('.sb-zoom').textContent === '80%'`)
+await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]').click()`)
+check('画布缩至 64%', await waitFor(page, `document.querySelector('.sb-zoom').textContent === '64%'`))
+const smallPlus = await shortcut('add')
+const smallConnect = await shortcut('connect')
+check('两个按钮的点击区域在 64% 下仍为 32×32', [plus, connectButton, smallPlus, smallConnect]
+  .every(button => button?.width === 32 && button?.height === 32), JSON.stringify([smallPlus, smallConnect]))
+check('相邻模块靠近时，工具条避开两块图形', smallPlus && !smallPlus.coversBlock, JSON.stringify(smallPlus))
+await page.screenshot('shortcuts-64-percent')
+
+console.log('[4] 使用连线按钮并核对快捷菜单切换')
+const press = async (key) => {
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.call('Input.dispatchKeyEvent', {
+      type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : 27,
+      ...(key === 'Enter' && type === 'keyDown' ? { text: '\r', unmodifiedText: '\r' } : {}),
+    })
+  }
+}
+await page.evaluate(`document.querySelector('.node-quick-connect').focus()`)
+await press('Enter')
+check('键盘打开以该模块为起点的关系菜单', await waitFor(page,
+  `/为起点/.test(document.querySelector('.quick-menu .menu-title')?.textContent)`))
+check('打开后焦点移到菜单项', await page.evaluate(`document.activeElement.matches('.quick-menu button')`))
+await press('Escape')
+check('Esc 关闭菜单并返回连线按钮', await page.evaluate(`!document.querySelector('.quick-menu')
+  && document.activeElement.matches('.node-quick-connect')`))
+
+const previousRelationships = await api(`const d=await (await fetch('api/model',{headers:h})).json();
+  return d.relationships.map(r => ({id:r.id, type:r.type, sourceId:r.sourceId, targetId:r.targetId}))`)
+const eligibleTargets = (fixture?.ids ?? []).filter(id => id !== nodeInfo.id && !previousRelationships.some(r =>
+  r.type === 'dependency' && r.sourceId === nodeInfo.id && r.targetId === id))
+const target = await page.evaluate(`(()=>{
+  const ids = ${JSON.stringify(eligibleTargets)};
+  for (const id of ids) {
+    const node = document.querySelector('.canvas .node[data-element-id="' + CSS.escape(id) + '"]');
+    if (!node) continue;
+    const r = node.getBoundingClientRect(), x = r.left+r.width/2, y = r.top+r.height/2;
+    if (document.elementFromPoint(x,y)?.closest('.node') === node) return {id,x,y};
+  }
+  return null;
+})()`)
+check('找到可点击的目标模块', Boolean(target), JSON.stringify(eligibleTargets))
+let createdRelation
+if (target && smallConnect) {
+  await page.clickAt(smallConnect.left + smallConnect.width / 2, smallConnect.top + smallConnect.height / 2)
+  const started = await page.evaluate(`(()=>{
+    const option = [...document.querySelectorAll('.quick-menu button')].find(b=>b.textContent.trim()==='依赖');
+    option?.click(); return !!option;
+  })()`)
+  check('点连线按钮可选择依赖关系', started && await waitFor(page, `!!document.querySelector('.canvas > svg.linking')`))
+  if (started) {
+    await page.clickAt(target.x, target.y)
+    for (let i = 0; i < 40; i++) {
+      createdRelation = await api(`const d=await (await fetch('api/model',{headers:h})).json();
+        return d.relationships.find(r => r.type==='dependency' && r.sourceId===${JSON.stringify(nodeInfo.id)}
+          && r.targetId===${JSON.stringify(target.id)})`)
+      if (createdRelation) break
+      await sleep(250)
+    }
+    check('依赖关系连接选中的起点与点击的终点', Boolean(createdRelation), JSON.stringify(createdRelation))
+  }
 }
 
-console.log('[4] 点击 + 号，核对华望 ContextMenu')
-await page.clickAt(plus.left + plus.width / 2, plus.top + plus.height / 2)
+const centerOfNode = (id) => page.evaluate(`(()=>{
+  const node = document.querySelector('.canvas .node[data-element-id="' + CSS.escape(${JSON.stringify(id)}) + '"]');
+  if (!node) return null;
+  const r = node.getBoundingClientRect();
+  return {x:r.left + r.width/2, y:r.top + r.height/2};
+})()`)
+console.log('[5] 点击 + 号，核对子元素菜单')
+const owner = await centerOfNode(nodeInfo.id)
+await page.clickAt(owner.x, owner.y)
+const addButton = await shortcut('add')
+await page.clickAt(addButton.left + addButton.width / 2, addButton.top + addButton.height / 2)
 check('浮层已弹出', await waitFor(page, `!!document.querySelector('.quick-menu')`, 40, 200))
 const menu = await page.evaluate(`(()=>{
   const m=document.querySelector('.quick-menu'); if(!m) return null;
   const cs=getComputedStyle(m);
   const btns=[...m.querySelectorAll('button')];
-  return {bg:cs.backgroundColor, border:cs.borderTopColor, radius:cs.borderTopLeftRadius,
+  const probe = document.createElement('div');
+  probe.style.cssText='background:var(--surface);border:1px solid var(--line-2)';
+  m.appendChild(probe);
+  const expected = getComputedStyle(probe);
+  const theme = {bg:expected.backgroundColor, border:expected.borderTopColor};
+  probe.remove();
+  return {bg:cs.backgroundColor, border:cs.borderTopColor, theme, radius:cs.borderTopLeftRadius,
     shadow:cs.boxShadow, itemH:btns[0]?.getBoundingClientRect().height,
     itemCount:btns.length, iconCount:btns.filter(b=>b.querySelector('img')).length,
     sections:m.querySelectorAll('.menu-section').length,
     title:m.querySelector('.menu-title')?.textContent,
     labels:btns.slice(0,6).map(b=>b.textContent)};
 })()`)
-check('菜单白底', menu?.bg === 'rgb(255, 255, 255)', String(menu?.bg))
-check('菜单灰边框 #d0d0d0', menu?.border === 'rgb(208, 208, 208)', String(menu?.border))
+check('菜单背景和边框跟随当前主题', menu?.bg === menu?.theme.bg && menu?.border === menu?.theme.border, JSON.stringify(menu?.theme))
 check('菜单方角（border-radius:0）', menu?.radius === '0px', String(menu?.radius))
 check('菜单带三层阴影', /rgba\(/.test(String(menu?.shadow)) && String(menu?.shadow).split('rgba').length >= 4, String(menu?.shadow))
 check('菜单项 28px 行高', menu?.itemH === 28, String(menu?.itemH))
@@ -195,7 +282,7 @@ check('菜单标题指向该图形', /添加子元素/.test(String(menu?.title))
 check('菜单项是可新建的子元素类型', (menu?.itemCount ?? 0) > 0, JSON.stringify(menu?.labels))
 await page.screenshot('plus-menu')
 
-console.log('[5] 点击菜单项创建子元素')
+console.log('[6] 点击菜单项创建子元素')
 const before = await api(`const d=await (await fetch('api/model',{headers:h})).json();
   return {rev:d.revision, ids:(d.elements||[]).map(e=>e.id)}`)
 await page.evaluate(`(()=>{const b=document.querySelector('.quick-menu button'); if(b) b.click(); return !!b})()`)
@@ -213,13 +300,13 @@ const notationAdded = await api(`const d=await (await fetch('api/model',{headers
   return (d.notations||[]).some(n=>n.elementId===${JSON.stringify(added[0]?.id ?? '')})`)
 check('新元素落到当前图（有 Notation）', notationAdded === true, String(notationAdded))
 
-console.log('[6] 原「快捷创建关系」迁到图形右键菜单')
-await page.clickAt(nodeInfo.x, nodeInfo.y, 'right')
+console.log('[7] 图形右键仍可快捷创建关系')
+const nodeCenter = await centerOfNode(nodeInfo.id)
+await page.clickAt(nodeCenter.x, nodeCenter.y, 'right')
 check('右键菜单已弹出', await waitFor(page, `!!document.querySelector('.context-menu')`, 40, 200))
 const hasRelationEntry = await page.evaluate(`[...document.querySelectorAll('.context-menu button')]
   .some(b=>/快捷创建关系/.test(b.textContent))`)
 check('右键菜单含「快捷创建关系…」', hasRelationEntry)
-// 用真实鼠标点右键菜单项：JS .click() 的 clientX/Y 为 0，会让浮层定位到左上角。
 const relBtnBox = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.context-menu button')]
   .find(x=>/快捷创建关系/.test(x.textContent)); if(!b) return null;
   const r=b.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
@@ -231,7 +318,15 @@ check('浮层标题是「以…为起点」', /为起点/.test(String(relationMe
 check('浮层列出关系类型', (relationMenu?.count ?? 0) > 0, JSON.stringify(relationMenu))
 await page.screenshot('relation-menu')
 
-console.log('[7] 清理本轮创建的元素')
+console.log('[8] 清理本轮创建的模型数据')
+if (createdRelation) {
+  const status = await api(`const d=await (await fetch('api/model',{headers:h})).json();
+    const r=await fetch('api/commands',{method:'POST',headers:{...h,'X-Scofen-Session':'web-ui'},
+      body:JSON.stringify({type:'DELETE_RELATIONSHIP',baseRevision:d.revision,
+        clientCmdId:'nam-rel-clean-'+Date.now(),payload:{id:${JSON.stringify(createdRelation.id)}}})});
+    return r.status`)
+  check('本轮创建的连线已删除', status === 200, String(status))
+}
 if (added[0]?.id) {
   const cleaned = await api(`const d=await (await fetch('api/model',{headers:h})).json();
     const r=await fetch('api/commands',{method:'POST',headers:{...h,'X-Scofen-Session':'web-ui'},

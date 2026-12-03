@@ -13,14 +13,14 @@ const source = await build({
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
       export { layoutBddHierarchy } from './bddLayout'
-      export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
+      export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
   diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
-  interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
+  interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
@@ -366,6 +366,34 @@ test('dragging a connected horizontal segment slides both endpoints down their n
   const picked = nearestRouteSegment(original, { x: 218, y: 61 })
   const shifted = moveRouteSegment(original, picked, { x: 10, y: 20 }, source, target)
   assert.deepEqual(shifted, [{ x: 130, y: 80 }, { x: 310, y: 80 }])
+})
+
+test('dragging the last vertical run into a lower block moves the endpoint from right to top', () => {
+  const source = box('source', 400, 20, 260, 90)
+  const target = box('target', 20, 240, 240, 90)
+  const original = [{ x: 500, y: 110 }, { x: 500, y: 120 }, { x: 270, y: 120 }, { x: 270, y: 285 }, { x: 260, y: 285 }]
+  const shifted = moveRouteSegment(original, 2, { x: -80, y: 0 }, source, target)
+  assert.deepEqual(shifted, [{ x: 500, y: 110 }, { x: 500, y: 120 }, { x: 190, y: 120 }, { x: 190, y: 240 }])
+  const sourceAnchor = routeEndAnchor(shifted[0], shifted[1], source.rect)
+  const targetAnchor = routeEndAnchor(shifted.at(-1), shifted.at(-2), target.rect)
+  assert.equal(targetAnchor.side, 'top')
+  assert.deepEqual(routeDiagramEdges([source, target], [{ id: 'r', sourceId: source.id, targetId: target.id,
+    manual: shifted, sourceAnchor, targetAnchor }]).get('r'), shifted)
+
+  const reversed = moveRouteSegment([...original].reverse(), 1, { x: -80, y: 0 }, target, source)
+  assert.deepEqual(reversed, [...shifted].reverse())
+  const opposite = moveRouteSegment(original, 2, { x: -280, y: 0 }, source, target)
+  assert.deepEqual(opposite.slice(-2), [{ x: -10, y: 285 }, { x: 20, y: 285 }])
+})
+
+test('dragging farther than a directly connected side turns around the corner', () => {
+  const source = box('source', 20, 20, 110, 80)
+  const target = box('target', 310, 20, 110, 80)
+  const original = [{ x: 130, y: 60 }, { x: 310, y: 60 }]
+  const shifted = moveRouteSegment(original, 0, { x: 0, y: -60 }, source, target)
+  assert.deepEqual(shifted, [{ x: 130, y: 20 }, { x: 130, y: 0 }, { x: 310, y: 0 }, { x: 310, y: 20 }])
+  assert.deepEqual(routeEndAnchor(shifted[0], shifted[1], source.rect), { side: 'top', ratio: 1 })
+  assert.deepEqual(routeEndAnchor(shifted.at(-1), shifted.at(-2), target.rect), { side: 'top', ratio: 0 })
 })
 
 test('straight mode draws the saved endpoints without discarding the orthogonal bends', () => {

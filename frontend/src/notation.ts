@@ -399,7 +399,7 @@ export function nearestRouteSegment(points: RoutePoint[], point: RoutePoint): nu
   return best
 }
 
-/** Translate the picked segment across its normal and keep either moved end on its node. */
+/** Translate the picked segment and reattach nearby ends from the direction of the new run. */
 export function moveRouteSegment(
   points: RoutePoint[], index: number, delta: RoutePoint,
   source: { rect: RouteRect; footprint?: RouteRect }, target: { rect: RouteRect; footprint?: RouteRect },
@@ -419,14 +419,35 @@ export function moveRouteSegment(
   const shiftedA = shift(a), shiftedB = shift(b)
   if (straight) return [attach(shiftedA, source), attach(shiftedB, target)]
 
-  const attachOrthogonal = (point: RoutePoint, node: typeof source) => {
-    const lead = attach(point, node)
-    const corner = a.y === b.y ? { x: point.x, y: lead.y } : { x: lead.x, y: point.y }
-    return [lead, corner]
+  const before = index <= 1 ? attachMovedRun(shiftedA, shiftedB, source) : [...points.slice(0, index), shiftedA]
+  const after = index >= points.length - 3 ? attachMovedRun(shiftedB, shiftedA, target).reverse()
+    : [shiftedB, ...points.slice(index + 2)]
+  return simplifyRoute([...before, ...after], 0)
+}
+
+/** If the translated run enters the node, stop at its first boundary instead of keeping the old elbow. */
+function attachMovedRun(point: RoutePoint, neighbor: RoutePoint, { rect, footprint }: { rect: RouteRect; footprint?: RouteRect }): RoutePoint[] {
+  const horizontal = point.y === neighbor.y
+  const axis = horizontal ? 'x' : 'y'
+  const cross = horizontal ? 'y' : 'x'
+  const direction = Math.sign(point[axis] - neighbor[axis])
+  const side = horizontal ? (direction > 0 ? 'left' : 'right') : (direction > 0 ? 'top' : 'bottom')
+  const low = rect[cross]
+  const high = low + (horizontal ? rect.h : rect.w)
+  const face = rect[axis] + (direction < 0 ? (horizontal ? rect.w : rect.h) : 0)
+  if (point[cross] >= low && point[cross] <= high && routeSideExposed(side, rect, footprint)
+    && (face - neighbor[axis]) * direction >= 0 && (point[axis] - face) * direction >= 0) {
+    return [horizontal ? { x: face, y: point.y } : { x: point.x, y: face }]
   }
-  const before = index === 0 ? attachOrthogonal(shiftedA, source) : points.slice(0, index)
-  const after = index === points.length - 2 ? attachOrthogonal(shiftedB, target).reverse() : points.slice(index + 2)
-  return simplifyRoute([...before, shiftedA, shiftedB, ...after], 0)
+
+  // At a corner, use the side facing the translated point so the final leg enters from outside.
+  const preferred = point.x < rect.x ? 'left' : point.x > rect.x + rect.w ? 'right'
+    : point.y < rect.y ? 'top' : point.y > rect.y + rect.h ? 'bottom' : side
+  const anchor = nearestRouteAnchor(point, rect, footprint, preferred)
+  const end = routeAnchorPoint(anchor, rect)
+  const corner = anchor.side === 'left' || anchor.side === 'right'
+    ? { x: point.x, y: end.y } : { x: end.x, y: point.y }
+  return [end, corner, point]
 }
 
 /** 估算文本像素宽：CJK 全角按字号计，拉丁/数字按 0.62 倍，供换行与截断使用。 */
@@ -497,8 +518,13 @@ export interface RoutePoint {
   anchor?: RouteAnchor
 }
 
+function routeSideExposed(side: RouteAnchor['side'], box: RouteRect, footprint?: RouteRect): boolean {
+  return !footprint || (side !== 'top' && side !== 'bottom')
+    || (side === 'top' ? box.y <= footprint.y + 0.1 : box.y + box.h >= footprint.y + footprint.h - 0.1)
+}
+
 /** Project a pointer onto the closest point of the node perimeter. */
-export function nearestRouteAnchor(point: RoutePoint, box: RouteRect, footprint?: RouteRect): RouteAnchor {
+export function nearestRouteAnchor(point: RoutePoint, box: RouteRect, footprint?: RouteRect, preferred?: RouteAnchor['side']): RouteAnchor {
   const fx = clampNum((point.x - box.x) / Math.max(box.w, 0.001), 0, 1)
   const fy = clampNum((point.y - box.y) / Math.max(box.h, 0.001), 0, 1)
   const candidates: RouteAnchor[] = [
@@ -509,10 +535,18 @@ export function nearestRouteAnchor(point: RoutePoint, box: RouteRect, footprint?
     const projected = routeAnchorPoint(anchor, box)
     return Math.hypot(projected.x - point.x, projected.y - point.y)
   }
-  const exposed = candidates.filter(({ side }) => !footprint
-    || (side !== 'top' && side !== 'bottom')
-    || (side === 'top' ? box.y <= footprint.y + 0.1 : box.y + box.h >= footprint.y + footprint.h - 0.1))
-  return exposed.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best)
+  const exposed = candidates.filter(({ side }) => routeSideExposed(side, box, footprint))
+  return exposed.reduce((best, candidate) => {
+    const gap = distance(candidate) - distance(best)
+    return gap < 0 || (gap === 0 && candidate.side === preferred) ? candidate : best
+  })
+}
+
+/** Keep the side of the actual lead when the same corner belongs to two sides. */
+export function routeEndAnchor(point: RoutePoint, neighbor: RoutePoint, box: RouteRect, footprint?: RouteRect): RouteAnchor {
+  const dx = neighbor.x - point.x, dy = neighbor.y - point.y
+  const side = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'top' : 'bottom')
+  return point.anchor ?? nearestRouteAnchor(point, box, footprint, side)
 }
 
 export function routeAnchorPoint({ side, ratio }: RouteAnchor, box: RouteRect): RoutePoint {
