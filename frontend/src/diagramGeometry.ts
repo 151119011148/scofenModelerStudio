@@ -175,6 +175,22 @@ export function usesDirectUseCaseDefault(kind: string, type: string) {
 
 export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramId: string, baseRoutingNodes: RoutingNode[], kind = ''): DiagramEdge[] {
   const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
+  const neighbors = new Map<string, Set<string>>()
+  const structural = (type: string) => ['association', 'containment', 'composition', 'aggregation', 'generalization'].includes(normalizeRelKey(type))
+  if (kind === 'bdd') for (const { sourceId, targetId, type } of visibleRelations) {
+    if (sourceId === targetId || !structural(type)) continue
+    for (const [id, peer] of [[sourceId, targetId], [targetId, sourceId]]) {
+      const peers = neighbors.get(id) ?? new Set<string>()
+      peers.add(peer)
+      neighbors.set(id, peers)
+    }
+  }
+  const hasAlignedPeer = (id: string, peerId: string, peer: RouteRect, axis: 'x' | 'y', span: 'w' | 'h') =>
+    [...(neighbors.get(id) ?? [])].some(otherId => {
+      if (peerId === otherId) return false
+      const other = byId.get(otherId)
+      return !!other && Math.abs(other[axis] + other[span] / 2 - peer[axis] - peer[span] / 2) <= Math.min(other[span], peer[span]) / 2
+    })
   return visibleRelations.flatMap((relation): DiagramEdge[] => {
     const source = byId.get(relation.sourceId)
     const target = byId.get(relation.targetId)
@@ -185,10 +201,20 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
     const adjusted = stored && !sourceAnchor && !targetAnchor && !routeAnchored(stored, source, target)
       ? reattachRoute(stored, source, target) : stored
     const lineRouting = relationStyleOf(relation, activeDiagramId).lineRouting
+    let preferredAxis: DiagramEdge['preferredAxis']
+    if (kind === 'bdd' && structural(relation.type) && relation.sourceId !== relation.targetId) {
+      const sameRank = (axis: 'x' | 'y', span: 'w' | 'h') =>
+        (target[axis] >= source[axis] + source[span] + 12 || source[axis] >= target[axis] + target[span] + 12)
+        && (hasAlignedPeer(relation.sourceId, relation.targetId, target, axis, span)
+          || hasAlignedPeer(relation.targetId, relation.sourceId, source, axis, span))
+      if (sameRank('y', 'h')) preferredAxis = 'vertical'
+      else if (sameRank('x', 'w')) preferredAxis = 'horizontal'
+    }
     return [{
       id: relation.id, sourceId: relation.sourceId, targetId: relation.targetId,
       straight: lineRouting === 'straight',
       preferStraight: !lineRouting && usesDirectUseCaseDefault(kind, relation.type),
+      preferredAxis,
       manual: adjusted ?? undefined,
       cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
       sourceAnchor, targetAnchor,

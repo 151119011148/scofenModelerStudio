@@ -70,6 +70,7 @@ import {
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
 import { autoLayout, hasLayoutOverlap, isLayoutImmutable, type LayoutInput } from './layout'
+import { layoutBddHierarchy } from './bddLayout'
 import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
 import type { LayoutChoice as StandardLayoutChoice } from './layout'
@@ -3967,17 +3968,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         direction: layoutDirection,
         nameOrder: layoutNameOrder,
       }
+      const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
+        const notation = notationBy.get(diagram.id + '|' + element.id)
+        return notation ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
+      }))
+      const { input, expand } = fieldStackLayout(layoutInput, stacks)
       let placements
       if (strategy === 'spaced') {
         if (elements.some(element => isPartitionType(element.type))) {
           immutable += 1
           continue
         }
-        const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
-          const notation = notationBy.get(diagram.id + '|' + element.id)
-          return notation ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
-        }))
-        const { input, expand } = fieldStackLayout(layoutInput, stacks)
         const stackHeaders = new Set(stacks.map(stack => stack.header.element.id))
         const units = spreadDiagram(input.elements.map((element, index) => {
             const id = element.id
@@ -3998,9 +3999,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         placements = expand(units)
       } else {
-        const useCases = diagram.kind === 'uc' && (strategy === 'auto' || strategy === 'layered')
-          ? layoutUseCases(layoutInput) : null
-        placements = useCases ?? autoLayout(layoutInput).placements
+        const layered = strategy === 'auto' || strategy === 'layered'
+        const specialized = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input)
+          : layered && diagram.kind === 'uc' ? layoutUseCases(input) : null
+        const units = specialized ?? autoLayout(input).placements
+        if (diagram.kind === 'bdd' && (units.length !== input.elements.length
+          || hasLayoutOverlap(units, id => input.sizeOf?.(id) ?? sizeOf(id)))) {
+          immutable += 1
+          continue
+        }
+        placements = expand(units)
       }
       if (placements.length !== elements.length) continue
       const items = placements

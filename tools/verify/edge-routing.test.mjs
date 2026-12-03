@@ -12,13 +12,14 @@ const source = await build({
       export { clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
+      export { layoutBddHierarchy } from './bddLayout'
       export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
-  diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases,
+  diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
@@ -126,6 +127,46 @@ test('use-case layout aligns use cases and separates participants with shared as
   assert(down.get('primary').y < down.get('a').y)
   assert(down.get('d').x < down.get('a').x)
   assert.equal(layoutUseCases({ ...input, bounds: { maxX: 200, maxY: 200 } }), null)
+})
+
+test('BDD fan-out prefers the facing top edges of a row and a straight vertical branch', () => {
+  const nodes = [box('parent', 420, 50, 220, 68),
+    ...Array.from({ length: 5 }, (_, i) => box('child-' + i, 70 + i * 185, 285, 150, 64))]
+  const relations = nodes.slice(1).map((node, i) => ({ id: 'line-' + i, type: 'association', sourceId: 'parent', targetId: node.id }))
+  const edges = diagramEdgesFor(relations, 'bdd-1', nodes, 'bdd')
+  const paths = [...routeDiagramEdges(nodes, edges).values()]
+  assert(paths.every(path => path[0].y === 118 && path.at(-1).y === 285 && path.length <= 4), JSON.stringify(paths))
+  assert(paths.some(path => path.length === 2 && path[0].x === path[1].x))
+})
+
+test('BDD decomposition keeps all five wide sibling blocks on the same layer', () => {
+  const elements = ['center', 'nav', 'dict', 'asset', 'csv', 'derive'].map(id => ({ id, type: 'Block', name: id }))
+  const relationships = elements.slice(1).map(({ id }) =>
+    ({ id, type: 'Association', sourceId: 'center', targetId: id, name: 'association' }))
+  const sizeOf = id => ({ w: id === 'center' ? 310 : 255, h: id === 'center' ? 70 : 72 })
+  const input = { elements, relationships, sizeOf, bounds: { maxX: 2000, maxY: 1400 } }
+  const placements = layoutBddHierarchy(input)
+  const [root, ...children] = placements
+  assert.equal(new Set(children.map(child => child.y)).size, 1)
+  assert(children[0].y > root.y + sizeOf(root.elementId).h)
+  const center = root.x + sizeOf(root.elementId).w / 2
+  assert(Math.abs(center - (children[0].x + children.at(-1).x + 255) / 2) < 1)
+  const nodes = placements.map(({ elementId, x, y }) => {
+    const { w, h } = sizeOf(elementId)
+    return box(elementId, x, y, w, h)
+  })
+  const paths = routeDiagramEdges(nodes, diagramEdgesFor(relationships, 'bdd-1', nodes, 'bdd'))
+  assert([...paths.values()].every(route => route[0].y === root.y + 70 && route.at(-1).y === children[0].y))
+  assert.equal(new Set([...paths.values()].map(route => route[0].x)).size, 5)
+  const right = layoutBddHierarchy({ ...input, direction: 'right', nameOrder: 'desc' })
+  assert.equal(new Set(right.slice(1).map(child => child.x)).size, 1)
+  assert.equal(right[1].elementId, 'nav')
+  const reverse = relationships.map(({ id, sourceId, targetId }) =>
+    ({ id, type: 'Generalization', sourceId: targetId, targetId: sourceId }))
+  assert.deepEqual(layoutBddHierarchy({ ...input, relationships: reverse }), placements)
+  assert.equal(layoutBddHierarchy({ ...input, relationships: [...relationships,
+    { id: 'shared', type: 'association', sourceId: 'csv', targetId: 'asset' }] }), null)
+  assert.equal(layoutBddHierarchy({ ...input, relationships: relationships.map(r => ({ ...r, name: 'document_id' })) }), null)
 })
 
 test('interface endpoints follow the circle and retain each lead axis', () => {
