@@ -54,13 +54,13 @@ function overlaps(a: RouteRect, b: RouteRect, pad: number) {
     && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y
 }
 
-function crossesLabel({ a, b }: Segment, label: RouteRect) {
+function segmentIntersectsRect(a: RoutePoint, b: RoutePoint, rect: RouteRect, pad = 0) {
   // Intersect the line segment with the rectangle, including user-drawn diagonal lines.
   let enter = 0
   let exit = 1
   for (const [start, delta, min, max] of [
-    [a.x, b.x - a.x, label.x - 2, label.x + label.w + 2],
-    [a.y, b.y - a.y, label.y - 2, label.y + label.h + 2],
+    [a.x, b.x - a.x, rect.x - pad, rect.x + rect.w + pad],
+    [a.y, b.y - a.y, rect.y - pad, rect.y + rect.h + pad],
   ]) {
     if (delta === 0) {
       if (start < min || start > max) return false
@@ -73,6 +73,10 @@ function crossesLabel({ a, b }: Segment, label: RouteRect) {
     if (enter > exit) return false
   }
   return true
+}
+
+export function routeIntersectsRect(route: readonly RoutePoint[], rect: RouteRect) {
+  return route.some((end, i) => i > 0 && segmentIntersectsRect(route[i - 1], end, rect))
 }
 
 export function placeRelationshipLabels(labels: RelationshipLabel[], nodes: RouteRect[], routes: Map<string, RoutePoint[]>) {
@@ -90,7 +94,7 @@ export function placeRelationshipLabels(labels: RelationshipLabel[], nodes: Rout
       for (const other of placed) if (overlaps(other, rectangle, 5)) cost += 4000
       if (cost >= lowest) return
       for (const segment of segments) {
-        if (segment.id !== id && crossesLabel(segment, rectangle)) cost += 140
+        if (segment.id !== id && segmentIntersectsRect(segment.a, segment.b, rectangle, 2)) cost += 140
         if (cost >= lowest) return
       }
       lowest = cost

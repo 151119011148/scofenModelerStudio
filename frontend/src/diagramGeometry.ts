@@ -260,3 +260,9 @@ export function clipDiagramEnd(type: string, point: RoutePoint, next: RoutePoint
   if (shape === 'actor') return actorRoutePoint(point, next, rect)
   return shape === 'usecase' ? ellipseRoutePoint(point, next, rect) : point
 }
+
+/** Use the same clipped line for painting and marquee hit testing. */
+export function diagramEdgePath(route: RoutePoint[], sourceType: string, source: RouteRect, targetType: string, target: RouteRect) {
+  return [clipDiagramEnd(sourceType, route[0], route[1], source), ...route.slice(1, -1),
+    clipDiagramEnd(targetType, route[route.length - 1], route[route.length - 2], target)]
+}

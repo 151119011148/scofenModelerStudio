@@ -56,10 +56,10 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, reattachRoute, relationshipCaption, relationshipStyle, routeAnchored, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
-import { placeRelationshipLabels, spreadDiagram } from './diagramSpacing'
+import { placeRelationshipLabels, routeIntersectsRect, spreadDiagram } from './diagramSpacing'
 import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
@@ -99,7 +99,7 @@ import { isDiagramType, isTagDefinition } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
-  clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
+  compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
@@ -742,7 +742,13 @@ function sequenceMessageGeometry(message: SeqMessage) {
   const { fromX: startX, y: rowY, activation: bar } = message
   // 斜向新生命线表头的消息保留指定终点，其余消息停在激活条边缘。
   const endX = message.endY === undefined && bar ? (message.toX >= startX ? bar.x : bar.x + bar.width) : message.toX
-  return { startX, endX, rowY, endY: message.endY ?? rowY, selfY: rowY + SEQ_SELF_HEIGHT }
+  const endY = message.endY ?? rowY
+  const selfY = rowY + SEQ_SELF_HEIGHT
+  const path = message.self ? [
+    { x: startX, y: rowY }, { x: startX + SEQ_SELF_BUMP, y: rowY },
+    { x: startX + SEQ_SELF_BUMP, y: selfY }, { x: startX, y: selfY },
+  ] : [{ x: startX, y: rowY }, { x: endX, y: endY }]
+  return { startX, endX, rowY, endY, selfY, path }
 }
 
 interface DiagramDialogState {
@@ -6188,7 +6194,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         selectCanvasPicks([])
         return
       }
-      // 只框选前景图形；连线需要整条落在框内，避免擦过线段就把远处的关系选进来。
+      const selectionRect = { x: left, y: top, w: right - left, h: bottom - top }
+      // 选框与前景图形或实际绘制的任意线段相交即可命中。
       const hits: CanvasPick[] = positions
         .filter((item) => !isBackdropShape(shapeOf(item.element.type))
           && !(seqLayout?.frame && seqLayout.frame.element.id === item.element.id)
@@ -6196,13 +6203,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           && item.x < right && item.x + item.w > left
           && item.y < bottom && item.y + item.h > top)
         .map((item) => ({ kind: 'element', id: item.element.id }))
-      const inside = ({ x, y }: RoutePoint) => x >= left && x <= right && y >= top && y <= bottom
-      const lines = visibleRelations.filter(({ id }) => renderedRoutes.get(id)?.every(inside))
-        .map(({ id }): CanvasPick => ({ kind: 'relation', id }))
-      const messages = (seqLayout?.messages ?? []).filter((message) => {
-        const { startX, endX, rowY, endY, selfY } = sequenceMessageGeometry(message)
-        return inside({ x: startX, y: rowY }) && (message.self ? inside({ x: startX + SEQ_SELF_BUMP, y: selfY }) : inside({ x: endX, y: endY }))
-      }).map(messagePick).filter(({ kind, id }) => kind === 'relation' || !hits.some(hit => hit.id === id))
+      const lines = visibleRelations.flatMap((relation): CanvasPick[] => {
+        if (!legendAllowsRelation(relation)) return []
+        const route = renderedRoutes.get(relation.id)
+        const from = basePositionById.get(relation.sourceId)?.element
+        const to = basePositionById.get(relation.targetId)?.element
+        const source = routingById.get(relation.sourceId)
+        const target = routingById.get(relation.targetId)
+        if (!route || route.length < 2 || !from || !to || !source || !target) return []
+        return routeIntersectsRect(diagramEdgePath(route, from.type, source.rect, to.type, target.rect), selectionRect)
+          ? [{ kind: 'relation', id: relation.id }] : []
+      })
+      const messages = (seqLayout?.messages ?? []).filter(message => legendAllowsRelation(message.relation)
+        && routeIntersectsRect(sequenceMessageGeometry(message).path, selectionRect))
+        .map(messagePick).filter(({ kind, id }) => kind === 'relation' || !hits.some(hit => hit.id === id))
       selectCanvasPicks([...lines, ...messages, ...hits])
       return
     }
@@ -7360,9 +7374,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const targetRect = target.rect
     const startPoint = route[0]
     const endPoint = route[route.length - 1]
-    const sEdge = clipDiagramEnd(from.type, startPoint, route[1], sourceRect)
-    const tEdge = clipDiagramEnd(to.type, endPoint, route[route.length - 2], targetRect)
-    const prevPoint = route.length === 2 ? sEdge : route[route.length - 2]
+    const path = diagramEdgePath(route, from.type, sourceRect, to.type, targetRect)
+    const sEdge = path[0]
+    const tEdge = path[path.length - 1]
+    const prevPoint = path[path.length - 2]
     const style = relationshipStyle(relation.type, activeDiagramKind)
     const ends = associationEnds(relation)
     const arrowStyle = ends.length ? 'none' : style.arrow
@@ -7378,7 +7393,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const mid = labelPosition ?? routeMidpoint(route)
     const midX = mid.x
     const midY = mid.y
-    const path = [sEdge, ...route.slice(1, -1), tEdge]
     const routePoints = path.map((point) => `${point.x},${point.y}`).join(' ')
     const straight = relation.sourceId !== relation.targetId && (lineStyle.lineRouting === 'straight'
       || (route.length === 2 && startPoint.x !== endPoint.x && startPoint.y !== endPoint.y))
@@ -7483,7 +7497,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
             setEdgeDrag({
               relationId: relation.id,
-              segment: nearestRouteSegment([sEdge, ...route.slice(1, -1), tEdge], start),
+              segment: nearestRouteSegment(path, start),
               straight,
               startX: start.x, startY: start.y,
               orig: route, points: route, moved: false,
@@ -7561,10 +7575,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
     const dash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : notation.dashed ? (notation.dash || '6 4') : undefined
-    const { startX, endX, rowY, endY, selfY } = sequenceMessageGeometry(message)
-    const points = message.self
-      ? `${startX},${rowY} ${startX + SEQ_SELF_BUMP},${rowY} ${startX + SEQ_SELF_BUMP},${selfY} ${startX},${selfY}`
-      : ''
+    const { startX, endX, rowY, endY, selfY, path } = sequenceMessageGeometry(message)
+    const points = path.map(({ x, y }) => `${x},${y}`).join(' ')
     const arrow = message.self
       ? arrowGeometry(startX + SEQ_SELF_BUMP, selfY, startX, selfY)
       : arrowGeometry(startX, rowY, endX, endY)

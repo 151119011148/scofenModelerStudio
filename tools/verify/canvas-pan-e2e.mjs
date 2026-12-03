@@ -554,6 +554,40 @@ check('框选不平移或写入', near(afterMarquee.x, beforeMarquee.x, 0.01)
   && near(afterMarquee.y, beforeMarquee.y, 0.01) && (await snapshot()).revision === startRevision)
 await page.screenshot('marquee-mixed')
 
+const narrowBox = await page.evaluate(`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  const node = svg.querySelector('.node[data-element-id="cp-u1"]').getBoundingClientRect()
+  const frame = svg.querySelector('[data-frame-pan]').getBoundingClientRect()
+  const view = svg.getBoundingClientRect()
+  const left = Math.round(node.left)
+  const top = Math.max(Math.ceil(frame.top + 12), Math.ceil(view.top + 10))
+  const bottom = Math.min(Math.floor(frame.bottom - 10), Math.floor(view.bottom - 10))
+  for (const x of [left - 24, left - 18, left - 12, left - 8, left - 32]) {
+    for (const y of [bottom, bottom - 5, bottom - 10, top, top + 5, top + 10]) {
+      if (document.elementFromPoint(x, y) !== svg) continue
+      return { from: { x, y }, to: { x: Math.round(node.left + node.width * 0.3), y: y < (top + bottom) / 2 ? bottom : top } }
+    }
+  }
+  return null
+})()`)
+if (!narrowBox) throw Error('找不到窄框测试的空白起点')
+await drag(page, narrowBox.from, narrowBox.to)
+const selectedCrossings = await page.evaluate(`(() => {
+  const svg = document.querySelector('.canvas > svg')
+  const { from, to } = ${JSON.stringify(narrowBox)}
+  const left = Math.min(from.x, to.x), right = Math.max(from.x, to.x)
+  const top = Math.min(from.y, to.y), bottom = Math.max(from.y, to.y)
+  const inside = (point) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
+  const partial = [...svg.querySelectorAll('.canvas-edge[data-canvas-selected] [data-edge-path]')].filter(line => {
+    const matrix = line.getScreenCTM()
+    return !Array.from(line.points, point => point.matrixTransform(matrix)).every(inside)
+  }).length
+  return { shapes: svg.querySelectorAll('.node[data-canvas-selected]').length, partial }
+})()`)
+check('窄框可同时选中图形和多条仅部分入框的长连线', selectedCrossings.shapes >= 2 && selectedCrossings.partial >= 2,
+  JSON.stringify(selectedCrossings))
+await page.screenshot('marquee-crossing')
+
 console.log('\n[5] 空白处轻点仍然是「点击」：取消已选关系')
 const nodeHit = await pickNode(page)
 await clickAt(page, nodeHit)

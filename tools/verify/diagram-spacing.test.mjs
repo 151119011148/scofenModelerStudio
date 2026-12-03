@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../../frontend/src/diagramSpacing.ts', import.meta.url))],
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { spreadDiagram, placeRelationshipLabels } = await import(
+const { spreadDiagram, placeRelationshipLabels, routeIntersectsRect } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 )
 
@@ -51,4 +51,14 @@ test('relationship labels avoid intervening nodes and overlapping neighbors', ()
   const b = positions.get('dependency')
   for (const position of [a, b]) assert(position.x + 30 < 105 || position.x - 30 > 185)
   assert(Math.abs(a.x - b.x) >= 60 || Math.abs(a.y - b.y) >= 15)
+})
+
+test('marquee hits the path through a narrow strip, including partial and diagonal routes', () => {
+  const rect = { x: 40, y: 30, w: 10, h: 50 }
+  const route = (...points) => points.map(([x, y]) => ({ x, y }))
+  assert(routeIntersectsRect(route([0, 45], [100, 45]), rect))
+  assert(routeIntersectsRect(route([0, 20], [45, 20], [45, 90], [0, 90]), rect))
+  assert(routeIntersectsRect(route([100, 120], [0, 0]), rect))
+  assert.equal(routeIntersectsRect(route([80, 70], [45, 110]), rect), false)
+  assert.equal(routeIntersectsRect(route([0, 29], [100, 29]), rect), false)
 })
