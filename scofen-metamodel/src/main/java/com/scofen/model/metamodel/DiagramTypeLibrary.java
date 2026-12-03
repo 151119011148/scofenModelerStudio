@@ -5,14 +5,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 预置扩展图库：开箱即用的一批「扩展图」（Custom Diagram）模板。
+ * 项目可按需载入的「扩展图」（Custom Diagram）模板。
  *
  * <p>对标 MagicDraw / M-Design 的图种类库。二者的共同点是：除了标准图之外，
  * 还随产品附带一批业务向的图模板（系统上下文图、需求分解图、逻辑架构图……），
- * 用户新建图时直接挑，而不是每次都从零勾白名单。</p>
+ * 用户在定制面板载入后即可用于新建图。</p>
  *
- * <p>本类只提供**清单**（纯数据，不含运行时状态）；真正的定义元素由
- * {@code DiagramTypeSeeder} 写成模型里的一等元素——与用户手建的扩展图完全同构，
+ * <p>本类只提供清单。用户载入模板时会批量创建模型里的定义元素，
+ * 它们与用户手建的扩展图使用同一种模型结构，
  * 可改名、可改白名单、可删除、可撤销、可随快照与 XMI 往返。</p>
  *
  * <p>白名单里的元素类型写 {@link ElementType} 的 uml 名、关系类型写
@@ -160,16 +160,6 @@ public final class DiagramTypeLibrary {
     /** 全部预置扩展图定义。 */
     public static List<Preset> presets() {
         return PRESETS;
-    }
-
-    /**
-     * 预置扩展图库占用的元素总数：库包 1 个 + 预置定义若干。
-     *
-     * <p>供测试与界面提示使用。播种时写入的元素数与此一致，
-     * 因此测试可以按库计数断言，而不必硬编码一个会随清单调整而失效的数字。</p>
-     */
-    public static int size() {
-        return PRESETS.size() + 1;
     }
 
     /** 按 id 取一条预置定义。 */

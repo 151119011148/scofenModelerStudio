@@ -160,11 +160,25 @@ for (let i = 0; i < 20 && !loginInjected; i++) {
   if (!loginInjected) await sleep(300)
 }
 check('登录成功进入工作台', await waitFor(page, `!!document.querySelector('.props-dock')`, 120, 250))
+const hasPreset = `const m=await (await fetch('api/model',{headers:h})).json();
+  return m.elements.some(e=>e.id===${JSON.stringify(PRESET)})`
+if (!await api(hasPreset)) {
+  await page.evaluate(`[...document.querySelectorAll('.tb-tabs button')]
+    .find(b=>b.textContent.trim()==='定制')?.click()`)
+  const loadButton = 'button[data-cust-action="load-presets"]:enabled'
+  check('定制面板提供按需载入入口', await waitFor(page, `!!document.querySelector('${loadButton}')`))
+  await page.evaluate(`document.querySelector('${loadButton}')?.click()`)
+  await waitFor(page, `!!document.querySelector('.cust-badge.preset')`)
+  check('手动载入后出现预置图类型', await api(hasPreset))
+}
 await cleanCustomDiagrams()
 check('清理后没有该类型的自定义图', (await customDiagrams()).length === 0,
   JSON.stringify(await customDiagrams()))
 
 console.log('[2] 双击图类型节点 → 新建并打开')
+const libraryToggle = '.tree-row[data-tree-id="e-pkg-diagram-type-library"] .twisty[aria-expanded="false"]'
+await waitFor(page, `!!document.querySelector('.tree-row[data-tree-id="e-pkg-diagram-type-library"]')`)
+await page.evaluate(`document.querySelector('${libraryToggle}')?.click()`)
 check('树里能定位到「系统上下文图」图类型', await waitFor(page, `(()=>{
   return [...document.querySelectorAll('.tree-row[data-tree-id]')]
     .some(x=>x.getAttribute('data-tree-id')===${JSON.stringify(PRESET)})})()`))

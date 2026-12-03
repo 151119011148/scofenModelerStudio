@@ -28,11 +28,12 @@ class ScofenApplicationTests {
         ModelSnapshot snapshot = executor.snapshot();
         assertThat(snapshot.diagrams()).hasSize(DiagramKind.values().length);
         // 29 个示例元素（含扩展图的剖面 / 元类 / 构造型 / 标签定义）（含序列图里被创建/销毁的生命线与组合片段示例）+ 通用扩展包（SysML / UML 的元类与构造型）
-        // + 预置扩展图库（对标 MagicDraw 的图种类库）
-        assertThat(snapshot.elements()).hasSize(29 + ExtensionLibrary.size() + DiagramTypeLibrary.size());
+        assertThat(snapshot.elements()).hasSize(29 + ExtensionLibrary.size());
         assertThat(snapshot.elements()).extracting(ModelElement::id)
                 .contains("model-root", "pkg-1", "pkg-ctrl", "e-vcu", "part-vcu", "r-range", "life-user",
-                        ExtensionLibrary.SYSML_PROFILE_ID, ExtensionLibrary.UML_PROFILE_ID);
+                        ExtensionLibrary.SYSML_PROFILE_ID, ExtensionLibrary.UML_PROFILE_ID)
+                .doesNotContain(DiagramTypeLibrary.LIBRARY_PACKAGE_ID)
+                .noneMatch(DiagramTypeLibrary::isPresetId);
         // 项目根 Package 是唯一顶层节点，既有顶层包已 reparent 到它下面
         assertThat(snapshot.elements()).filteredOn(e -> e.id().equals("model-root"))
                 .singleElement().satisfies(root -> {

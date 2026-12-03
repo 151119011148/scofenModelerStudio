@@ -183,8 +183,7 @@ await sleep(1000)
 // 可重入：删掉上一轮留下的自定义图（customTypeId 非空）与自定义定义元素。
 //
 // 两条硬约束：
-//   1) 预置扩展图库（owner = 扩展图库包）**不能删**——它是产品随附的模板，
-//      删了会被播种器补回来，而且会把「预置图库单独成段」这条断言打挂。
+//   1) 清理范围只包括用户自建定义，已载入的预置扩展图库保留。
 //      按 owner 判定比按 type 字符串判定可靠：预置用枚举名 DIAGRAM_TYPE，
 //      用户手建的用 UML 名 DiagramType，两条路径都出现过。
 //   2) 每条命令都要看状态码——静默失败会留下残留，下一轮的断言就莫名其妙地挂。
@@ -220,9 +219,10 @@ const cleanup = await api(`const d=await (await fetch('api/model',{headers:h})).
     remainCustom:(d3.elements??[]).filter(e=>['DiagramType','TagDefinition'].includes(e.type)&&owned(e)
       && !['e-prof-veh','e-st-veh-controller','e-mc-veh-block'].includes(e.ownerId)
       && !['e-prof-veh','e-st-veh-controller','e-mc-veh-block'].includes(e.id)).length,
+    beforePreset:(d.elements??[]).filter(e=>e.ownerId===LIB).length,
     remainPreset:(d3.elements??[]).filter(e=>e.ownerId===LIB).length}`)
 check('清理上一轮残留的自定义图与定义元素',
-  cleanup.errors.length === 0 && cleanup.remainCustom === 0 && cleanup.remainPreset > 0,
+  cleanup.errors.length === 0 && cleanup.remainCustom === 0 && cleanup.remainPreset === cleanup.beforePreset,
   JSON.stringify(cleanup))
 // 混用 API 直驱后必须刷新对齐 baseRevision，否则界面上的写入会撞 Stale baseRevision。
 await page.goto(APP_URL)
@@ -236,7 +236,20 @@ const tabLabels = await page.evaluate(
   `[...document.querySelectorAll('.cust-tabs button')].map(b=>b.textContent.trim()).join('|')`)
 check('定制面板分「扩展图 / 元模型」两段',
   tabLabels.includes('定制图') && tabLabels.includes('元模型'), tabLabels)
-// 预置扩展图库（产品随附的模板）常驻在「扩展图」段，用户自建的图类型才是空态。
+// 空项目可通过定制面板载入预置模板，载入后与用户自建的图类型分开显示。
+if (cleanup.remainPreset === 0) {
+  const loadButton = 'button[data-cust-action="load-presets"]:enabled'
+  check('定制面板提供按需载入入口', await waitFor(page, `!!document.querySelector('${loadButton}')`))
+  await page.evaluate(`document.querySelector('${loadButton}')?.click()`)
+  await waitFor(page, `!!document.querySelector('.cust-badge.preset')`)
+  const undoButton = 'button.tbi[title*="撤销"]:enabled'
+  await waitFor(page, `!!document.querySelector('${undoButton}')`)
+  await page.evaluate(`document.querySelector('${undoButton}')?.click()`)
+  check('撤销载入后恢复载入入口', await waitFor(page,
+    `!document.querySelector('.cust-badge.preset') && !!document.querySelector('${loadButton}')`))
+  await page.evaluate(`document.querySelector('${loadButton}')?.click()`)
+  await waitFor(page, `!!document.querySelector('.cust-badge.preset')`)
+}
 // 两者必须分开：预置模板混进用户自建列表会让「新建图类型」从 17 开始编号。
 const presets = await page.evaluate(`(()=>{
   const heads=[...document.querySelectorAll('.cust-card-head')];

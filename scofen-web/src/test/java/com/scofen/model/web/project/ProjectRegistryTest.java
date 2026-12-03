@@ -49,32 +49,19 @@ class ProjectRegistryTest {
     }
 
     @Test
-    void openingOtherProjectSeedsPackageRootAndNineEmptyDiagrams() {
+    void openingOtherProjectSeedsPackageRootAndStandardDiagramsWithoutPresets() {
         CommandExecutor opened = registry.resolve("project-req");
         assertThat(opened).isNotSameAs(primary);
-        // 项目根 + 通用扩展包（SysML / UML 的元类与构造型）+ 预置扩展图库
-        assertThat(opened.snapshot().elements()).hasSize(1 + ExtensionLibrary.size() + DiagramTypeLibrary.size());
+        assertThat(opened.snapshot().elements()).hasSize(1 + ExtensionLibrary.size());
         assertThat(opened.snapshot().elements().get(0).name()).isEqualTo("需求工程样例");
         assertThat(opened.snapshot().elements().get(0).type()).isEqualTo("Package");
         assertThat(opened.snapshot().elements().get(0).ownerId()).isNull();
         assertThat(opened.snapshot().elements()).extracting(ModelElement::id)
                 .contains(ExtensionLibrary.SYSML_PROFILE_ID, ExtensionLibrary.UML_PROFILE_ID);
         assertThat(opened.snapshot().diagrams()).hasSize(DiagramKind.values().length);
-        // 预置扩展图库是模型里的真实元素：库包 + 16 条定义，挂在项目根下。
         assertThat(opened.snapshot().elements()).extracting(ModelElement::id)
-                .contains(DiagramTypeLibrary.LIBRARY_PACKAGE_ID)
-                .containsAll(DiagramTypeLibrary.presets().stream().map(DiagramTypeLibrary.Preset::id).toList());
-        assertThat(opened.snapshot().elements()).filteredOn(e -> e.id().equals(DiagramTypeLibrary.LIBRARY_PACKAGE_ID))
-                .singleElement().satisfies(pkg -> {
-                    assertThat(pkg.type()).isEqualTo("PACKAGE");
-                    assertThat(pkg.ownerId()).isEqualTo(ProjectRoot.ID);
-                });
-        assertThat(opened.snapshot().elements()).filteredOn(e -> DiagramTypeLibrary.isPresetId(e.id()))
-                .allSatisfy(preset -> {
-                    assertThat(preset.type()).isEqualTo("DIAGRAM_TYPE");
-                    assertThat(preset.ownerId()).isEqualTo(DiagramTypeLibrary.LIBRARY_PACKAGE_ID);
-                    assertThat(preset.properties()).containsKey("custom:baseKind");
-                });
+                .doesNotContain(DiagramTypeLibrary.LIBRARY_PACKAGE_ID)
+                .noneMatch(DiagramTypeLibrary::isPresetId);
         assertThat(registry.isOpened("project-req")).isTrue();
         assertThat(registry.resolve("project-req")).isSameAs(opened);
     }
@@ -86,7 +73,7 @@ class ProjectRegistryTest {
         other.execute("session-1", Command.of("CREATE_ELEMENT", before, "c-1",
                 Map.of("id", "e-isolated", "type", "Package", "name", "只属于这个项目",
                         "ownerId", "model-root", "stereotypes", List.of("package"))));
-        assertThat(other.snapshot().elements()).hasSize(2 + ExtensionLibrary.size() + DiagramTypeLibrary.size());
+        assertThat(other.snapshot().elements()).hasSize(2 + ExtensionLibrary.size());
         assertThat(primary.snapshot().elements()).isEmpty();
         assertThat(primary.revision()).isZero();
     }
@@ -125,6 +112,40 @@ class ProjectRegistryTest {
                 List.of(), List.of(), List.of());
 
         AtomicReference<ModelSnapshot> saved = new AtomicReference<>();
+        CommandExecutor opened = reopenFromSnapshot(legacy, saved);
+
+        assertThat(opened.snapshot().elements()).extracting(ModelElement::id)
+                .contains(ExtensionLibrary.PRIMITIVE_LIBRARY_ID, ExtensionLibrary.VALUE_LIBRARY_ID,
+                        ExtensionLibrary.UNITS_LIBRARY_ID, ExtensionLibrary.STANDARD_PROFILE_ID,
+                        "prim-String", "unit-kilogram", ProjectRoot.ID, ExtensionLibrary.SYSML_PROFILE_ID)
+                .doesNotContain(DiagramTypeLibrary.LIBRARY_PACKAGE_ID)
+                .noneMatch(DiagramTypeLibrary::isPresetId);
+        assertThat(opened.snapshot().elements()).hasSize(1 + ExtensionLibrary.size());
+        assertThat(saved.get()).as("通用库补齐后应重写一次快照").isNotNull();
+        assertThat(saved.get().revision()).isGreaterThan(7L);
+    }
+
+    @Test
+    void reopeningProjectKeepsInstalledPresetAndItsDiagramWithoutFillingTheLibrary() {
+        CommandExecutor original = registry.resolve("project-req");
+        var preset = DiagramTypeLibrary.presets().get(0);
+        original.execute("user", Command.of("CREATE_ELEMENTS", original.revision(), "load-one-preset", Map.of(
+                "elements", List.of(
+                        Map.of("id", DiagramTypeLibrary.LIBRARY_PACKAGE_ID, "type", "Package",
+                                "name", DiagramTypeLibrary.LIBRARY_PACKAGE_NAME, "ownerId", ProjectRoot.ID),
+                        Map.of("id", preset.id(), "type", "DiagramType", "name", "团队系统视图",
+                                "ownerId", DiagramTypeLibrary.LIBRARY_PACKAGE_ID, "properties", preset.properties())))));
+        original.execute("user", Command.of("CREATE_DIAGRAM", original.revision(), "create-team-view", Map.of(
+                "id", "d-team-view", "kind", preset.baseKind(), "name", "团队系统视图",
+                "ownerId", ProjectRoot.ID, "customTypeId", preset.id())));
+
+        ModelSnapshot snapshot = original.snapshot();
+        AtomicReference<ModelSnapshot> saved = new AtomicReference<>();
+        assertThat(reopenFromSnapshot(snapshot, saved).snapshot()).isEqualTo(snapshot);
+        assertThat(saved.get()).isNull();
+    }
+
+    private CommandExecutor reopenFromSnapshot(ModelSnapshot snapshot, AtomicReference<ModelSnapshot> saved) {
         PersistenceService persistence = new PersistenceService() {
             @Override
             public boolean isEnabled() {
@@ -138,7 +159,7 @@ class ProjectRegistryTest {
 
             @Override
             public Optional<ModelSnapshot> loadLatest() {
-                return Optional.of(legacy);
+                return Optional.of(snapshot);
             }
 
             @Override
@@ -159,19 +180,6 @@ class ProjectRegistryTest {
         };
         PatchBroker broker = new PatchBroker(new PatchWebSocketHandler());
         ProjectRegistry persistent = new ProjectRegistry(primary, broker, new WorkspaceDirectory(), factory);
-
-        CommandExecutor opened = persistent.resolve("project-req");
-
-        assertThat(opened.snapshot().elements()).extracting(ModelElement::id)
-                .contains(ExtensionLibrary.PRIMITIVE_LIBRARY_ID, ExtensionLibrary.VALUE_LIBRARY_ID,
-                        ExtensionLibrary.UNITS_LIBRARY_ID, ExtensionLibrary.STANDARD_PROFILE_ID,
-                        "prim-String", "unit-kilogram");
-        // 老快照里的内容不能被覆盖掉。
-        assertThat(opened.snapshot().elements()).extracting(ModelElement::id)
-                .contains(ProjectRoot.ID, ExtensionLibrary.SYSML_PROFILE_ID);
-        // 老快照已有 1 个 Profile，只补缺的那些，数量正好等于「根 + 完整扩展包 + 预置扩展图库」。
-        assertThat(opened.snapshot().elements()).hasSize(1 + ExtensionLibrary.size() + DiagramTypeLibrary.size());
-        assertThat(saved.get()).as("补齐后应重写一次快照").isNotNull();
-        assertThat(saved.get().revision()).isGreaterThan(7L);
+        return persistent.resolve("project-req");
     }
 }

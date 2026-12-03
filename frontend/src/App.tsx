@@ -96,7 +96,7 @@ import TypedTagsEditor from './TypedTagsEditor'
 import CustomizationPanel from './CustomizationPanel'
 import { StylePanel } from './StylePanel'
 import { isExtensionId } from './extensionIds'
-import { isDiagramType, isTagDefinition } from './customTypes'
+import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import {
@@ -1037,7 +1037,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [model, setModel] = useState<ModelSnapshot>(EMPTY_MODEL)
   const [specs, setSpecs] = useState<DiagramSpec[]>([])
   /** 用户定制目录：自定义图类型 + 属性字典；按项目实时解析。 */
-  const [customization, setCustomization] = useState<CustomizationCatalog | null>(null)
+  const [projectCustomization, setProjectCustomization] = useState<{ project: string; value: CustomizationCatalog } | null>(null)
   const [containment, setContainment] = useState<ContainmentSpec | null>(null)
   const [activeDiagramId, setActiveDiagramId] = useState('')
   /** 当前打开的需求表 / 通用表 / 通用矩阵视图；与 activeDiagramId 并存，切回图标签即恢复画布。 */
@@ -1225,6 +1225,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   })
   const [openSpaces, setOpenSpaces] = useState<Set<string>>(() => new Set(['personal', 'team']))
   const [activeProjectId, setActiveProjectId] = useState(() => getProjectId())
+  const customization = projectCustomization?.project === activeProjectId ? projectCustomization.value : null
   const [pendingObjectLink, setPendingObjectLink] = useState<ObjectLink | null>(() => readObjectLink() ?? null)
   const [projectPanel, setProjectPanel] = useState<{ section: ProjectSection; link?: ObjectLink } | null>(null)
   const [requirementImportOpen, setRequirementImportOpen] = useState(false)
@@ -1406,8 +1407,26 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 当前界面上的模型属于哪个项目：revision 只在同一个项目内可比，
    *  跨项目比大小会把新项目的模型当「过期快照」丢掉（切项目后界面停在上一项目）。 */
   const modelProjectRef = useRef(getProjectId())
-  /** 定制目录的签名：定义元素集合变了才重新拉 /api/metamodel/customization。 */
-  const customSigRef = useRef('')
+  // 定制目录随项目与定义元素更新。快照、命令、撤销和协作更新共用这条路径。
+  const customizationProject = modelProjectRef.current === activeProjectId && !noAccessibleProjects ? activeProjectId : null
+  const customizationSignature = useMemo(() => model.elements
+    .filter((element) => isDiagramType(element) || isTagDefinition(element))
+    .map((element) => JSON.stringify([
+      element.id, element.ownerId, element.name,
+      Object.entries(element.properties ?? {}).filter(([key]) => key.startsWith('custom:')).sort(([left], [right]) => left.localeCompare(right)),
+    ]))
+    .sort()
+    .join('\n'), [model.elements])
+  useEffect(() => {
+    if (!customizationProject || getProjectId() !== customizationProject) return
+    let disposed = false
+    void getCustomization().then((value) => {
+      if (!disposed && getProjectId() === customizationProject) {
+        setProjectCustomization({ project: customizationProject, value })
+      }
+    }).catch(() => undefined)
+    return () => { disposed = true }
+  }, [customizationProject, customizationSignature])
   /** WS Patch 合并窗口：远端连续命令只触发一次全量刷新。 */
   const patchTimer = useRef(0)
   /** 合并窗口里待刷新的最高 revision：自己的命令回声先于 HTTP 响应到达时会排一次
@@ -1753,8 +1772,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const loadCatalogs = useCallback(async (): Promise<boolean> => {
     const results = await Promise.allSettled([
       getDiagrams().then(setSpecs),
-      // 用户定制目录依赖项目快照，加载失败只降级为空（无自定义图），不让应用连不上。
-      getCustomization().then(setCustomization).catch(() => setCustomization(null)),
       getRelationships().then(setRelationCatalog),
       getContainment().then(setContainment),
       getProperties().then(setPropCatalog),
@@ -2096,6 +2113,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ),
     [model.elements, extensionElementIds],
   )
+  const hiddenPresetTreeIds = useMemo(() => legacyPresetTreeIds(model), [model])
   const extensionElementById = useMemo(
     () => new Map(extensionElements.map((element) => [element.id, element])),
     [extensionElements],
@@ -2453,7 +2471,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const hits = new Set<string>()
     // 隔离内容不参与项目模型筛选：扩展包只在自己的虚拟分组里浏览。
     for (const element of projectElements) {
-      if (nameMatches(element.name, needle)) {
+      if (!hiddenPresetTreeIds.has(element.id) && nameMatches(element.name, needle)) {
         hits.add(element.id)
       }
     }
@@ -2482,7 +2500,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       hits.add(EXTENSION_GROUP_ID)
     }
     return hits
-  }, [treeFilter, projectElements, model.diagrams, elementById, extensionElements, extensionElementById])
+  }, [treeFilter, projectElements, hiddenPresetTreeIds, model.diagrams, elementById, extensionElements, extensionElementById])
 
   /** 图表视图：按图类型分组，和工具箱的九图语义一致。 */
   const diagramsByKind = useMemo(() => {
@@ -4335,7 +4353,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         revisionRef.current = patch.revision
         say('已应用 rev {revision} · {count} 个对象受影响 · 校验：{delta}', { revision: patch.revision, count: patch.affectedIds.length, delta: patch.validationDelta })
         await applyLocalPatch(patch, baseRevision)
-        syncCustomizationCatalog()
         return true
       } catch (error) {
         say('操作失败：{error}', { error: errorMessage(error) })
@@ -4348,39 +4365,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const runCommand = async (type: string, payload: Record<string, unknown>): Promise<boolean> =>
     runCommandDeferred(type, () => payload)
-
-  /**
-   * 定制目录（自定义图类型）跟着模型走：定义元素增删**或改属性**后要重新拉一次，
-   * 否则「新建图」下拉还停在旧列表上、工具箱也还按旧白名单铺组件。
-   *
-   * <p>签名必须覆盖属性：只比对 id + 名字的话，改了白名单不会触发刷新，
-   * 界面上「勾了没生效」。</p>
-   *
-   * <p>只在签名变化时才发请求：拖拽节点这类高频命令不会带上定制目录的往返。</p>
-   */
-  const customCatalogSig = (elements: ModelElement[]): string =>
-    elements
-      .filter((element) => isDiagramType(element) || isTagDefinition(element))
-      .map((element) => {
-        const props = element.properties ?? {}
-        const relevant = Object.entries(props)
-          .filter(([key]) => key.startsWith('custom:'))
-          .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-          .sort()
-          .join('|')
-        return `${element.id}:${element.name}:${relevant}`
-      })
-      .sort()
-      .join(',')
-
-  const syncCustomizationCatalog = () => {
-    const signature = customCatalogSig(modelRef.current.elements)
-    if (signature === customSigRef.current) {
-      return
-    }
-    customSigRef.current = signature
-    void getCustomization().then(setCustomization).catch(() => undefined)
-  }
 
   // ── 图形样式：三处写入都走命令（服务端权威 / 可撤销 / WS Patch 广播） ──
   /** 当前图上被选中元素对应的记法 id：多选时一次批量命令写完，一步撤销。 */
@@ -7050,10 +7034,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
 
     function pushElement(element: ModelElement, depth: number): void {
-      if (!keep(element.id) || path.has(element.id) || emitted.has(element.id)) {
+      if (hiddenPresetTreeIds.has(element.id) || !keep(element.id) || path.has(element.id) || emitted.has(element.id)) {
         return
       }
-      const kids = childrenByOwner.get(element.id) ?? []
+      const children = childrenByOwner.get(element.id) ?? []
+      const kids = hiddenPresetTreeIds.size ? children.filter(child => !hiddenPresetTreeIds.has(child.id)) : children
       const diagrams = diagramsByOwner.get(element.id) ?? []
       const relationItems = relationsByOwner.get(element.id)
       const open = isOpen(element.id)
@@ -7113,7 +7098,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return rows
   }, [
     childrenByOwner, collapsedRelationGroups, diagramMembersByDiagram, diagramsByOwner, expanded,
-    extensionChildrenByOwner, extensionElements, extensionRoots, relationsByOwner, rootNodes, selectedDiagramId,
+    extensionChildrenByOwner, extensionElements, extensionRoots, hiddenPresetTreeIds, relationsByOwner, rootNodes, selectedDiagramId,
     selectedId, selectedRelationId, showExtensions, treeDropTarget, treeFilterHits, treeElementSelectionId,
   ])
   // 定位大行号时按这份最新行表算 scrollTop（revealInTree 的定时器闭包读 ref，不读旧渲染）。
@@ -7224,6 +7209,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return normalized.includes(normalizedNeedle) ? 40 : 0
     }
     for (const element of projectElements) {
+      if (hiddenPresetTreeIds.has(element.id)) continue
       const score = fieldScore(element.name)
       if (score > 0) {
         results.push({ kind: 'element', id: element.id, name: element.name, sub: typeLabel(element.type), score })
@@ -7256,7 +7242,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     results.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
     return results.slice(0, SEARCH_MAX_RESULTS)
-  }, [searchNeedle, projectElements, model.diagrams, model.relationships, elementById, typeLabel, diagramLabel, relationLabel])
+  }, [searchNeedle, projectElements, hiddenPresetTreeIds, model.diagrams, model.relationships, elementById, typeLabel, diagramLabel, relationLabel])
 
   // 结果集变化时把高亮行收回到第一条，避免停留在越界下标。
   useEffect(() => {

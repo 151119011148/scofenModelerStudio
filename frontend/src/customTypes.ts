@@ -1,4 +1,4 @@
-import type { ModelElement } from './types'
+import type { ModelElement, ModelSnapshot } from './types'
 
 /**
  * 用户定制对象（自定义图类型 / 构造型 / 标签定义）的类型判定与属性读取。
@@ -11,6 +11,9 @@ import type { ModelElement } from './types'
 /** 定制属性键前缀，与服务端 {@code Customization.PREFIX} 一致。 */
 export const CUSTOM_PREFIX = 'custom:'
 
+const PRESET_LIBRARY_ID = 'e-pkg-diagram-type-library'
+const LEGACY_PRESET_LIBRARY_DOC = '预置扩展图模板库：可在「定制」页签中改名、改白名单或删除。'
+
 function matches(element: ModelElement, ...names: string[]): boolean {
   const type = (element.type ?? '').toLowerCase()
   return names.some((name) => name.toLowerCase() === type)
@@ -19,6 +22,28 @@ function matches(element: ModelElement, ...names: string[]): boolean {
 /** 自定义图类型定义元素。 */
 export function isDiagramType(element: ModelElement): boolean {
   return matches(element, 'DIAGRAM_TYPE', 'DiagramType')
+}
+
+/** Hide the old automatically inserted template package from project navigation. */
+export function legacyPresetTreeIds({ elements, diagrams, notations, relationships }: ModelSnapshot): ReadonlySet<string> {
+  const hidden = new Set<string>()
+  // The retired seeder wrote this documentation. Packages loaded from the customization panel don't have it.
+  const library = elements.find(element => element.id === PRESET_LIBRARY_ID && matches(element, 'Package')
+    && element.name === '扩展图库' && element.documentation === LEGACY_PRESET_LIBRARY_DOC)
+  if (!library) return hidden
+
+  const children = elements.filter(element => element.ownerId === library.id)
+  if (children.some(element => !isDiagramType(element) || !element.id.startsWith('e-dt-preset-'))) return hidden
+
+  const ids = new Set([library.id, ...children.map(element => element.id)])
+  const owns = (id: string | null) => id !== null && ids.has(id)
+  // Keep the branch visible if it owns model content or is used as a diagram element or relation endpoint.
+  // Diagram.customTypeId references are resolved from the full model and remain available through customization.
+  if (elements.some(element => owns(element.ownerId) && !ids.has(element.id))
+    || diagrams.some(diagram => owns(diagram.ownerId) || diagram.elementIds.some(owns))
+    || notations.some(notation => ids.has(notation.elementId))
+    || relationships.some(relation => ids.has(relation.sourceId) || ids.has(relation.targetId))) return hidden
+  return ids
 }
 
 /** 构造型元素（规范扩展包里的构造型与用户自建的构造型都是它）。 */
