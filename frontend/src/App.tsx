@@ -65,6 +65,8 @@ import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movab
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
 import { RESIZE_HANDLES, resizeShape, type ResizeHandle } from './shapeResize'
+import { SwimlaneGrid } from './SwimlaneGrid'
+import { SWIMLANE_LAYOUTS, swimlaneLayoutOf, type SwimlaneLayout } from './swimlanes'
 import {
   layoutSequence, messageSortStyle, nextMessageOrder, reorderMessages, reorderMessagesTo,
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
@@ -199,6 +201,7 @@ const ZOOM_MAX = 2.5
 const FIT_PADDING = 20
 const PAN_EDGE_PADDING = 36
 type LayoutChoice = StandardLayoutChoice | 'spaced'
+type SwimlaneChange = { layout: SwimlaneLayout; axis?: { id: string; value: 'row' | 'column' } }
 /**
  * 一条 SET_NOTATIONS 携带的记法条数上限。服务端封顶 5000（再多整条命令被拒），
  * 留点余量按图切批：宁可多一次撤销步，也不要大项目一次排布直接失败。
@@ -4015,103 +4018,108 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     fitCanvas()
   }, [activeProjectId, activeDiagramId, activeDiagramObj, activeViewId, viewportSize, fitCanvas])
 
-  /**
-   * 自动排布：只改写记法坐标，元素、关系与图归属一律不碰。
-   * 一条 SET_NOTATIONS 写完整批，撤销一步回到排布前；超过服务端批量上限按图切分多批。
-   */
-  const runAutoLayout = async (strategy: LayoutChoice, scope: LayoutScope) => {
+  /** 图形位置和自动走线一同写入，撤销时还原整张图。 */
+  const runAutoLayout = async (strategy: LayoutChoice, scope: LayoutScope, swimlane?: SwimlaneChange) => {
     if (busyCountRef.current > 0) return
     setLayoutDialog(null)
+    beginBusy()
+    say('正在计算自动排布…')
+    const snapshot = model
     const projectId = activeProjectId
-    let expectedRevision = model.revision
-    const targets = scope === 'diagram' ? (activeDiagramObj ? [activeDiagramObj] : []) : model.diagrams
-    const elementById = new Map(model.elements.map((item) => [item.id, item]))
-    const notationBy = new Map(model.notations.map((item) => [`${item.diagramId}|${item.elementId}`, item]))
-    const batches: Record<string, unknown>[] = []
-    let batch: Record<string, unknown>[] = []
-    let moved = 0
-    let unchanged = 0
-    let immutable = 0
-    for (const diagram of targets) {
-      if (isScheduleDiagram(diagram) || isLayoutImmutable(diagram.kind)) {
-        immutable += 1
-        continue
-      }
-      const elements = diagram.elementIds
-        .map((id) => elementById.get(id))
-        .filter((item): item is ModelElement => item !== undefined)
-      if (elements.length === 0) {
-        continue
-      }
-      const ids = new Set(elements.map((item) => item.id))
-      const sizeOf = (elementId: string) => {
-        const glyph = controlSizeOf(elementById.get(elementId)?.type ?? '')
-        if (glyph) return glyph
-        const notation = notationBy.get(diagram.id + '|' + elementId)
-        return { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
-      }
-      const bounds = { maxX: canvas.maxX, maxY: canvas.maxY }
-      const layoutInput: LayoutInput = {
-        elements,
-        relationships: model.relationships.filter((item) => diagramShowsRelationship(diagram.id, item.id)
-          && ids.has(item.sourceId) && ids.has(item.targetId)),
-        bounds, nodeSize, sizeOf,
-        strategy: strategy === 'spaced' ? undefined : strategy,
-        direction: layoutDirection,
-        nameOrder: layoutNameOrder,
-      }
-      const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
-        const notation = notationBy.get(diagram.id + '|' + element.id)
-        return notation && !shapeVariantOf(element.type, notation.style)
-          ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
-      }))
-      const { input, expand } = fieldStackLayout(layoutInput, stacks)
-      let placements
-      if (strategy === 'spaced') {
-        if (elements.some(element => isPartitionType(element.type))) {
-          immutable += 1
+    const bounds = { maxX: canvas.maxX, maxY: canvas.maxY }
+    let engine: ReturnType<typeof import('./elkLayout').createLayeredLayout> | undefined
+    try {
+      const targets = scope === 'diagram' ? (activeDiagramObj ? [activeDiagramObj] : []) : snapshot.diagrams
+      const diagramStyle = swimlane && activeDiagramObj && swimlane.layout !== swimlaneLayoutOf(activeDiagramObj.style)
+        ? { diagramId: activeDiagramObj.id, style: { swimlaneLayout: swimlane.layout } } : undefined
+      const elementsById = new Map(snapshot.elements.map((item) => [item.id, item]))
+      const notationBy = new Map(snapshot.notations.map((item) => [`${item.diagramId}|${item.elementId}`, item]))
+      const batches: { items: Record<string, unknown>[]; routes: Record<string, unknown>[] }[] = []
+      let batch: typeof batches[number] = { items: [], routes: [] }
+      let moved = 0
+      let routed = 0
+      let skipped = 0
+      for (const diagram of targets) {
+        if (isScheduleDiagram(diagram) || isLayoutImmutable(diagram.kind)) {
+          skipped += 1
           continue
         }
-        const stackHeaders = new Set(stacks.map(stack => stack.header.element.id))
-        const units = spreadDiagram(input.elements.map((element, index) => {
-            const id = element.id
-            const notation = notationBy.get(`${diagram.id}|${id}`)
-            const size = input.sizeOf?.(id) ?? sizeOf(id)
-            const style = notation?.style ?? {}
-            const childCount = childrenByOwner.get(id)?.length ?? 0
-            const fontSize = numberValue(style, 'fontSize', 12)
-            const height = shapeOf(element.type) === 'block' && childCount && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
-              ? Math.max(size.h, METRICS.dividerOffset + 15 + Math.min(childCount, 4) * (Math.max(8, fontSize - 2) + 2))
-              : undefined
-            return { id, x: notation?.x ?? 36 + (index % 3) * 196,
-              y: notation?.y ?? 36 + Math.floor(index / 3) * 128, ...size, height }
-          }), bounds)
-        if (units.length !== input.elements.length || hasLayoutOverlap(units, id => input.sizeOf?.(id) ?? sizeOf(id))) {
-          immutable += 1
+        const elements = diagram.elementIds
+          .map((id) => elementsById.get(id))
+          .filter((item): item is ModelElement => item !== undefined)
+        if (elements.length === 0) continue
+        const ids = new Set(elements.map((item) => item.id))
+        const relationships = snapshot.relationships.filter((item) => diagramShowsRelationship(diagram.id, item.id)
+          && ids.has(item.sourceId) && ids.has(item.targetId))
+        const sizeOf = (elementId: string) => {
+          const glyph = controlSizeOf(elementsById.get(elementId)?.type ?? '')
+          if (glyph) return glyph
+          const notation = notationBy.get(`${diagram.id}|${elementId}`)
+          return { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+        }
+        const originalInput: LayoutInput = {
+          diagramKind: diagram.kind,
+          elements,
+          relationships,
+          bounds,
+          nodeSize,
+          sizeOf,
+          strategy: strategy === 'spaced' ? undefined : strategy,
+          direction: layoutDirection,
+          nameOrder: layoutNameOrder,
+          swimlaneLayout: swimlane?.layout ?? swimlaneLayoutOf(diagram.style),
+          swimlaneColumns: new Set(elements.filter(element => isPartitionType(element.type)
+            && (swimlane?.axis?.id === element.id ? swimlane.axis.value
+              : notationBy.get(`${diagram.id}|${element.id}`)?.style?.swimlaneAxis) === 'column').map(element => element.id)),
+        }
+        const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
+          const notation = notationBy.get(`${diagram.id}|${element.id}`)
+          return notation && !shapeVariantOf(element.type, notation.style)
+            ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
+        }))
+        const { input, expand } = fieldStackLayout(originalInput, stacks)
+        const hasSwimlanes = elements.some((element) => isPartitionType(element.type))
+        if (strategy === 'spaced' && hasSwimlanes) {
+          skipped += 1
           continue
         }
-        placements = expand(units)
-      } else {
         const layered = strategy === 'auto' || strategy === 'layered'
-        const specialized = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input)
-          : layered && diagram.kind === 'uc' ? layoutUseCases(input) : null
-        const units = specialized ?? autoLayout(input).placements
-        if (diagram.kind === 'bdd' && (units.length !== input.elements.length
-          || hasLayoutOverlap(units, id => input.sizeOf?.(id) ?? sizeOf(id)))) {
-          immutable += 1
+        const hierarchy = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input) : null
+        const specialized = hierarchy ?? (layered && diagram.kind === 'uc' ? layoutUseCases(input) : null)
+        if (layered && !specialized && !hasSwimlanes && !engine) {
+          const { createLayeredLayout } = await import('./elkLayout')
+          engine = createLayeredLayout()
+        }
+        const result = layered && !specialized && !hasSwimlanes && engine ? await engine.layout(input) : null
+        const stackHeaders = new Set(stacks.map(stack => stack.header.element.id))
+        const units = strategy === 'spaced' ? spreadDiagram(input.elements.map((element, index) => {
+          const id = element.id
+          const notation = notationBy.get(`${diagram.id}|${id}`)
+          const size = input.sizeOf?.(id) ?? sizeOf(id)
+          const style = notation?.style ?? {}
+          const childCount = childrenByOwner.get(id)?.length ?? 0
+          const fontSize = numberValue(style, 'fontSize', 12)
+          const height = shapeOf(element.type) === 'block' && childCount && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
+            ? Math.max(size.h, METRICS.dividerOffset + 15 + Math.min(childCount, 4) * (Math.max(8, fontSize - 2) + 2))
+            : undefined
+          return { id, x: notation?.x ?? 36 + (index % 3) * 196,
+            y: notation?.y ?? 36 + Math.floor(index / 3) * 128, ...size, height }
+        }), bounds) : specialized ?? result?.placements ?? autoLayout(input).placements
+        if (units.length !== input.elements.length || hasLayoutOverlap(units, (id) => input.sizeOf?.(id) ?? sizeOf(id), hasSwimlanes)) {
+          skipped += 1
           continue
         }
-        placements = expand(units)
-      }
-      if (placements.length !== elements.length) continue
-      const items = placements
-        .flatMap((placement) => {
+        const placements = expand(units)
+
+        const items = placements.flatMap((placement) => {
           const notation = notationBy.get(`${diagram.id}|${placement.elementId}`)
-          const type = elementById.get(placement.elementId)?.type ?? ''
+          const type = elementsById.get(placement.elementId)?.type ?? ''
           const glyph = controlSizeOf(type)
           const width = glyph?.w ?? (isPartitionType(type) ? placement.w : notation?.width) ?? placement.w
           const height = glyph?.h ?? (isPartitionType(type) ? placement.h : notation?.height) ?? placement.h
-          if (notation && Math.abs(notation.x - placement.x) < 0.01
+          const style = { ...notation?.style,
+            ...(swimlane?.axis?.id === placement.elementId ? { swimlaneAxis: swimlane.axis.value } : {}) }
+          if (swimlane?.axis?.id !== placement.elementId && notation && Math.abs(notation.x - placement.x) < 0.01
             && Math.abs(notation.y - placement.y) < 0.01
             && (width === undefined || Math.abs(notation.width - width) < 0.01)
             && (height === undefined || Math.abs(notation.height - height) < 0.01)) return []
@@ -4122,49 +4130,88 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             y: placement.y,
             ...(width !== undefined ? { width } : {}),
             ...(height !== undefined ? { height } : {}),
-            style: notation?.style ?? {},
+            style,
           }]
         })
-      if (items.length === 0) {
-        unchanged += 1
-        continue
-      }
-      moved += items.length
-      for (const item of items) {
-        if (batch.length >= LAYOUT_BATCH_MAX) {
-          batches.push({ items: batch })
-          batch = []
+
+        let plannedRoutes = result?.routes
+        const routeAfterLayout = ['pkg', 'req', 'act', 'stm'].includes(diagram.kind)
+        if ((stacks.length || hierarchy || routeAfterLayout) && strategy !== 'spaced') {
+          const rawPositions = placements.map((placement) => {
+            const element = elementsById.get(placement.elementId)!
+            const size = sizeOf(element.id)
+            return { element, x: placement.x, y: placement.y, w: placement.w ?? size.w, h: placement.h ?? size.h,
+              style: notationBy.get(`${diagram.id}|${element.id}`)?.style ?? {} }
+          })
+          const positions = compactBddFields(rawPositions, fieldStacks(diagram.kind, rawPositions))
+          const nodes = diagramRoutingNodes(diagram.kind, positions)
+          const byId = new Map(nodes.map((node) => [node.id, node]))
+          const visible = relationships.filter(relation => !isLaneMembershipRelation(relation.type, diagram.kind))
+          const edges = diagramEdgesFor(visible, diagram.id, nodes, diagram.kind)
+            .map(edge => ({ ...edge, cached: stacks.length ? undefined : result?.routes.get(edge.id) }))
+          const routedEdges = routeDiagramEdges(nodes, edges)
+          plannedRoutes = new Map(edges.flatMap((edge) => {
+            const points = routedEdges.get(edge.id)
+            if (!points || points === edge.manual || points.length > 256
+              || points.some(({ x, y }) => x < 0 || y < 0 || x > bounds.maxX || y > bounds.maxY)
+              || !routeClearsObstacles(points, byId.get(edge.sourceId)!, byId.get(edge.targetId)!, nodes)) return []
+            return [[edge.id, points]]
+          }))
         }
-        batch.push(item)
-      }
-    }
-    if (batches.length === 0 && batch.length > 0) {
-      batches.push({ items: batch })
-    }
-    if (batches.length === 0) {
-      say(immutable > 0 && moved === 0 && unchanged === 0
-        ? '这些图的记法由图形自身规则排布（如序列图生命线），自动排布不参与'
-        : '{count} 张图的位置与排布结果一致，未写入', { count: unchanged + immutable })
-      return
-    }
-    fitAfterLayout.current = true
-    for (const payload of batches) {
-      if (modelProjectRef.current !== projectId) return
-      const done = await runCommandDeferred('SET_NOTATIONS', () => {
-        if (revisionRef.current !== expectedRevision) {
-          throw new Error(pick('排布期间模型已更新，请重新排布', 'The model changed during layout. Run layout again.'))
+        const routes = relationships.flatMap<Record<string, unknown>>((relation) => {
+          const before = readLayoutRoute(relation.properties, diagram.id)
+          const points = plannedRoutes?.get(relation.id)
+          const entry = { diagramId: diagram.id, relationId: relation.id }
+          if (!points) return before ? [{ ...entry, remove: true }] : []
+          if (before?.length === points.length && before.every((point, i) =>
+            point.x === points[i].x && point.y === points[i].y)) return []
+          return [{ ...entry, points }]
+        })
+        if (items.length > LAYOUT_BATCH_MAX || routes.length > LAYOUT_BATCH_MAX) {
+          skipped += 1
+          continue
         }
-        return payload
-      })
-      if (!done) {
-        fitAfterLayout.current = false
+        if (batch.items.length + items.length > LAYOUT_BATCH_MAX
+          || batch.routes.length + routes.length > LAYOUT_BATCH_MAX) {
+          batches.push(batch)
+          batch = { items: [], routes: [] }
+        }
+        batch.items.push(...items)
+        batch.routes.push(...routes)
+        moved += items.length
+        routed += routes.length
+      }
+      if (batch.items.length || batch.routes.length || (diagramStyle && skipped === 0)) batches.push(batch)
+      if (batches.length === 0) {
+        say(skipped ? '没有可应用的排布结果 · 跳过 {skipped} 张图' : '图形与连线已符合排布结果', { skipped })
         return
       }
-      expectedRevision = revisionRef.current
+      let expectedRevision = snapshot.revision
+      for (const payload of batches) {
+        if (modelProjectRef.current !== projectId) return
+        fitAfterLayout.current = payload.items.some((item) => item.diagramId === activeDiagramId)
+          || payload.routes.some((item) => item.diagramId === activeDiagramId)
+        const done = await runCommandDeferred('SET_NOTATIONS', () => {
+          if (revisionRef.current !== expectedRevision) {
+            throw new Error(t('排布期间模型已更新，请重新排布'))
+          }
+          return diagramStyle ? { ...payload, diagramStyle } : payload
+        })
+        if (!done) {
+          fitAfterLayout.current = false
+          return
+        }
+        expectedRevision = revisionRef.current
+      }
+      say('自动排布：{count} 个记法已重排 · {routes} 条连线已更新 · 跳过 {skipped} 张图', {
+        count: moved, routes: routed, skipped,
+      })
+    } catch (error) {
+      say('自动排布失败：{error}', { error: errorMessage(error) })
+    } finally {
+      engine?.close()
+      endBusy()
     }
-    say('自动排布：{count} 个记法已重排 · 位置未变 {same} 个元素 · 跳过不可排图 {skipped} 张', {
-      count: moved, same: unchanged, skipped: immutable,
-    })
   }
 
   // 泳道自动归位：打开含活动分区的图时，若泳道仍是默认尺寸（尚未排布），自动跑一次
@@ -4400,13 +4447,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     const ok = await runCommandDeferred('SET_NOTATION_STYLE', () => {
-      const existingShapes = keepShape
-        ? new Map(modelRef.current.notations.map(({ id, style }) => [id, style?.shapeVariant]))
+      const existingStyles = keepShape || replace
+        ? new Map(modelRef.current.notations.map(({ id, style }) => [id, style]))
         : null
       return {
         items: styleTargetIds.map((id) => {
-          const shapeVariant = existingShapes?.get(id)
-          return { notationId: id, style: shapeVariant ? { ...patch, shapeVariant } : patch }
+          const previous = existingStyles?.get(id)
+          return { notationId: id, style: {
+            ...patch,
+            ...(keepShape && previous?.shapeVariant ? { shapeVariant: previous.shapeVariant } : {}),
+            ...(replace && previous?.swimlaneAxis ? { swimlaneAxis: previous.swimlaneAxis } : {}),
+          } }
         }),
         ...(replace ? { replace: true } : {}),
       }
@@ -4441,10 +4492,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const applyFrameStyle = async (patch: StyleMap, replace = false): Promise<void> => {
     if (!activeDiagramObj) return
-    const ok = await runCommand('SET_DIAGRAM_STYLE', {
-      diagramId: activeDiagramObj.id,
-      style: patch,
-      ...(replace ? { replace: true } : {}),
+    const diagramId = activeDiagramObj.id
+    const ok = await runCommandDeferred('SET_DIAGRAM_STYLE', () => {
+      const layout = modelRef.current.diagrams.find(diagram => diagram.id === diagramId)?.style?.swimlaneLayout
+      return { diagramId,
+        style: replace && layout ? { ...patch, swimlaneLayout: layout } : patch,
+        ...(replace ? { replace: true } : {}),
+      }
     })
     if (ok) say('已应用图框样式')
   }
@@ -4955,7 +5009,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       usedNames.add(`${element.ownerId ?? ''}\u0000${name}`)
       const properties = Object.fromEntries(
         Object.entries(element.properties ?? {})
-          .filter(([key]) => !key.startsWith('route:'))
+          .filter(([key]) => !key.startsWith('route:') && !key.startsWith('autoRoute:'))
           .map(([key, value]) => [key, remap(value)]),
       )
       return {
@@ -4999,7 +5053,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         stereotypes: relation.stereotypes,
         properties: Object.fromEntries(
           Object.entries(relation.properties ?? {})
-            .filter(([key]) => !key.startsWith('route:'))
+            .filter(([key]) => !key.startsWith('route:') && !key.startsWith('autoRoute:'))
             .map(([key, value]) => [key, remap(value)]),
         ),
       }))
@@ -7507,13 +7561,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const nodeActions = useRef({ handlePointerDown, openMenu })
   useLayoutEffect(() => { nodeActions.current = { handlePointerDown, openMenu } })
+  const laneLayout = activeDiagramKind === 'act' ? swimlaneLayoutOf(activeDiagramObj?.style) : undefined
+  const activityLanes = laneLayout ? basePositions.filter(({ element }) => isPartitionType(element.type)) : []
+  const selectedLane = laneLayout === 'grid' && activityLanes.find(({ element }) => element.id === selectedId
+    && !activityLanes.some(lane => lane.element.id === element.ownerId))
+  const canSetColumn = selectedLane && activityLanes.some(({ element, style }) => element.id !== selectedLane.element.id
+    && style.swimlaneAxis !== 'column' && !activityLanes.some(lane => lane.element.id === element.ownerId))
   const renderNode = useCallback<CanvasNodeRenderer>((position, selected, multiSelected, isLinkSource, dragging, namePlacement) =>
-    renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById }, namePlacement, {
+    renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, swimlaneLayout: laneLayout }, namePlacement, {
       selected, multiSelected, isLinkSource, dragging,
       onDown: (event, element, x, y) => nodeActions.current.handlePointerDown(event, element, x, y),
       onMenu: (event, id) => nodeActions.current.openMenu(event, { kind: 'element', id }),
     }),
-  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale])
+  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale, laneLayout])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
@@ -8405,7 +8465,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <button
               type="button"
               className="tbi wide"
-              title={t('自动排布：按关系语义重排当前图的节点坐标')}
+              title={t('自动排布')}
               disabled={!canEdit || busy || model.diagrams.length === 0}
               onClick={() => setLayoutDialog(activeDiagramObj ? 'diagram' : 'all')}
             >{t('排布')}</button>
@@ -9848,6 +9908,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   relation: activeSeqTool ? pick(activeSeqTool.label, activeSeqTool.labelEn) : relationLabel(relationTool),
                 })}</span>}
               </span>
+              {laneLayout && activityLanes.length > 0 && <>
+                <select className="dt-frame-toggle" aria-label={pick('泳道布局', 'Swimlane layout')} value={laneLayout}
+                  disabled={!canEdit || busy || Boolean(legendKey)}
+                  onChange={event => void runAutoLayout('auto', 'diagram', { layout: event.target.value as SwimlaneLayout })}>
+                  {SWIMLANE_LAYOUTS.map(mode => <option key={mode} value={mode}>{mode === 'vertical'
+                    ? pick('纵向泳道', 'Vertical swimlanes') : mode === 'horizontal'
+                      ? pick('横向泳道', 'Horizontal swimlanes') : pick('网格泳道', 'Swimlane grid')}</option>)}
+                </select>
+                {selectedLane && <select className="dt-frame-toggle" aria-label={pick('泳道分区轴', 'Swimlane axis')}
+                  value={selectedLane.style.swimlaneAxis === 'column' ? 'column' : 'row'} disabled={!canEdit || busy || Boolean(legendKey)}
+                  onChange={event => void runAutoLayout('auto', 'diagram', { layout: 'grid',
+                    axis: { id: selectedLane.element.id, value: event.target.value as 'row' | 'column' } })}>
+                  <option value="row">{pick('行分区', 'Row partition')}</option>
+                  <option value="column" disabled={!canSetColumn && selectedLane.style.swimlaneAxis !== 'column'}>{pick('列分区', 'Column partition')}</option>
+                </select>}
+              </>}
               <button type="button" className={`dt-frame-toggle${legendKey ? ' active' : ''}`}
                 aria-expanded={legendOpen} aria-controls="diagram-legend"
                 disabled={!activeDiagramObj || legendEntries.size === 0}
@@ -10003,6 +10079,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 isLinkSource={relationSource === id} dragging={moving?.elementId === id}
                 interfaceNamePlacement={interfaceNamePlacements.get(id) ?? 'below'} />
             })}
+            {laneLayout === 'grid' && <SwimlaneGrid positions={positions.filter(({ element }) => passesLegend(element.id))} />}
             {seqLayout?.activations.filter(activation => passesLegend(activation.lifelineId)).map(renderSeqActivation)}
             {seqDrag?.moved && seqLayout?.messages[seqDrag.targetIndex] && (
               <g className="seq-drop-marker" pointerEvents="none">
@@ -10894,7 +10971,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               <span className="mark" aria-hidden="true">▦</span>
               {t('自动排布')}
             </h2>
-            <p className="modal-sub">{t('按关系语义重排节点坐标：需求置顶、泛化向上、同父聚簇、少交叉')}</p>
             <label className="field">
               <span>{t('范围')}</span>
               <select
@@ -10911,23 +10987,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 value={layoutStrategy}
                 onChange={(event) => setLayoutStrategy(event.target.value as LayoutChoice)}
               >
-                <option value="auto">{t('自动：逐图打分挑一种')}</option>
-                <option value="layered">{t('分层：需求置顶、泛化向上，层内同父聚簇')}</option>
+                <option value="auto">{t('自动：减少连线交叉并选择方向')}</option>
+                <option value="layered">{t('分层：按关系层次和指定方向排布')}</option>
                 <option value="hubbed">{t('枢纽：中心节点贴边，其余按簇分块')}</option>
                 <option value="grouped">{t('分组：按父子归属成块，适合结构图')}</option>
                 <option value="spaced">{t('拉开间距：保留现有行列和分组')}</option>
               </select>
             </label>
             <label className="field">
-              <span>{t('方向（华望类图布局）')}</span>
+              <span>{t('排布方向')}</span>
               <select
                 value={layoutDirection}
                 disabled={layoutStrategy === 'spaced'}
                 onChange={(event) => setLayoutDirection(event.target.value as LayoutDirection)}
               >
-                <option value="auto">{t('自动：按图面比例挑一个方向')}</option>
-                <option value="down">{t('向下：层自上而下，层间距 50')}</option>
-                <option value="right">{t('向右：层自左而右，层间距 50')}</option>
+                <option value="auto">{t('自动')}</option>
+                <option value="down">{t('向下')}</option>
+                <option value="right">{t('向右')}</option>
+                <option value="up">{t('向上')}</option>
+                <option value="left">{t('向左')}</option>
               </select>
             </label>
             <label className="field">
@@ -10937,13 +11015,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 disabled={layoutStrategy === 'spaced'}
                 onChange={(event) => setLayoutNameOrder(event.target.value as LayoutNameOrder)}
               >
-                <option value="none">{t('默认：减少交叉并让同父聚簇')}</option>
+                <option value="none">{t('默认：优先减少交叉')}</option>
                 <option value="asc">{t('名称正序')}</option>
                 <option value="desc">{t('名称倒序')}</option>
               </select>
             </label>
             <p className="hint">
-              {t('只改写记法坐标：元素、关系与归属不变。整批一次写入，撤销一步即可回到排布前；序列图等由图形自身规则排布的图不参与。')}
+              {t('排布会调整图形位置和自动连线，保留手动走线。序列图按生命线和消息顺序排布。')}
             </p>
             <div className="modal-actions">
               <button type="button" onClick={() => setLayoutDialog(null)}>{t('取消')}</button>

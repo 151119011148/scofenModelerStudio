@@ -358,7 +358,7 @@ export function frameGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNod
 export function swimlaneGlyph(
   box: GlyphBox,
   style?: Partial<GlyphStyle>,
-  parts?: { headerFill: string; bodyFill: string; headerHeight: number },
+  parts?: { headerFill: string; bodyFill: string; headerHeight: number; side?: boolean },
 ): ReactNode {
   const s = st(style)
   const { x, y, w, h } = box
@@ -367,7 +367,7 @@ export function swimlaneGlyph(
     <g>
       <rect x={x} y={y} width={w} height={h}
         fill={parts?.bodyFill ?? s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
-      <rect x={x} y={y} width={w} height={headerH}
+      <rect x={x} y={y} width={parts?.side ? Math.min(w, headerH) : w} height={parts?.side ? h : Math.min(h, headerH)}
         fill={parts?.headerFill ?? '#e8eef9'} stroke={s.stroke} strokeWidth={s.strokeWidth} />
     </g>
   )

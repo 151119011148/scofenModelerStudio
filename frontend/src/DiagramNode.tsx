@@ -8,6 +8,7 @@ import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
 import { t } from './i18n'
 import { bddFieldText } from './fieldStacks'
+import { isGridColumn, SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
 
 interface NodeContext {
   codeOf: (type: string) => string
@@ -16,6 +17,7 @@ interface NodeContext {
   childrenByOwner: ReadonlyMap<string, ModelElement[]>
   elementById: ReadonlyMap<string, ModelElement>
   paint?: (fill: string) => string
+  swimlaneLayout?: SwimlaneLayout
 }
 
 interface NodeInteraction {
@@ -31,7 +33,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 export function renderDiagramNode(
   { element, x, y, w, h, style, compartments, compartmentRow }: CanvasPosition,
-  { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint }: NodeContext,
+  { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
   { selected, multiSelected, isLinkSource, dragging, onDown, onMenu }: NodeInteraction = {},
 ) {
@@ -184,9 +186,20 @@ export function renderDiagramNode(
     case 'swimlane': {
       const headerFill = isLinkSource ? '#d8efe9' : selected ? '#dbe7fb' : '#e8eef9'
       const bodyFill = isLinkSource ? '#f2fbf8' : selected ? '#f3f7fe' : colorOr(style, 'fill', '#fafdff')
-      shapeSvg = swimlaneGlyph({ x: bx, y: by, w: bw, h: bh },
-        { fill: bodyFill, stroke, strokeWidth: strokeW },
-        { headerFill, bodyFill, headerHeight: SWIMLANE_HEADER })
+      const side = swimlaneLayout === 'horizontal' || (swimlaneLayout === 'grid' && !isGridColumn(style, bh))
+      const headerWidth = side ? Math.min(bw, SWIMLANE_SIDE_HEADER) : bw
+      const headerHeight = side ? bh : Math.min(bh, SWIMLANE_HEADER)
+      const labelSize = Math.min(fontSize, headerHeight * 0.66)
+      const lines = wrapLabel(element.name, Math.max(1, headerWidth - 12), labelSize, side ? 3 : 1)
+      shapeSvg = <g data-swimlane-header={side ? 'side' : 'top'}>
+        <title>{element.name}</title>
+        {swimlaneGlyph({ x: bx, y: by, w: bw, h: bh }, { fill: bodyFill, stroke, strokeWidth: strokeW },
+          { headerFill, bodyFill, headerHeight: side ? SWIMLANE_SIDE_HEADER : SWIMLANE_HEADER, side })}
+        {lines.map((line, index) => <text key={index} x={bx + headerWidth / 2}
+          y={by + headerHeight / 2 + (index - (lines.length - 1) / 2) * (labelSize + 2)}
+          dominantBaseline="central" textAnchor="middle" className="node-name"
+          style={{ ...nameTextStyle, fontSize: labelSize }} pointerEvents="none">{line}</text>)}
+      </g>
       break
     }
     case 'lifeline': {

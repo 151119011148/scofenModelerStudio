@@ -333,15 +333,21 @@ class ModelEditingTest {
     @Test
     void batchLayoutWritesEveryNotationInOneRevisionAndUndoesInOneStep() {
         seedTree();
+        cmd("UPDATE_PROPERTY", Map.of("id", "rel", "key", "route:d-ibd", "value",
+                List.of(Map.of("x", 100.0, "y", 140.0), Map.of("x", 100.0, "y", 240.0))));
+        var original = executor.snapshot().relationships().get(0);
         double originalPartX = notation("d-ibd", "part").x();
         long revisionBefore = executor.revision();
+        var points = List.of(Map.of("x", 704.0, "y", 384.0), Map.of("x", 704.0, "y", 460.0));
 
         Patch patch = cmd("SET_NOTATIONS", Map.of("items", List.of(
                 Map.of("diagramId", "d-ibd", "elementId", "part", "x", 620.0, "y", 300.0),
-                Map.of("diagramId", "d-ibd", "elementId", "port", "x", 620.0, "y", 460.0))));
+                Map.of("diagramId", "d-ibd", "elementId", "port", "x", 620.0, "y", 460.0)),
+                "routes", List.of(Map.of("diagramId", "d-ibd", "relationId", "rel", "points", points))));
 
         assertThat(notation("d-ibd", "part").x()).isEqualTo(620.0);
         assertThat(notation("d-ibd", "port").y()).isEqualTo(460.0);
+        assertThat(executor.snapshot().relationships()).containsExactly(original.withProperty("autoRoute:d-ibd", points));
         // 文档范围比视口宽：排布展开后不再被 480×340 拉回左上角叠成一团。
         assertThat(notation("d-ibd", "part").x()).isGreaterThan(480.0);
         // 逐节点发 MOVE_NOTATION 会留下两条 revision，撤销要点两次；批量命令只走一步。
@@ -351,11 +357,33 @@ class ModelEditingTest {
 
         executor.undo(SESSION);
         assertThat(notation("d-ibd", "part").x()).isEqualTo(originalPartX);
+        assertThat(executor.snapshot().relationships()).containsExactly(original);
         assertThat(executor.revision()).isEqualTo(revisionBefore + 2);
 
         executor.redo(SESSION);
         assertThat(notation("d-ibd", "part").x()).isEqualTo(620.0);
         assertThat(notation("d-ibd", "port").y()).isEqualTo(460.0);
+        assertThat(executor.snapshot().relationships()).containsExactly(original.withProperty("autoRoute:d-ibd", points));
+    }
+
+    @Test
+    void layoutRestoresDiagramModePartitionAxisAndGeometryTogether() {
+        seedTree();
+        Notation original = notation("d-ibd", "part");
+        cmd("SET_NOTATIONS", Map.of(
+                "items", List.of(Map.of("diagramId", "d-ibd", "elementId", "part", "x", 84, "y", 64,
+                        "style", Map.of("swimlaneAxis", "column"))),
+                "diagramStyle", Map.of("diagramId", "d-ibd", "style", Map.of("swimlaneLayout", "grid"))));
+        assertThat(executor.snapshot().diagrams().get(0).style()).containsEntry("swimlaneLayout", "grid");
+        assertThat(notation("d-ibd", "part").style()).containsEntry("swimlaneAxis", "column");
+
+        executor.undo(SESSION);
+        assertThat(notation("d-ibd", "part")).isEqualTo(original);
+        assertThat(executor.snapshot().diagrams().get(0).style()).doesNotContainKey("swimlaneLayout");
+
+        executor.redo(SESSION);
+        assertThat(executor.snapshot().diagrams().get(0).style()).containsEntry("swimlaneLayout", "grid");
+        assertThat(notation("d-ibd", "part").x()).isEqualTo(84);
     }
 
     @Test

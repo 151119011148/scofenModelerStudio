@@ -1109,7 +1109,17 @@ public final class ValidationEngine {
      */
     private static void assertSetNotations(Command cmd, InMemoryModelRepository repository) {
         List<Map<String, Object>> items = cmd.mapList("items");
-        if (items.isEmpty() && cmd.strList("removeIds").isEmpty()) {
+        List<Map<String, Object>> routes = cmd.mapList("routes");
+        Object layout = cmd.payload().get("diagramStyle");
+        if (layout != null) {
+            if (!(layout instanceof Map<?, ?> patch) || !(patch.get("diagramId") instanceof String diagramId)) {
+                throw new ValidationException("Missing diagram id for layout style");
+            }
+            repository.findDiagram(diagramId)
+                    .orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+            assertStylePatch(patch.get("style"));
+        }
+        if (items.isEmpty() && routes.isEmpty() && cmd.strList("removeIds").isEmpty() && layout == null) {
             throw new ValidationException("Nothing to lay out");
         }
         if (items.size() > NOTATION_BATCH_MAX) {
@@ -1134,6 +1144,44 @@ public final class ValidationEngine {
             assertOptionalSize(row, "width");
             assertOptionalSize(row, "height");
             if (row.containsKey("style")) assertStylePatch(row.get("style"));
+        }
+        if (routes.size() > NOTATION_BATCH_MAX) {
+            throw new ValidationException("Too many routes in one command: " + routes.size());
+        }
+        Set<List<String>> seenRoutes = new HashSet<>();
+        for (Map<String, Object> row : routes) {
+            String diagramId = rowString(row, "diagramId");
+            String relationId = rowString(row, "relationId");
+            require(diagramId, "diagramId");
+            require(relationId, "relationId");
+            if (!seenRoutes.add(List.of(diagramId, relationId))) {
+                throw new ValidationException("Duplicate route in batch: " + relationId);
+            }
+            Diagram diagram = repository.findDiagram(diagramId)
+                    .orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+            var relation = repository.findRelationship(relationId)
+                    .orElseThrow(() -> new ValidationException("Unknown relationship: " + relationId));
+            if (!diagram.elementIds().contains(relation.sourceId())
+                    || !diagram.elementIds().contains(relation.targetId())) {
+                throw new ValidationException("Relationship " + relationId + " is not on diagram " + diagramId);
+            }
+            if (!Boolean.TRUE.equals(row.get("remove"))) {
+                assertLayoutRoute(row.get("points"));
+            }
+        }
+    }
+
+    private static void assertLayoutRoute(Object value) {
+        if (!(value instanceof List<?> points) || points.size() < 2 || points.size() > 256) {
+            throw new ValidationException("Invalid automatic route");
+        }
+        for (Object item : points) {
+            if (!(item instanceof Map<?, ?> point)
+                    || !(point.get("x") instanceof Number x)
+                    || !(point.get("y") instanceof Number y)) {
+                throw new ValidationException("Invalid automatic route point");
+            }
+            assertPosition(x.doubleValue(), y.doubleValue());
         }
     }
 

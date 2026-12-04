@@ -13,6 +13,7 @@ const source = await build({
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
       export { layoutBddHierarchy } from './bddLayout'
+      export { autoLayout, diagramLayoutEdges } from './layout'
       export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
@@ -20,10 +21,59 @@ const source = await build({
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
   diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
+  autoLayout, diagramLayoutEdges,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
 const box = (id, x, y, w = 188, h = 78) => ({ id, rect: { x, y, w, h }, avoid: true })
+
+test('package routing detours around standalone package symbols and keeps container interiors usable', () => {
+  const place = (id, x, y = 50, w = 110, h = 80, ownerId = null) =>
+    ({ element: { id, ownerId, name: id, type: 'Package' }, x, y, w, h, style: {} })
+  const positions = [place('client', 20), { ...place('integration', 220), style: { shapeVariant: 'container' } }, place('supplier', 440),
+    place('container', 20, 300, 340, 230), place('nested', 66, 360, 95, 80, 'container')]
+  const nodes = diagramRoutingNodes('pkg', positions)
+  assert.equal(nodes.find(node => node.id === 'container').avoid, false)
+  assert.equal(nodes.find(node => node.id === 'integration').avoid, true)
+  const crossing = [{ x: 130, y: 90 }, { x: 440, y: 90 }]
+  const edges = [{ id: 'dependency', sourceId: 'client', targetId: 'supplier', cached: crossing }]
+  const planned = routeDiagramEdges(nodes, edges)
+  assert.notDeepEqual(planned.get('dependency'), crossing)
+  assert.deepEqual(applyManualRoutes({ nodes, edges: [{ ...edges[0], manual: crossing }] }, planned)
+    .get('dependency'), planned.get('dependency'))
+})
+
+test('package and requirement ranking distinguish ownership from dependency and trace arrows', () => {
+  const elements = ['group', 'parent', 'child', 'proof'].map((id, index) => ({
+    id, name: id, type: ['Package', 'Requirement', 'Requirement', 'TestCase'][index], ownerId: id === 'parent' ? 'group' : null,
+  }))
+  const relationships = [
+    { id: 'derive', type: 'deriveReqt', sourceId: 'child', targetId: 'parent' },
+    { id: 'verify', type: 'verify', sourceId: 'proof', targetId: 'child' },
+  ]
+  const pairs = diagramLayoutEdges({ diagramKind: 'req', elements, relationships }).map(({ from, to }) => [from, to])
+  assert.deepEqual(pairs, [['parent', 'child'], ['child', 'proof'], ['group', 'parent']])
+})
+
+test('activity retry loops preserve forward order across swimlanes', () => {
+  const elements = [
+    { id: 'one', type: 'ActivityPartition', name: 'Zulu Lane' },
+    { id: 'two', type: 'ActivityPartition', name: 'Alpha Lane' },
+    { id: 'start', type: 'InitialNode', name: 'Start', ownerId: 'one' },
+    { id: 'request', type: 'Action', name: 'Zulu request', ownerId: 'one' },
+    { id: 'approve', type: 'Action', name: 'Alpha approve', ownerId: 'two' },
+    { id: 'done', type: 'ActivityFinalNode', name: 'Done', ownerId: 'one' },
+  ]
+  const relationships = [['start', 'request'], ['request', 'approve'], ['approve', 'request'], ['approve', 'done']]
+    .map(([sourceId, targetId]) => ({ type: 'controlFlow', sourceId, targetId }))
+  const { placements } = autoLayout({ diagramKind: 'act', elements, relationships, bounds: { maxX: 1200, maxY: 1200 },
+    nodeSize: { width: 160, height: 80 } })
+  const byId = new Map(placements.map(item => [item.elementId, item]))
+  assert.ok(byId.get('start').y < byId.get('request').y && byId.get('request').y < byId.get('approve').y
+    && byId.get('approve').y < byId.get('done').y)
+  assert.ok(byId.get('approve').x > byId.get('two').x)
+  assert.ok(byId.get('one').x < byId.get('two').x)
+})
 
 test('BDD field groups fit a shared outline and keep their original notation coordinates', () => {
   const position = (id, type, y, h, ownerId = null) => ({

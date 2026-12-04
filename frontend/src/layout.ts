@@ -17,12 +17,14 @@
 
 import type { ModelElement, Relationship } from './types'
 import { isPartitionType, SWIMLANE_HEADER } from './notation'
+import { normalizeTypeName } from './customTypes'
+import { SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
 
 export type LayoutStrategy = 'layered' | 'grouped' | 'hubbed' | 'swimlane'
 export type LayoutChoice = LayoutStrategy | 'auto'
 export type LayoutAxis = 'right' | 'down'
 /** 华望 elk.layered 的显式方向：auto 仍由打分选，其余锁定一个方向。 */
-export type LayoutDirection = 'auto' | LayoutAxis
+export type LayoutDirection = 'auto' | LayoutAxis | 'left' | 'up'
 /** 华望「类图布局」菜单里的按名称次序选项。 */
 export type LayoutNameOrder = 'none' | 'asc' | 'desc'
 
@@ -36,6 +38,7 @@ export interface Placement {
 }
 
 export interface LayoutInput {
+  diagramKind?: string
   /** 图上的元素；顺序无关，内部按名称取稳定次序。 */
   elements: ModelElement[]
   /** 全部关系，只取两端都在这张图上的那些。 */
@@ -50,6 +53,8 @@ export interface LayoutInput {
   direction?: LayoutDirection
   /** 华望名称次序：指定后层内按名称排序，不再按中位数重心。 */
   nameOrder?: LayoutNameOrder
+  swimlaneLayout?: SwimlaneLayout
+  swimlaneColumns?: ReadonlySet<string>
 }
 
 export interface LayoutResult {
@@ -90,8 +95,8 @@ const GAP_MINOR = 24
 const GROUP_GAP = 56
 /** 图面指标（交叉、重叠）是 O(n²)；超过这个规模只按几何量取舍，避免全项目排布卡住界面。 */
 const METRIC_MAX = 900
-/** 候选包围盒的目标比例与画布视口一致：越接近，越少缩放平移就能看全。 */
-const TARGET_ASPECT = 640 / 420
+/** 备用布局优先横向均衡铺开。 */
+const TARGET_ASPECT = 1.5
 /** 序列图的记法归生命线自己排（表头 + 生命线），自动排布不动它。 */
 export const LAYOUT_IMMUTABLE_KINDS: string[] = ['seq']
 
@@ -104,6 +109,7 @@ interface LayoutNode {
   clusterKey: string
   w: number
   h: number
+  entry: boolean
 }
 
 /**
@@ -118,6 +124,7 @@ interface LayoutEdge {
   /** 关系类型（小写归一），泳道排布据此识别 partition 归属。 */
   type: string
   tier: 0 | 1 | 2
+  relation?: Relationship
 }
 
 interface Graph {
@@ -125,6 +132,8 @@ interface Graph {
   byId: Map<string, LayoutNode>
   edges: LayoutEdge[]
   childrenOf: Map<string, string[]>
+  behavior: boolean
+  nameOrder: LayoutNameOrder
 }
 
 interface Slot {
@@ -145,7 +154,15 @@ export function autoLayout(input: LayoutInput): LayoutResult {
   // 图上只要有活动分区（泳道），泳道排布就是唯一正确形态：
   // 分层 / 枢纽 / 分组都会把泳道打散成普通盒子、动作也不在泳道内，故直接短路。
   if (graph.nodes.some((node) => isPartitionType(node.type))) {
-    return layoutSwimlane(graph, input.bounds)
+    if (input.swimlaneLayout === 'grid') return layoutSwimlane(graph, input.bounds, SWIMLANE_HEADER, input.swimlaneColumns ?? new Set())
+    if (input.swimlaneLayout !== 'horizontal') return layoutSwimlane(graph, input.bounds)
+    const nodes = graph.nodes.map(node => ({ ...node, w: node.h, h: node.w }))
+    const rotated = layoutSwimlane({ ...graph, nodes, byId: new Map(nodes.map(node => [node.id, node])) },
+      { maxX: input.bounds.maxY, maxY: input.bounds.maxX }, SWIMLANE_SIDE_HEADER)
+    return {
+      ...rotated, axis: 'right', extent: { width: rotated.extent.height, height: rotated.extent.width },
+      placements: rotated.placements.map(({ x, y, w, h, elementId }) => ({ elementId, x: y, y: x, w: h, h: w })),
+    }
   }
   const choice = input.strategy ?? 'auto'
   const wantLayered = choice === 'auto' || choice === 'layered'
@@ -167,8 +184,8 @@ export function autoLayout(input: LayoutInput): LayoutResult {
   const ranksCluster = wantLayered && nameOrder === 'none' ? orderRanks(graph, baseRanks, true) : []
   const CLUSTER_GAP = 26
   // 华望方向显式化：指定向右 / 向下时只算该方向，auto 仍由打分在两个方向里选。
-  const AXES: LayoutAxis[] = input.direction === 'right' ? ['right']
-    : input.direction === 'down' ? ['down'] : ['right', 'down']
+  const AXES: LayoutAxis[] = input.direction === 'right' || input.direction === 'left' ? ['right']
+    : input.direction === 'down' || input.direction === 'up' ? ['down'] : ['right', 'down']
   const layered = wantLayered
     ? LAYOUT_SIZES.flatMap((size) => AXES.flatMap((axis) => [
       layoutLayered(graph, ranksPlain, axis, input.bounds, size),
@@ -185,13 +202,28 @@ export function autoLayout(input: LayoutInput): LayoutResult {
     ? [layoutGrouped(graph, input.bounds)]
     : [...layered, ...hubbed, ...(choice === 'auto' ? [layoutGrouped(graph, input.bounds)] : [])]
   // 任何策略都必须把图上的元素全部安置，缺一个就不采纳（宁可退回另一种排法）。
-  const usable = candidates.filter((candidate) => candidate.placements.length === graph.nodes.length)
+  const usable = candidates.filter((candidate) => candidate.placements.length === graph.nodes.length
+    && !hasLayoutOverlap(candidate.placements, (id) => graph.byId.get(id)!))
   if (usable.length === 0) {
     return emptyResult(choice === 'auto' ? 'layered' : choice, 'right')
   }
   // 图面指标是 O(e²)，每个候选只算一次分。
   const scored = usable.map((candidate) => ({ candidate, value: score(candidate, graph, input.bounds) }))
-  return scored.reduce((best, entry) => (entry.value < best.value ? entry : best)).candidate
+  const best = scored.reduce((best, entry) => (entry.value < best.value ? entry : best)).candidate
+  const reverseX = input.direction === 'left' && best.axis === 'right'
+  const reverseY = input.direction === 'up' && best.axis === 'down'
+  if (!reverseX && !reverseY) return best
+  return {
+    ...best,
+    placements: best.placements.map((placement) => {
+      const node = graph.byId.get(placement.elementId)!
+      return {
+        ...placement,
+        x: reverseX ? best.extent.width - placement.x - node.w : placement.x,
+        y: reverseY ? best.extent.height - placement.y - node.h : placement.y,
+      }
+    }),
+  }
 }
 
 function emptyResult(strategy: LayoutStrategy, axis: LayoutAxis): LayoutResult {
@@ -200,7 +232,7 @@ function emptyResult(strategy: LayoutStrategy, axis: LayoutAxis): LayoutResult {
 
 /**
  * 图面质量的可解释打分，越小越好：
- * 重叠与连线交叉（「关系散乱」的直接来源）权重最高，其次比例偏离、占文档面积、折行、超范围。
+ * 先排除重叠候选，再按连线交叉、比例偏离、占文档面积、折行和超范围打分。
  * 规模超过 METRIC_MAX 时只算几何项：图面指标是 O(n²)，全项目一次排布不该为此卡住界面。
  */
 function score(result: LayoutResult, graph: Graph, bounds: { maxX: number; maxY: number }): number {
@@ -211,11 +243,8 @@ function score(result: LayoutResult, graph: Graph, bounds: { maxX: number; maxY:
   const crossings = !measurable || graph.edges.length === 0
     ? 0
     : crossingsOf(result.placements, sizes, graph.edges)
-  const overlaps = !measurable ? 0 : overlapsOf(result.placements, sizes)
   const edgeCount = Math.max(graph.edges.length, 1)
   const crossCost = (crossings / edgeCount) * 4
-  // 压叠比交叉更致命：盒子叠在一起时名称和关系都读不出来，权重要把它压到几乎不可选。
-  const overlapCost = (overlaps / Math.max(graph.nodes.length, 1)) * 12
   const aspectCost = Math.abs(Math.log(width / height / TARGET_ASPECT)) * 2.2
   // 稀疏惩罚：同样数目的盒子铺得越开越难读——空白会把关系线拉成穿过整张图的长斜线，
   // 交叉数为 0 也可能是张没法看的网，所以密度要单独计一笔。
@@ -225,28 +254,10 @@ function score(result: LayoutResult, graph: Graph, bounds: { maxX: number; maxY:
   const bandCost = Math.max(0, result.bands - 1) * 0.3
   const overflow = Math.max(0, width / Math.max(bounds.maxX, 1) - 1)
     + Math.max(0, height / Math.max(bounds.maxY, 1) - 1)
-  return crossCost + overlapCost + aspectCost + spreadCost + areaCost + bandCost + overflow * 4
+  return crossCost + aspectCost + spreadCost + areaCost + bandCost + overflow * 4
 }
 
-/** 矩形盒两两相交的对数：钳进文档范围时最容易堆出来，必须计入代价。 */
-function overlapsOf(placements: Placement[], sizes: Map<string, { w: number; h: number }>): number {
-  const boxes = placements.map((placement) => {
-    const size = sizes.get(placement.elementId) ?? { w: 0, h: 0 }
-    return { x1: placement.x, y1: placement.y, x2: placement.x + size.w, y2: placement.y + size.h }
-  })
-  let count = 0
-  for (let i = 0; i < boxes.length; i++) {
-    for (let j = i + 1; j < boxes.length; j++) {
-      const a = boxes[i]
-      const b = boxes[j]
-      if (a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2) {
-        count++
-      }
-    }
-  }
-  return count
-}
-
+/** 范围收紧时也不能叠放。泳道允许完整容纳成员，但泳道之间仍须分开。 */
 export function hasLayoutOverlap(
   placements: Placement[],
   sizeOf: (id: string) => { w: number; h: number },
@@ -311,6 +322,62 @@ function intersect(p1: { x: number; y: number }, p2: { x: number; y: number },
 
 /* ── 输入归一 ── */
 
+const TRACE = new Set(['satisfy', 'trace', 'verify', 'allocate'])
+const MEDIUM = new Set(['dependency', 'usage', 'realization', 'realize', 'manifest', 'expose'])
+const WEAK = new Set(['association', 'containment', 'refine', 'partition'])
+
+export function isBehaviorLayout(kind: string | undefined): boolean {
+  return kind === 'act' || kind === 'stm'
+}
+
+export function isLayoutEntry(element: ModelElement): boolean {
+  const type = normalizeTypeName(element.type)
+  return type === 'initialnode' || (type === 'pseudostate' && normalizeTypeName(String(element.properties?.kind ?? 'initial')) === 'initial')
+}
+
+/** 泛化与需求追溯按图面的阅读方向分层，关系本身的箭头方向保持原值。 */
+export function orderLayoutEdge(relation: Relationship, typeOf: (id: string) => string, kind?: string): LayoutEdge {
+  const type = relation.type.toLowerCase().replace(/[^a-z]/g, '')
+  const from = relation.sourceId
+  const to = relation.targetId
+  if (kind === 'req' && ['derivereqt', 'refine', 'copy'].includes(type) && /requirement/i.test(typeOf(to))) {
+    return { from: to, to: from, type, tier: 2 }
+  }
+  if (kind === 'pkg' && ['dependency', 'usage', 'import', 'access', 'packagemerge'].includes(type)) {
+    return { from, to, type, tier: 2 }
+  }
+  if (WEAK.has(type)) return { from, to, type, tier: 0 }
+  if (type === 'generalization' || (TRACE.has(type) && /requirement/i.test(typeOf(to)))) {
+    return { from: to, to: from, type, tier: 2 }
+  }
+  const soft = MEDIUM.has(type) || (TRACE.has(type) && !/requirement/i.test(typeOf(from)))
+  return { from, to, type, tier: soft ? 1 : 2 }
+}
+
+/** Ownership constrains ranking even when the diagram omits a containment connector. */
+export function diagramLayoutEdges({ elements, relationships, diagramKind }: LayoutInput): LayoutEdge[] {
+  const byId = new Map(elements.map(element => [element.id, element]))
+  const edges = relationships.flatMap<LayoutEdge>(relation => {
+    const source = byId.get(relation.sourceId)
+    const target = byId.get(relation.targetId)
+    if (!source || !target) return []
+    const edge = orderLayoutEdge(relation, id => byId.get(id)?.type ?? '', diagramKind)
+    if ((diagramKind === 'pkg' || diagramKind === 'req') && edge.type === 'containment') {
+      const [parent, child] = source.ownerId === target.id ? [target, source] : [source, target]
+      return [{ from: parent.id, to: child.id, type: edge.type, tier: 2, relation }]
+    }
+    return [{ ...edge, relation }]
+  })
+  if (diagramKind === 'pkg' || diagramKind === 'req') {
+    const containment = new Set(edges.filter(edge => edge.type === 'containment').map(edge => JSON.stringify([edge.from, edge.to])))
+    for (const { id, ownerId } of elements) {
+      if (!ownerId || ownerId === id || !byId.has(ownerId) || containment.has(JSON.stringify([ownerId, id]))) continue
+      edges.push({ from: ownerId, to: id, type: 'containment', tier: 2, relation: undefined })
+    }
+  }
+  return edges
+}
+
 function prepare(input: LayoutInput): Graph {
   const onDiagram = new Set(input.elements.map((element) => element.id))
   const nodes: LayoutNode[] = input.elements.map((element) => {
@@ -323,6 +390,7 @@ function prepare(input: LayoutInput): Graph {
       clusterKey: element.id,
       w: measured?.w ?? input.nodeSize.width,
       h: measured?.h ?? input.nodeSize.height,
+      entry: isLayoutEntry(element),
     }
   })
   nodes.sort((a, b) => cmp(a.name, b.name) || cmp(a.id, b.id))
@@ -350,58 +418,16 @@ function prepare(input: LayoutInput): Graph {
     node.clusterKey = resolveCluster(node.id)
   }
 
-  const typeOf = (id: string) => byId.get(id)?.type ?? ''
-
-  // 语义分层的档位与方向归一。泛化箭头从子指向父，但 UML 图面惯例父在上；
-  // satisfy/trace/verify/allocate 指向需求，把需求端归一成上游，追溯图就是「需求在上、实现在下」。
-  const STRONG_FORWARD = new Set(['controlflow', 'objectflow', 'include', 'extend', 'transition', 'send'])
-  const TRACE = new Set(['satisfy', 'trace', 'verify', 'allocate'])
-  const MEDIUM = new Set(['dependency', 'usage', 'realization', 'realize', 'manifest', 'expose'])
-  const WEAK = new Set(['association', 'containment', 'refine', 'partition'])
-  const isRequirement = (id: string) => /requirement/i.test(typeOf(id))
-
   const seen = new Set<string>()
   const edges: LayoutEdge[] = []
-  for (const relation of input.relationships) {
-    if (relation.sourceId === relation.targetId) {
-      continue
-    }
-    if (!onDiagram.has(relation.sourceId) || !onDiagram.has(relation.targetId)) {
-      continue
-    }
-    const key = `${relation.sourceId}>${relation.targetId}`
+  for (const edge of diagramLayoutEdges(input)) {
+    if (edge.from === edge.to) continue
+    const key = JSON.stringify([edge.from, edge.to, edge.tier, edge.type === 'partition'])
     if (seen.has(key)) {
       continue
     }
     seen.add(key)
-    const kind = relation.type.toLowerCase().replace(/[^a-z]/g, '')
-    let from = relation.sourceId
-    let to = relation.targetId
-    let tier: LayoutEdge['tier']
-    if (WEAK.has(kind)) {
-      tier = 0
-    } else if (kind === 'generalization') {
-      tier = 2
-      ;[from, to] = [to, from]
-    } else if (TRACE.has(kind)) {
-      // 追溯到需求：需求端在上游（硬方向）；两端都不是需求时退成软方向。
-      if (isRequirement(to)) {
-        tier = 2
-        ;[from, to] = [to, from]
-      } else if (isRequirement(from)) {
-        tier = 2
-      } else {
-        tier = 1
-      }
-    } else if (STRONG_FORWARD.has(kind)) {
-      tier = 2
-    } else if (MEDIUM.has(kind)) {
-      tier = 1
-    } else {
-      // 没进表的类型保持既有行为：当作硬方向参与分层。
-      tier = 2
-    }
-    edges.push({ from, to, type: kind, tier })
+    edges.push(edge)
   }
 
   const childrenOf = new Map<string, string[]>()
@@ -416,7 +442,7 @@ function prepare(input: LayoutInput): Graph {
   for (const list of childrenOf.values()) {
     list.sort(order)
   }
-  return { nodes, byId, edges, childrenOf }
+  return { nodes, byId, edges, childrenOf, behavior: isBehaviorLayout(input.diagramKind), nameOrder: input.nameOrder ?? 'none' }
 }
 
 /** 名称次序：中文按拼音序比较，保证同一模型每次排布得到同样的图面。 */
@@ -461,6 +487,37 @@ function rankNodes(graph: Graph): string[][] {
     }
     outgoing.get(edge.from)?.push(edge.to)
     indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1)
+  }
+  if (graph.behavior) {
+    // Starting at the initial node keeps a retry loop from putting its states in name order.
+    const roots = [...graph.nodes].sort((a, b) => Number(b.entry) - Number(a.entry)
+      || (indegree.get(a.id) ?? 0) - (indegree.get(b.id) ?? 0))
+    const visited = new Set<string>()
+    const active = new Set<string>()
+    for (const { id } of roots) {
+      if (visited.has(id)) continue
+      const stack = [{ id, index: 0 }]
+      visited.add(id)
+      active.add(id)
+      while (stack.length) {
+        const current = stack[stack.length - 1]
+        const next = outgoing.get(current.id)!
+        const target = next[current.index]
+        if (target === undefined) {
+          active.delete(current.id)
+          stack.pop()
+        } else if (active.has(target)) {
+          next.splice(current.index, 1)
+          indegree.set(target, indegree.get(target)! - 1)
+        } else {
+          current.index += 1
+          if (visited.has(target)) continue
+          visited.add(target)
+          active.add(target)
+          stack.push({ id: target, index: 0 })
+        }
+      }
+    }
   }
   const order = (a: string, b: string) => cmp(graph.byId.get(a)?.name ?? a, graph.byId.get(b)?.name ?? b) || cmp(a, b)
 
@@ -1016,7 +1073,9 @@ const RESIDUAL_GAP = 36
  * 排进泳道内部，泳道宽高随内容撑大。没有归属的节点收进最右侧一列，一个都不丢。
  * 泳道尺寸随记法一并写入（Placement.w/h），渲染才能把动作真正罩在泳道里。
  */
-function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): LayoutResult {
+function layoutSwimlane(
+  graph: Graph, bounds: { maxX: number; maxY: number }, header = SWIMLANE_HEADER, columns?: ReadonlySet<string>,
+): LayoutResult {
   const partitionIds = new Set(graph.nodes.filter((node) => isPartitionType(node.type)).map((node) => node.id))
   // 顶层泳道：所有者不是图上另一个分区的分区。嵌套分区收进祖先泳道当成员。
   const lanes = graph.nodes.filter((node) =>
@@ -1054,24 +1113,21 @@ function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): L
       cur = graph.byId.get(cur)?.ownerId ?? null
     }
   }
-  // 所有权没挂到泳道的，再看 partition 关系（分区 → 节点，反向也认）。
+  const memberships = new Map<string, string[]>()
+  for (const [id, lane] of laneOf) memberships.set(id, [lane])
+  // 所有权优先。网格另外保留关系声明的归属，以便同一动作同时落在行与列。
   for (const edge of graph.edges) {
     if (edge.type !== 'partition') {
       continue
     }
     const fromPart = partitionIds.has(edge.from)
     const toPart = partitionIds.has(edge.to)
-    if (fromPart && !toPart && !laneOf.has(edge.to)) {
-      const lane = laneForPartition(edge.from)
-      if (lane) {
-        laneOf.set(edge.to, lane)
-      }
-    } else if (toPart && !fromPart && !laneOf.has(edge.from)) {
-      const lane = laneForPartition(edge.to)
-      if (lane) {
-        laneOf.set(edge.from, lane)
-      }
-    }
+    if (fromPart === toPart) continue
+    const memberId = fromPart ? edge.to : edge.from
+    const lane = laneForPartition(fromPart ? edge.from : edge.to)
+    if (!lane) continue
+    const values = memberships.get(memberId) ?? []
+    if (!values.includes(lane)) memberships.set(memberId, [...values, lane])
   }
 
   const membersOf = new Map<string, string[]>(lanes.map((lane) => [lane.id, []]))
@@ -1080,7 +1136,7 @@ function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): L
     if (laneIds.has(node.id)) {
       continue
     }
-    const lane = laneOf.get(node.id)
+    const lane = memberships.get(node.id)?.[0]
     if (lane) {
       membersOf.get(lane)?.push(node.id)
     } else {
@@ -1089,7 +1145,7 @@ function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): L
   }
 
   const nameOrder = (a: string, b: string) =>
-    cmp(graph.byId.get(a)?.name ?? a, graph.byId.get(b)?.name ?? b) || cmp(a, b)
+    (graph.nameOrder === 'desc' ? -1 : 1) * cmp(graph.byId.get(a)?.name ?? a, graph.byId.get(b)?.name ?? b) || cmp(a, b)
   const orderedLanes = [...lanes].sort((a, b) => nameOrder(a.id, b.id))
 
   // 泳道内的先后需要看「整张图」的控制流：泳道图的控制流恰恰在泳道之间来回穿梭，
@@ -1101,49 +1157,68 @@ function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): L
     }
   })
 
-  // 各泳道宽度由最宽成员撑出；高度取所有泳道最大值，并排才像一张整齐的泳道图。
+  if (columns) return layoutSwimlaneGrid(graph, bounds, orderedLanes, columns, memberships, rankOf)
+  if (graph.nameOrder === 'none') {
+    const firstRanks = new Map(orderedLanes.map(lane =>
+      [lane.id, Math.min(Infinity, ...(membersOf.get(lane.id) ?? []).map(id => rankOf.get(id) ?? 0))]))
+    orderedLanes.sort((a, b) => (firstRanks.get(a.id)! - firstRanks.get(b.id)!) || nameOrder(a.id, b.id))
+  }
+
+  // Every lane shares the same flow ranks. An empty slot keeps a cross-lane step from jumping backward.
+  const slotsByLane = new Map<string, Map<number, string[]>>()
+  const maxHeightByRank = new Map<number, number>()
+  for (const [laneId, ids] of [...membersOf, ['', residual] as const]) {
+    const slots = new Map<number, string[]>()
+    for (const id of orderMembers(graph, ids, rankOf)) {
+      const rank = rankOf.get(id) ?? 0
+      const slot = slots.get(rank) ?? []
+      slot.push(id)
+      slots.set(rank, slot)
+    }
+    slotsByLane.set(laneId, slots)
+    for (const [rank, ids] of slots) {
+      const height = ids.reduce((sum, id) => sum + graph.byId.get(id)!.h, 0) + (ids.length - 1) * LANE_MEMBER_GAP
+      maxHeightByRank.set(rank, Math.max(maxHeightByRank.get(rank) ?? 0, height))
+    }
+  }
+  let contentEnd = MARGIN + header + LANE_PAD_TOP
+  const rankY = new Map<number, number>()
+  for (const [rank, height] of [...maxHeightByRank].sort(([a], [b]) => a - b)) {
+    rankY.set(rank, contentEnd)
+    contentEnd += height + LANE_MEMBER_GAP + 12
+  }
+  const laneHeight = Math.max(LANE_MIN_HEIGHT, contentEnd - MARGIN + LANE_PAD_BOTTOM)
   const laneWidth = new Map<string, number>()
-  let laneHeight = LANE_MIN_HEIGHT
   for (const lane of orderedLanes) {
     const members = membersOf.get(lane.id) ?? []
     const widest = members.reduce((max, id) => Math.max(max, graph.byId.get(id)?.w ?? 0), 0)
     laneWidth.set(lane.id, Math.max(LANE_MIN_WIDTH, widest + LANE_PAD_X * 2))
-    const contentHeight = SWIMLANE_HEADER + LANE_PAD_TOP + LANE_PAD_BOTTOM
-      + members.reduce((sum, id) => sum + (graph.byId.get(id)?.h ?? 0), 0)
-      + Math.max(0, members.length - 1) * LANE_MEMBER_GAP
-    laneHeight = Math.max(laneHeight, contentHeight)
   }
 
   const placements: Placement[] = []
   const sizes = new Map<string, { w: number; h: number }>()
   let cursorX = MARGIN
+  const placeMembers = (laneId: string, x: number, width?: number) => {
+    for (const [rank, ids] of slotsByLane.get(laneId) ?? []) {
+      let y = rankY.get(rank)!
+      for (const id of ids) {
+        const { w, h } = graph.byId.get(id)!
+        placements.push({ elementId: id, x: width === undefined ? x : x + (width - w) / 2, y })
+        sizes.set(id, { w, h })
+        y += h + LANE_MEMBER_GAP
+      }
+    }
+  }
   for (const lane of orderedLanes) {
     const width = laneWidth.get(lane.id) ?? LANE_MIN_WIDTH
     placements.push({ elementId: lane.id, x: cursorX, y: MARGIN, w: width, h: laneHeight })
     sizes.set(lane.id, { w: width, h: laneHeight })
-    let cursorY = MARGIN + SWIMLANE_HEADER + LANE_PAD_TOP
-    for (const memberId of orderMembers(graph, membersOf.get(lane.id) ?? [], rankOf)) {
-      const node = graph.byId.get(memberId)!
-      placements.push({
-        elementId: memberId,
-        x: cursorX + (width - node.w) / 2,
-        y: cursorY,
-      })
-      sizes.set(memberId, { w: node.w, h: node.h })
-      cursorY += node.h + LANE_MEMBER_GAP
-    }
+    placeMembers(lane.id, cursorX, width)
     cursorX += width + LANE_GAP
   }
 
   // 无归属节点：表框右侧另起一列自上而下，不与泳道重叠。
-  let residualY = MARGIN
-  const residualX = cursorX + RESIDUAL_GAP
-  for (const id of [...residual].sort(nameOrder)) {
-    const node = graph.byId.get(id)!
-    placements.push({ elementId: id, x: residualX, y: residualY })
-    sizes.set(id, { w: node.w, h: node.h })
-    residualY += node.h + LANE_MEMBER_GAP
-  }
+  placeMembers('', cursorX + RESIDUAL_GAP)
 
   const clamped = clampToDocument(placements, sizes, bounds)
   return {
@@ -1155,10 +1230,81 @@ function layoutSwimlane(graph: Graph, bounds: { maxX: number; maxY: number }): L
   }
 }
 
+function layoutSwimlaneGrid(
+  graph: Graph, bounds: LayoutInput['bounds'], lanes: LayoutNode[], columns: ReadonlySet<string>,
+  memberships: ReadonlyMap<string, string[]>, rankOf: Map<string, number>,
+): LayoutResult {
+  const rowLanes = lanes.filter(lane => !columns.has(lane.id))
+  // Imported or stale settings can leave every lane designated as a column.
+  if (!rowLanes.length && lanes.length) rowLanes.push(lanes[0])
+  const rowIds = new Set(rowLanes.map(lane => lane.id))
+  const columnLanes = lanes.filter(lane => !rowIds.has(lane.id))
+  const columnIds = columnLanes.map(lane => lane.id)
+  const laneIds = new Set(lanes.map(lane => lane.id))
+  const cells = new Map<string, Map<string, string[]>>()
+  const residual: string[] = []
+  let unassignedColumn = !columnIds.length
+  for (const { id } of graph.nodes) {
+    if (laneIds.has(id)) continue
+    const assigned = memberships.get(id) ?? []
+    const row = assigned.find(lane => rowIds.has(lane))
+    if (!row) {
+      residual.push(id)
+      continue
+    }
+    const col = assigned.find(lane => columnIds.includes(lane)) ?? ''
+    if (!col) unassignedColumn = true
+    const rowCells = cells.get(row) ?? new Map<string, string[]>()
+    cells.set(row, rowCells)
+    const members = rowCells.get(col) ?? []
+    members.push(id)
+    rowCells.set(col, members)
+  }
+
+  const placements: Placement[] = []
+  const sizes = new Map<string, { w: number; h: number }>()
+  const add = (id: string, x: number, y: number, size: { w: number; h: number }, lane = false) => {
+    placements.push({ elementId: id, x, y, ...(lane ? { w: size.w, h: size.h } : {}) })
+    sizes.set(id, size)
+  }
+  let right = MARGIN + SWIMLANE_SIDE_HEADER
+  const slots = (unassignedColumn ? [...columnIds, ''] : columnIds).map(id => {
+    const w = rowLanes.reduce((width, row) => (cells.get(row.id)?.get(id) ?? [])
+      .reduce((max, member) => Math.max(max, graph.byId.get(member)!.w + 2 * LANE_PAD_X), width), LANE_MIN_WIDTH)
+    const slot = { id, x: right, w }
+    right += w
+    if (id) add(id, slot.x, MARGIN, { w, h: SWIMLANE_HEADER }, true)
+    return slot
+  })
+  let y = MARGIN + SWIMLANE_HEADER
+  for (const row of rowLanes) {
+    let height = 120
+    for (const { id, x, w } of slots) {
+      let memberY = y + LANE_PAD_TOP
+      for (const member of orderMembers(graph, cells.get(row.id)?.get(id) ?? [], rankOf)) {
+        const size = graph.byId.get(member)!
+        add(member, x + (w - size.w) / 2, memberY, size)
+        memberY += size.h + LANE_MEMBER_GAP
+      }
+      height = Math.max(height, memberY - y - LANE_MEMBER_GAP + LANE_PAD_BOTTOM)
+    }
+    add(row.id, MARGIN, y, { w: right - MARGIN, h: height }, true)
+    y += height
+  }
+  let residualY = MARGIN
+  for (const id of orderMembers(graph, residual, rankOf)) {
+    const size = graph.byId.get(id)!
+    add(id, right + RESIDUAL_GAP, residualY, size)
+    residualY += size.h + LANE_MEMBER_GAP
+  }
+  const clamped = clampToDocument(placements, sizes, bounds)
+  return { placements: clamped, strategy: 'swimlane', axis: 'down', bands: rowLanes.length, extent: extentOf(clamped, sizes) }
+}
+
 /** 泳道内成员次序：按全图控制流层号自上而下；同层（并行分支）按名字定序，保证稳定。 */
 function orderMembers(graph: Graph, ids: string[], rankOf: Map<string, number>): string[] {
   const nameOrder = (a: string, b: string) =>
-    cmp(graph.byId.get(a)?.name ?? a, graph.byId.get(b)?.name ?? b) || cmp(a, b)
+    (graph.nameOrder === 'desc' ? -1 : 1) * cmp(graph.byId.get(a)?.name ?? a, graph.byId.get(b)?.name ?? b) || cmp(a, b)
   return [...ids].sort((a, b) => (rankOf.get(a) ?? 0) - (rankOf.get(b) ?? 0) || nameOrder(a, b))
 }
 

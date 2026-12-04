@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -674,10 +675,11 @@ public final class InMemoryModelRepository {
                         // 宽高可选：泳道排布随内容改记法尺寸；未携带则沿用原尺寸（新建用默认）。
                         double width = dbl(row, "width", before == null ? NODE_WIDTH : before.width());
                         double height = dbl(row, "height", before == null ? NODE_HEIGHT : before.height());
+                        Map<String, String> style = row.containsKey("style")
+                                ? NotationStyle.merge(Map.of(), NotationStyle.fromPropertyValue(row.get("style")), true)
+                                : before == null ? Map.of() : before.style();
                         Notation after = new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
-                                width, height, row.containsKey("style")
-                                        ? NotationStyle.fromPropertyValue(row.get("style"))
-                                        : before == null ? Map.of() : before.style());
+                                width, height, style);
                         notations.put(id, after);
                         changes.add(new Change(before == null ? "add" : "update", "notation", id, before, after));
                         affected.add(id);
@@ -695,9 +697,42 @@ public final class InMemoryModelRepository {
                         affected.add(id);
                         affected.add(before.diagramId());
                     }
+                    List<Map<String, Object>> inverseRoutes = new ArrayList<>();
+                    for (Map<String, Object> row : cmd.mapList("routes")) {
+                        String diagramId = str(row, "diagramId");
+                        String relationId = str(row, "relationId");
+                        String key = "autoRoute:" + diagramId;
+                        Relationship before = relationships.get(relationId);
+                        Object oldPoints = before.property(key);
+                        Object points = Boolean.TRUE.equals(row.get("remove")) ? null : row.get("points");
+                        if (Objects.equals(oldPoints, points)) {
+                            continue;
+                        }
+                        Relationship after = before.withProperty(key, points);
+                        relationships.put(relationId, after);
+                        changes.add(new Change("update", "relationship", relationId, before, after));
+                        affected.add(relationId);
+                        affected.add(diagramId);
+                        inverseRoutes.add(oldPoints == null
+                                ? Map.of("diagramId", diagramId, "relationId", relationId, "remove", true)
+                                : Map.of("diagramId", diagramId, "relationId", relationId, "points", oldPoints));
+                    }
                     Map<String, Object> inversePayload = new LinkedHashMap<>();
                     inversePayload.put("items", List.copyOf(inverseItems));
                     inversePayload.put("removeIds", List.copyOf(inverseRemove));
+                    inversePayload.put("routes", List.copyOf(inverseRoutes));
+                    Map<String, Object> diagramStyle = objectMap(cmd.payload(), "diagramStyle");
+                    if (!diagramStyle.isEmpty()) {
+                        String diagramId = str(diagramStyle, "diagramId");
+                        Diagram before = diagrams.get(diagramId);
+                        Diagram after = before.withStyle(NotationStyle.merge(before.style(),
+                                NotationStyle.fromPropertyValue(diagramStyle.get("style")),
+                                Boolean.TRUE.equals(diagramStyle.get("replace"))));
+                        diagrams.put(diagramId, after);
+                        changes.add(new Change("update", "diagram", diagramId, before, after));
+                        affected.add(diagramId);
+                        inversePayload.put("diagramStyle", Map.of("diagramId", diagramId, "style", before.style(), "replace", true));
+                    }
                     inverse = Command.of("SET_NOTATIONS", revision, "set-notations:inverse", inversePayload);
                 }
                 case "SET_NOTATION_STYLE" -> {

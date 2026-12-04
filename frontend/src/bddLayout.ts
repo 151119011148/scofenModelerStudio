@@ -1,5 +1,5 @@
 import { isBddFieldOwner } from './fieldStacks'
-import { compareLayoutNames, type LayoutDirection, type LayoutInput, type Placement } from './layout'
+import { compareLayoutNames, type LayoutInput, type Placement } from './layout'
 import { normalizeRelKey, normalizeTypeKey } from './notation'
 
 const MARGIN = 36
@@ -8,7 +8,7 @@ const SIBLING_GAP = 40
 const MIN_LAYER_GAP = 76
 
 /** A BDD tree keeps siblings on the same rank, even if that makes the diagram wide. */
-export function layoutBddHierarchy(input: Omit<LayoutInput, 'direction'> & { direction?: LayoutDirection | 'left' | 'up' }): Placement[] | null {
+export function layoutBddHierarchy(input: LayoutInput): Placement[] | null {
   if (input.elements.length < 3 || !input.elements.every(element => isBddFieldOwner(element.type))) return null
   const elements = new Map(input.elements.map(element => [element.id, element]))
   const children = new Map(input.elements.map(({ id }) => [id, new Set<string>()]))

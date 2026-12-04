@@ -56,6 +56,8 @@ public final class NotationStyle {
             "lineDash", Set.of("solid", "dashed", "dotted"),
             "lineRouting", Set.of("straight", "orthogonal"),
             "shapeVariant", Set.of("layer", "container", "rectangle", "rounded", "database"),
+            "swimlaneLayout", Set.of("vertical", "horizontal", "grid"),
+            "swimlaneAxis", Set.of("row", "column"),
             "frame", Set.of("on", "off"));
 
     private static final Pattern COLOR = Pattern.compile("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");

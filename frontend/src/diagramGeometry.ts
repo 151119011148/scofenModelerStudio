@@ -100,18 +100,37 @@ export function diagramRoutingNodes(
   const footprints = fieldStackObstacles(stacks)
   const headers = new Map(stacks.map(({ header, bounds }) => [header.element.id, bounds]))
   const blocks = new Map(positions.filter(position => position.compartments).map(position => [position.element.id, position]))
+  const packages = new Map(positions.filter(position => shapeOf(position.element.type) === 'package')
+    .map(position => [position.element.id, position]))
+  const fitsInside = (child: CanvasPosition, owner: CanvasPosition) =>
+    (child.w < owner.w || child.h < owner.h) && child.x >= owner.x && child.y >= owner.y
+      && child.x + child.w <= owner.x + owner.w && child.y + child.h <= owner.y + owner.h
+  const containingPackages = new Set<string>()
+  for (const child of positions) {
+    const owner = child.element.ownerId && packages.get(child.element.ownerId)
+    if (owner && fitsInside(child, owner)) containingPackages.add(owner.element.id)
+  }
+  for (const [id, owner] of packages) {
+    if (containingPackages.has(id)) continue
+    const variant = shapeVariantOf(owner.element.type, owner.style)
+    if ((variant === 'layer' || variant === 'container') && positions.some(child => fitsInside(child, owner))) containingPackages.add(id)
+  }
   return positions.map((position) => {
     const shape = shapeOf(position.element.type)
     const variant = shapeVariantOf(position.element.type, position.style)
     const rect = diagramRouteRect(position)
+    // A package drawn as a standalone symbol is opaque to relationships between other nodes.
+    const standalonePackage = shape === 'package' && !containingPackages.has(position.element.id)
     const caption = shape === 'actor'
       ? actorCaption(position, rect, position.element.name, numberValue(position.style, 'fontSize', 12)).bounds : undefined
     return {
       id: position.element.id,
       rect: headers.get(position.element.id) ?? rect,
       caption,
-      footprint: position.compartmentRow ? blocks.get(position.compartmentRow.ownerId) : footprints.get(position.element.id),
-      avoid: !position.compartmentRow && !isBackdropShape(shape) && shape !== 'package' && shape !== 'frame' && variant !== 'layer' && variant !== 'container',
+      footprint: position.compartmentRow ? blocks.get(position.compartmentRow.ownerId)
+        : standalonePackage ? rect : footprints.get(position.element.id),
+      avoid: !position.compartmentRow && (shape === 'package' ? standalonePackage
+        : !isBackdropShape(shape) && shape !== 'frame' && variant !== 'layer' && variant !== 'container'),
     }
   })
 }

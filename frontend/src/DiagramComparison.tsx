@@ -6,6 +6,8 @@ import {
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
+import { SwimlaneGrid } from './SwimlaneGrid'
+import { swimlaneLayoutOf } from './swimlanes'
 import { fieldStacks } from './fieldStacks'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
@@ -205,7 +207,9 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
     const change = map?.get(id)
     return (side === 'before' && change === 'added') || (side === 'after' && change === 'removed') ? undefined : change
   }
-  const nodeContext = { ...context, ...scene, paint: (fill: string) => fill.replace(/^url\(#/, `url(#${gradientPrefix}-`) }
+  const swimlaneLayout = diagram.kind === 'act' ? swimlaneLayoutOf(diagram.style) : undefined
+  const nodeContext = { ...context, ...scene, swimlaneLayout,
+    paint: (fill: string) => fill.replace(/^url\(#/, `url(#${gradientPrefix}-`) }
   const marks = new Set(sequence?.fragments.map(fragment => fragment.element.id))
   const nodeOutline = (position: CanvasPosition, change: Change) => {
     const lifeline = scene.seqLifelineById.get(position.element.id)
@@ -264,6 +268,7 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
         {change && nodeOutline(position, change)}
       </g>
     })}
+    {swimlaneLayout === 'grid' && <SwimlaneGrid positions={scene.positions} />}
     {sequence?.activations.map(a => <rect key={`${a.lifelineId}/${a.y}/${a.depth}`} x={a.x} y={a.y}
       width={a.width} height={a.height} fill="#ecf3fd" stroke={frameBorder} />)}
     {sequence?.messages.map(message => <Stroke key={message.relation.id} relation={message.relation} message={message}

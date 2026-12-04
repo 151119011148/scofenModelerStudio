@@ -1310,37 +1310,50 @@ export const DICTIONARY: Record<string, { zh: string; en: string }> = {
   '策略': { zh: '策略', en: 'Strategy' },
   '仅当前图': { zh: '仅当前图', en: 'Current diagram only' },
   '全部图表': { zh: '全部图表', en: 'All diagrams' },
-  '自动：逐图打分挑一种': { zh: '自动：逐图打分挑一种', en: 'Auto: score each option per diagram' },
-  '分层：需求置顶、泛化向上，层内同父聚簇': {
-    zh: '分层：需求置顶、泛化向上，层内同父聚簇',
-    en: 'Layered: requirements on top, parents above children, same-owner clusters within a rank',
+  '自动：减少连线交叉并选择方向': {
+    zh: '自动：减少连线交叉并选择方向',
+    en: 'Auto: choose a direction and reduce crossings',
+  },
+  '分层：按关系层次和指定方向排布': {
+    zh: '分层：按关系层次和指定方向排布',
+    en: 'Layered: arrange by relationship in the selected direction',
   },
   '枢纽：中心节点贴边，其余按簇分块': {
     zh: '枢纽：中心节点贴边，其余按簇分块',
     en: 'Hubs: put high-degree nodes on the margin, cluster the rest',
   },
-  '拉开间距：保留现有行列和分组': { zh: '拉开间距：保留现有行列和分组', en: 'Spread out, keeping rows, columns and groups' },
   '分组：按父子归属成块，适合结构图': {
     zh: '分组：按父子归属成块，适合结构图',
     en: 'Grouped: block by ownership, best for structure diagrams',
   },
-  '只改写记法坐标：元素、关系与归属不变。整批一次写入，撤销一步即可回到排布前；序列图等由图形自身规则排布的图不参与。': {
-    zh: '只改写记法坐标：元素、关系与归属不变。整批一次写入，撤销一步即可回到排布前；序列图等由图形自身规则排布的图不参与。',
-    en: 'Only notation coordinates change; elements, relationships and ownership stay as they are. The whole batch is written at once, so a single undo restores the previous layout. Diagrams laid out by their own notation rules (such as sequence lifelines) are skipped.',
+  '拉开间距：保留现有行列和分组': { zh: '拉开间距：保留现有行列和分组', en: 'Spread out, keeping rows, columns and groups' },
+  '排布方向': { zh: '排布方向', en: 'Layout direction' },
+  '自动': { zh: '自动', en: 'Auto' },
+  '向下': { zh: '向下', en: 'Down' },
+  '向右': { zh: '向右', en: 'Right' },
+  '向上': { zh: '向上', en: 'Up' },
+  '向左': { zh: '向左', en: 'Left' },
+  '默认：优先减少交叉': { zh: '默认：优先减少交叉', en: 'Default: minimize crossings' },
+  '排布会调整图形位置和自动连线，保留手动走线。序列图按生命线和消息顺序排布。': {
+    zh: '排布会调整图形位置和自动连线，保留手动走线。序列图按生命线和消息顺序排布。',
+    en: 'Layout adjusts shapes and automatic routes. Manual routes are preserved. Sequence diagrams follow their lifelines and message order.',
   },
   '开始排布': { zh: '开始排布', en: 'Run layout' },
-  '自动排布：{count} 个记法已重排 · 位置未变 {same} 个元素 · 跳过不可排图 {skipped} 张': {
-    zh: '自动排布：{count} 个记法已重排 · 位置未变 {same} 个元素 · 跳过不可排图 {skipped} 张',
-    en: 'Auto layout: {count} notations moved · {same} already in place · {skipped} diagrams skipped',
+  '正在计算自动排布…': { zh: '正在计算自动排布…', en: 'Computing layout…' },
+  '自动排布失败：{error}': { zh: '自动排布失败：{error}', en: 'Auto layout failed: {error}' },
+  '排布期间模型已更新，请重新排布': {
+    zh: '排布期间模型已更新，请重新排布',
+    en: 'The model changed during layout. Run layout again.',
   },
-  '{count} 张图的位置与排布结果一致，未写入': {
-    zh: '{count} 张图的位置与排布结果一致，未写入',
-    en: '{count} diagram(s) already match the layout; nothing written',
+  '自动排布：{count} 个记法已重排 · {routes} 条连线已更新 · 跳过 {skipped} 张图': {
+    zh: '自动排布：{count} 个记法已重排 · {routes} 条连线已更新 · 跳过 {skipped} 张图',
+    en: 'Auto layout: {count} shapes moved, {routes} routes updated, {skipped} diagrams skipped',
   },
-  '这些图的记法由图形自身规则排布（如序列图生命线），自动排布不参与': {
-    zh: '这些图的记法由图形自身规则排布（如序列图生命线），自动排布不参与',
-    en: 'These diagrams use their own notation geometry (such as sequence lifelines); auto layout does not apply',
+  '没有可应用的排布结果 · 跳过 {skipped} 张图': {
+    zh: '没有可应用的排布结果 · 跳过 {skipped} 张图',
+    en: 'No layout applied. Diagrams skipped: {skipped}',
   },
+  '图形与连线已符合排布结果': { zh: '图形与连线已符合排布结果', en: 'Shapes and routes already match the layout' },
   /* ── 序列图消息种类工具 ── */
   '消息种类': { zh: '消息种类', en: 'MESSAGE KINDS' },
   '选一种消息点起点与终点生命线；「给自己的消息」只点一条': {

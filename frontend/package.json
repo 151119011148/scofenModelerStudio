@@ -10,6 +10,7 @@
     "build:subpath": "tsc --noEmit && vite build --base=/scofen/modelerStudio/"
   },
   "dependencies": {
+    "elkjs": "0.12.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

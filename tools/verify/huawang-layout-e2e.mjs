@@ -177,7 +177,8 @@ const lay = await page.evaluate(`(()=>{
          opts:s.map(x=>[...x.options].map(o=>o.textContent).join('/'))}})()`)
 check('四个 select：范围 / 策略 / 方向 / 名称次序', lay.count === 4, JSON.stringify(lay))
 check('索引 0 仍是范围（脚本兼容）', lay.first.includes('仅当前图'), JSON.stringify(lay))
-check('方向含向下 / 向右', lay.opts[2]?.includes('向下') && lay.opts[2]?.includes('向右'), JSON.stringify(lay))
+check('方向支持上下左右', ['向下', '向右', '向上', '向左'].every((direction) =>
+  lay.opts[2]?.split('/').includes(direction)), JSON.stringify(lay))
 check('名称次序含正序 / 倒序', lay.opts[3]?.includes('正序') && lay.opts[3]?.includes('倒序'), JSON.stringify(lay))
 await page.screenshot('layout-options')
 await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.modal-actions button')].find(x=>x.textContent.trim()==='取消');if(b)b.click();return 1})()`)

@@ -12,6 +12,7 @@ export default defineConfig({
   build: {
     outDir: '../scofen-web/src/main/resources/static',
     emptyOutDir: true,
+    license: { fileName: 'licenses/frontend.md' },
   },
   server: {
     port: 5173,
