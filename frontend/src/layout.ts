@@ -1105,15 +1105,7 @@ const LANE_MIN_WIDTH = 200
 const LANE_MIN_HEIGHT = 240
 const RESIDUAL_GAP = 36
 
-/**
- * 泳道排布：顶层活动分区一人一条竖直泳道，自左向右并排、顶端对齐；
- * 属于某泳道的动作（所有权落在该分区，或经 partition 关系挂到该分区）自上而下
- * 排进泳道内部，泳道宽高随内容撑大。没有归属的节点收进最右侧一列，一个都不丢。
- * 泳道尺寸随记法一并写入（Placement.w/h），渲染才能把动作真正罩在泳道里。
- */
-function layoutSwimlane(
-  graph: Graph, bounds: { maxX: number; maxY: number }, header = SWIMLANE_HEADER, columns?: ReadonlySet<string>,
-): LayoutResult {
+function swimlaneMemberships(graph: Graph) {
   const partitionIds = new Set(graph.nodes.filter((node) => isPartitionType(node.type)).map((node) => node.id))
   // 顶层泳道：所有者不是图上另一个分区的分区。嵌套分区收进祖先泳道当成员。
   const lanes = graph.nodes.filter((node) =>
@@ -1167,6 +1159,104 @@ function layoutSwimlane(
     const values = memberships.get(memberId) ?? []
     if (!values.includes(lane)) memberships.set(memberId, [...values, lane])
   }
+
+  return { lanes, laneIds, memberships }
+}
+
+/** Reuse the whole activity's ranks while keeping partition frames and fixed symbols in place. */
+export function layoutSelectedSwimlanes(
+  input: LayoutInput, original: ReadonlyMap<string, LayoutRect>, moving: ReadonlySet<string>,
+): Placement[] | null {
+  const graph = prepare(input)
+  const { laneIds, memberships } = swimlaneMemberships(graph)
+  const grid = input.swimlaneLayout === 'grid'
+  const horizontal = input.swimlaneLayout === 'horizontal'
+  const columns = grid ? input.swimlaneColumns ?? new Set<string>() : new Set<string>()
+  const rankOf = new Map(rankNodes(graph).flatMap((nodes, rank) => nodes.map(id => [id, rank] as const)))
+  const ids = orderMembers(graph, [...moving].filter(id => graph.byId.has(id) && !isPartitionType(graph.byId.get(id)!.type)), rankOf)
+  const movingIds = new Set(ids)
+  const fixed = [...original].filter(([id]) => !movingIds.has(id))
+  const partitionBoundary = Math.max(0, ...[...laneIds].map(id => {
+    const rect = original.get(id)
+    return rect ? (horizontal ? rect.y + rect.h : rect.x + rect.w) : 0
+  }))
+  const results: Placement[] = []
+  const occupied = fixed.filter(([id]) => !laneIds.has(id)).map(([, rect]) => rect)
+  const overlaps = (a: LayoutRect, b: LayoutRect, gap = 8) =>
+    a.x + a.w + gap > b.x && b.x + b.w + gap > a.x && a.y + a.h + gap > b.y && b.y + b.h + gap > a.y
+  const flowOf = (rect: LayoutRect) => horizontal ? rect.x + rect.w / 2 : rect.y + rect.h / 2
+  const trackEnd = (rect: LayoutRect) => horizontal ? rect.x + rect.w : rect.y + rect.h
+  const comparison = [...original].filter(([id]) => !laneIds.has(id) && rankOf.has(id))
+  const flowStart = Math.min(Infinity, ...comparison.map(([, rect]) => flowOf(rect)))
+  const flowEnd = Math.max(0, ...comparison.map(([, rect]) => flowOf(rect)))
+  const lastRank = Math.max(1, ...rankOf.values())
+  let progressed = -Infinity
+  let previousRank = -1
+  let currentTrackEnd = -Infinity
+
+  for (const id of ids) {
+    const size = graph.byId.get(id)!
+    const membership = memberships.get(id) ?? []
+    const rowId = membership.find(lane => !columns.has(lane))
+    const colId = membership.find(lane => columns.has(lane))
+    const lane = rowId ? original.get(rowId) : undefined
+    const col = colId ? original.get(colId) : undefined
+    const start = original.get(id)
+    const rank = rankOf.get(id) ?? 0
+    if (rank > previousRank) {
+      progressed = Math.max(progressed, currentTrackEnd)
+      previousRank = rank
+    }
+    const columnEnd = grid && lane ? Math.max(lane.x + SWIMLANE_SIDE_HEADER, ...[...columns].map(columnId => {
+      const rect = original.get(columnId)
+      return rect ? rect.x + rect.w : 0
+    })) : 0
+    const left = lane ? (horizontal ? lane.x + SWIMLANE_SIDE_HEADER : grid ? col?.x ?? columnEnd : lane.x) + 8
+      : horizontal ? 0 : partitionBoundary + 12
+    const right = lane ? Math.min(lane.x + lane.w, col ? col.x + col.w : Infinity) - 8 : input.bounds.maxX
+    const top = lane ? lane.y + (horizontal || grid ? 8 : SWIMLANE_HEADER + 8) : horizontal ? partitionBoundary + 12 : 0
+    const bottom = lane ? lane.y + lane.h - 8 : input.bounds.maxY
+    if (right - left < size.w || bottom - top < size.h) return null
+
+    const preferredFlow = Number.isFinite(flowStart) ? flowStart + (flowEnd - flowStart) * rank / lastRank
+      : horizontal ? left + size.w / 2 : top + size.h / 2
+    const preferredX = horizontal ? preferredFlow - size.w / 2 : lane ? (left + right - size.w) / 2 : start?.x ?? left
+    const preferredY = horizontal ? lane ? (top + bottom - size.h) / 2 : start?.y ?? top : preferredFlow - size.h / 2
+    const clampValue = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+    const inCell = occupied.filter(rect => overlaps({ x: left, y: top, w: right - left, h: bottom - top }, rect, 0))
+    const candidates = (desired: number, lo: number, hi: number, coordinates: number[]) => [...new Set(
+      [desired, lo, hi, ...coordinates].map(value => clampValue(value, lo, hi)),
+    )].sort((a, b) => Math.abs(a - desired) - Math.abs(b - desired)).slice(0, 32)
+    const xs = candidates(preferredX, left, right - size.w, inCell.flatMap(rect => [rect.x + rect.w + 10, rect.x - size.w - 10]))
+    const ys = candidates(preferredY, top, bottom - size.h, inCell.flatMap(rect => [rect.y + rect.h + 10, rect.y - size.h - 10]))
+    let best: LayoutRect | undefined
+    let cost = Infinity
+    for (const x of xs) for (const y of ys) {
+      const rect = { x, y, w: size.w, h: size.h }
+      if (inCell.some(other => overlaps(rect, other))) continue
+      const progression = horizontal ? x : y
+      const backward = !grid && Number.isFinite(progressed) ? Math.max(0, progressed + 10 - progression) : 0
+      const score = Math.abs(x - preferredX) + Math.abs(y - preferredY) + 5 * backward
+      if (score < cost) { best = rect; cost = score }
+    }
+    if (!best) return null
+    occupied.push(best)
+    currentTrackEnd = Math.max(currentTrackEnd, trackEnd(best))
+    results.push({ elementId: id, x: best.x, y: best.y })
+  }
+  return results
+}
+
+/**
+ * 泳道排布：顶层活动分区一人一条竖直泳道，自左向右并排、顶端对齐；
+ * 属于某泳道的动作（所有权落在该分区，或经 partition 关系挂到该分区）自上而下
+ * 排进泳道内部，泳道宽高随内容撑大。没有归属的节点收进最右侧一列，一个都不丢。
+ * 泳道尺寸随记法一并写入（Placement.w/h），渲染才能把动作真正罩在泳道里。
+ */
+function layoutSwimlane(
+  graph: Graph, bounds: { maxX: number; maxY: number }, header = SWIMLANE_HEADER, columns?: ReadonlySet<string>,
+): LayoutResult {
+  const { lanes, laneIds, memberships } = swimlaneMemberships(graph)
 
   const membersOf = new Map<string, string[]>(lanes.map((lane) => [lane.id, []]))
   const residual: string[] = []

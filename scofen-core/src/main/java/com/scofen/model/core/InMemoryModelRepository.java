@@ -634,6 +634,33 @@ public final class InMemoryModelRepository {
                             "ids", restoredElements.stream().map(row -> str(row, "id")).toList(),
                             "relationshipIds", restoredRelationships.stream().map(row -> str(row, "id")).toList()));
                 }
+                case "CREATE_NOTATION_INSTANCE", "MOVE_NOTATION_INSTANCE", "DELETE_NOTATION_INSTANCE" -> {
+                    String id = cmd.str("id");
+                    Notation before = notations.get(id);
+                    Notation after = null;
+                    if (!cmd.type().equals("DELETE_NOTATION_INSTANCE")) {
+                        String diagramId = before == null ? cmd.str("diagramId") : before.diagramId();
+                        String elementId = before == null ? cmd.str("elementId") : before.elementId();
+                        Map<String, String> style;
+                        if (before != null) {
+                            style = before.style();
+                        } else if (cmd.payload().containsKey("style")) {
+                            style = NotationStyle.merge(Map.of(), NotationStyle.fromPropertyValue(cmd.payload().get("style")), true);
+                        } else {
+                            style = referenceStyle(notations.get(notationId(diagramId, elementId)));
+                        }
+                        after = new Notation(id, diagramId, elementId, cmd.decimal("x"), cmd.decimal("y"),
+                                cmd.decimal("width"), cmd.decimal("height"), style);
+                        notations.put(id, after);
+                    } else {
+                        notations.remove(id);
+                    }
+                    changes.add(new Change(before == null ? "add" : after == null ? "remove" : "update", "notation", id, before, after));
+                    affected.add(id);
+                    affected.add(after == null ? before.diagramId() : after.diagramId());
+                    String undo = before == null ? "DELETE_NOTATION_INSTANCE" : after == null ? "CREATE_NOTATION_INSTANCE" : "MOVE_NOTATION_INSTANCE";
+                    inverse = Command.of(undo, revision, id + ":inverse", before == null ? Map.of("id", id) : notationToMap(before));
+                }
                 case "MOVE_NOTATION" -> {
                     String diagramId = cmd.str("diagramId");
                     String elementId = cmd.str("elementId");
@@ -942,18 +969,19 @@ public final class InMemoryModelRepository {
                     Diagram before = diagrams.get(diagramId);
                     Diagram after = before.withContents(cmd.strList("elementIds"), cmd.strList("hiddenRelationshipIds"));
                     Map<String, Map<String, Object>> requestedNotations = new LinkedHashMap<>();
-                    for (Map<String, Object> row : cmd.mapList("notations")) requestedNotations.put(str(row, "elementId"), row);
+                    List<Map<String, Object>> requestedInstances = new ArrayList<>();
+                    for (Map<String, Object> row : cmd.mapList("notations")) {
+                        if (Notation.isInstanceId(str(row, "id"))) requestedInstances.add(row);
+                        else requestedNotations.put(str(row, "elementId"), row);
+                    }
                     List<Map<String, Object>> removedNotations = new ArrayList<>();
                     Set<String> retained = Set.copyOf(after.elementIds());
-                    for (String elementId : before.elementIds()) {
-                        if (retained.contains(elementId)) continue;
-                        String id = notationId(diagramId, elementId);
-                        Notation notation = notations.remove(id);
-                        if (notation != null) {
-                            removedNotations.add(notationToMap(notation));
-                            changes.add(new Change("remove", "notation", id, notation, null));
-                            affected.add(id);
-                        }
+                    for (Notation notation : notations.values().stream().filter(item ->
+                            diagramId.equals(item.diagramId()) && !retained.contains(item.elementId())).toList()) {
+                        notations.remove(notation.id());
+                        removedNotations.add(notationToMap(notation));
+                        changes.add(new Change("remove", "notation", notation.id(), notation, null));
+                        affected.add(notation.id());
                     }
                     Set<String> previous = Set.copyOf(before.elementIds());
                     for (int index = 0; index < after.elementIds().size(); index++) {
@@ -965,6 +993,14 @@ public final class InMemoryModelRepository {
                                 ? defaultNotation(diagramId, elementId, before.kind(), elements.get(elementId).type(), index)
                                 : new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
                                         dbl(row, "width"), dbl(row, "height"), strMap(row, "style"));
+                        notations.put(id, notation);
+                        changes.add(new Change("add", "notation", id, null, notation));
+                        affected.add(id);
+                    }
+                    for (Map<String, Object> row : requestedInstances) {
+                        String id = str(row, "id");
+                        Notation notation = new Notation(id, diagramId, str(row, "elementId"), dbl(row, "x"), dbl(row, "y"),
+                                dbl(row, "width"), dbl(row, "height"), strMap(row, "style"));
                         notations.put(id, notation);
                         changes.add(new Change("add", "notation", id, null, notation));
                         affected.add(id);
@@ -989,14 +1025,18 @@ public final class InMemoryModelRepository {
                     diagrams.put(diagramId, after);
                     changes.add(new Change("update", "diagram", diagramId, before, after));
                     affected.add(diagramId);
-                    String notationId = notationId(diagramId, elementId);
-                    Notation removed = notations.remove(notationId);
-                    if (removed != null) {
-                        changes.add(new Change("remove", "notation", notationId, removed, null));
-                        affected.add(notationId);
+                    List<Map<String, Object>> removedNotations = new ArrayList<>();
+                    for (Notation notation : notations.values().stream().filter(item ->
+                            diagramId.equals(item.diagramId()) && item.elementId().equals(elementId)).toList()) {
+                        notations.remove(notation.id());
+                        removedNotations.add(notationToMap(notation));
+                        changes.add(new Change("remove", "notation", notation.id(), notation, null));
+                        affected.add(notation.id());
                     }
-                    inverse = Command.of("ADD_TO_DIAGRAM", revision, diagramId + ":inverse",
-                            Map.of("diagramId", diagramId, "elementId", elementId));
+                    inverse = Command.of("SET_DIAGRAM_CONTENT", revision, diagramId + ":inverse", Map.of(
+                            "diagramId", diagramId, "elementIds", before.elementIds(),
+                            "hiddenRelationshipIds", before.hiddenRelationshipIds(), "notations", removedNotations,
+                            "expectedElementIds", after.elementIds(), "expectedHiddenRelationshipIds", after.hiddenRelationshipIds()));
                 }
                 default -> throw new ValidationException("Unknown command type: " + cmd.type());
             }
@@ -1202,6 +1242,21 @@ public final class InMemoryModelRepository {
         row.put("style", diagram.style());
         row.put("customTypeId", orEmpty(diagram.customTypeId()));
         return row;
+    }
+
+    private static Map<String, String> referenceStyle(Notation primary) {
+        if (primary == null) return Map.of();
+        Map<String, String> style = new LinkedHashMap<>();
+        primary.style().forEach((key, value) -> {
+            if (key.equals("positionLocked")) return;
+            try {
+                NotationStyle.validate(Map.of(key, value));
+                style.put(key, value);
+            } catch (IllegalArgumentException ignored) {
+                // Legacy imported styles may contain keys or values that the current renderer does not support.
+            }
+        });
+        return style;
     }
 
     private static Map<String, Object> notationToMap(Notation notation) {

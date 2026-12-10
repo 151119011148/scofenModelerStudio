@@ -578,6 +578,35 @@ public final class ValidationEngine {
                     throw new ValidationException("Nothing to restore");
                 }
             }
+            case "CREATE_NOTATION_INSTANCE" -> {
+                String diagramId = cmd.str("diagramId"), elementId = cmd.str("elementId"), id = cmd.str("id");
+                require(diagramId, "diagramId");
+                require(elementId, "elementId");
+                var diagram = repository.findDiagram(diagramId).orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+                var element = repository.findElement(elementId).orElseThrow(() -> new ValidationException("Unknown element: " + elementId));
+                assertDiagramUnfrozen(repository, diagramId);
+                if (!Notation.isInstanceId(id) || repository.findNotation(id).isPresent()
+                        || !diagram.elementIds().contains(elementId)
+                        || List.of("seq", "act", "stm").contains(diagram.kind().code())
+                        || diagram.custom()) {
+                    throw new ValidationException("此图或图元不支持新增独立记法");
+                }
+                if (ElementType.fromAny(element.type()).map(type -> type == ElementType.PORT || type == ElementType.FLOW_PORT).orElse(false)) {
+                    throw new ValidationException("依附端口不支持新增独立记法");
+                }
+                assertInstanceGeometry(cmd);
+                if (cmd.payload().containsKey("style")) assertStylePatch(cmd.payload().get("style"));
+            }
+            case "MOVE_NOTATION_INSTANCE", "DELETE_NOTATION_INSTANCE" -> {
+                String id = cmd.str("id");
+                if (!Notation.isInstanceId(id)) throw new ValidationException("无效的记法标识");
+                var notation = repository.findNotation(id).orElseThrow(() -> new ValidationException("Unknown notation: " + id));
+                assertDiagramUnfrozen(repository, notation.diagramId());
+                if (cmd.type().equals("MOVE_NOTATION_INSTANCE")) {
+                    if ("on".equals(notation.style().get("positionLocked"))) throw new ValidationException("图元位置已固定");
+                    assertInstanceGeometry(cmd);
+                }
+            }
             case "MOVE_NOTATION" -> {
                 String diagramId = cmd.str("diagramId");
                 String elementId = cmd.str("elementId");
@@ -782,7 +811,10 @@ public final class ValidationEngine {
                 Set<String> placed = new HashSet<>();
                 for (Map<String, Object> row : cmd.mapList("notations")) {
                     String id = rowString(row, "elementId");
-                    if (!elements.contains(id) || existing.contains(id) || !placed.add(id)) {
+                    String notationId = rowString(row, "id");
+                    boolean instance = Notation.isInstanceId(notationId);
+                    if (!elements.contains(id) || existing.contains(id) || !placed.add(instance ? notationId : id)
+                            || (instance && repository.findNotation(notationId).isPresent())) {
                         throw new ValidationException("Invalid diagram notation: " + id);
                     }
                     assertPosition(rowDecimal(row, "x"), rowDecimal(row, "y"));
@@ -1205,6 +1237,16 @@ public final class ValidationEngine {
      * <p>逐节点发 MOVE_NOTATION 会把一次排布炸成几十条 revision、几十步撤销，
      * 所以整批走一条命令；批内每个落点仍按单条移动的同一套规则校验。</p>
      */
+    private static void assertInstanceGeometry(Command cmd) {
+        double x = cmd.decimal("x"), y = cmd.decimal("y");
+        double width = cmd.decimal("width"), height = cmd.decimal("height");
+        assertPosition(x, y);
+        if (!Double.isFinite(width) || !Double.isFinite(height) || width <= 0 || height <= 0
+                || x + width > CANVAS_MAX_X || y + height > CANVAS_MAX_Y) {
+            throw new ValidationException("独立记法超出画布边界");
+        }
+    }
+
     private static void assertDiagramUnfrozen(InMemoryModelRepository repository, String diagramId) {
         if (diagramId == null) return;
         repository.findDiagram(diagramId).filter(diagram -> "on".equals(diagram.style().get("frozen"))).ifPresent(diagram -> {

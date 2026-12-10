@@ -140,6 +140,10 @@ export function projectApi(project: string) {
     openLibrary: (id: string) => call<import('./projectWorkflow').LibraryContent>('libraries/' + encodeURIComponent(id)),
     previewLibrary: (id: string, baseline: string) => call<Difference[]>(
       'libraries/' + encodeURIComponent(id) + '/changes?' + new URLSearchParams({ baseline })),
+    libraryTraces: () => call<import('./projectWorkflow').LibraryElementTrace[]>('libraries/traces'),
+    traceLibraryElement: (data: { linkId: string; expectedBaseline: string; localElementId: string; libraryElementId: string }) =>
+      send<import('./projectWorkflow').LibraryElementTrace>('libraries/traces', 'POST', data),
+    removeLibraryTrace: (id: string) => call<void>('libraries/traces/' + encodeURIComponent(id), { method: 'DELETE' }),
     libraryUsages: (packageId: string) => call<{ projectId: string; name: string; baseline: string }[]>(
       'libraries/usages?' + new URLSearchParams({ packageId })),
     detachLibrary: (id: string) => call<void>('libraries/' + encodeURIComponent(id), { method: 'DELETE' }),

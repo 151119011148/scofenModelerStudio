@@ -119,6 +119,22 @@ class UmlXmiAdapterTest {
     }
 
     @Test
+    void sidecarPreservesIndependentSymbolsOfOneSemanticElement() {
+        ModelSnapshot base = sample();
+        var primary = base.notations().get(0);
+        var reference = new Notation("instance-ec24b500-eab2-4cf0-bd46-fbb7dbabf7d5", primary.diagramId(),
+                primary.elementId(), 440, 380, 180, 94, Map.of("fill", "#123456"));
+        var original = new ModelSnapshot(base.revision(), base.elements(), base.relationships(),
+                base.diagrams(), List.of(primary, reference));
+        ModelSnapshot back = adapter.importModel(adapter.exportModel(original));
+
+        assertThat(back.notations()).containsExactly(primary, reference);
+        assertThat(back.elements()).filteredOn(element -> element.id().equals(primary.elementId())).hasSize(1);
+        assertThat(back.diagrams()).singleElement().satisfies(diagram ->
+                assertThat(diagram.elementIds()).containsExactly("pkg-1", primary.elementId()));
+    }
+
+    @Test
     void sidecarCarriesDiagramFrameAndNotationStyles() {
         ModelSnapshot base = sample();
         Diagram styled = base.diagrams().get(0).withStyle(Map.of("frame", "off", "frameBorder", "#123456"));

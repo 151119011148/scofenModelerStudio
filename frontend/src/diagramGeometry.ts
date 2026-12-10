@@ -166,6 +166,20 @@ export function detachedDiagramPorts(items: CanvasPosition[], byId: ReadonlyMap<
   })
 }
 
+export function isNotationInstance(id: string): boolean {
+  return /^instance-[0-9a-f-]{36}$/i.test(id)
+}
+
+export function diagramNotationInstances(elements: readonly ModelElement[], notations: readonly Notation[], diagramId: string) {
+  const byId = new Map(elements.map(element => [element.id, element]))
+  return notations.flatMap(({ id, elementId, diagramId: owner, x, y, width, height, style }) => {
+    const element = byId.get(elementId)
+    if (owner !== diagramId || !element || !isNotationInstance(id)) return []
+    const position: CanvasPosition = { element, x, y, w: width, h: height, style: style ?? {} }
+    return [{ id, position }]
+  })
+}
+
 export function diagramPositions(visibleElements: ModelElement[], notations: Notation[], activeDiagramId: string, nodeSize: { width: number; height: number }): CanvasPosition[] {
   const paintOrder = (element: ModelElement, style: StyleMap) => {
     const variant = shapeVariantOf(element.type, style)
@@ -174,7 +188,7 @@ export function diagramPositions(visibleElements: ModelElement[], notations: Not
   }
   const byElement = new Map(
     notations
-      .filter((notation) => notation.diagramId === activeDiagramId)
+      .filter((notation) => notation.diagramId === activeDiagramId && !isNotationInstance(notation.id))
       .map((notation) => [notation.elementId, notation]),
   )
   return visibleElements.map((element, index) => {

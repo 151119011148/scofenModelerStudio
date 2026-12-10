@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import type { ElementTypeInfo, ModelElement, ModelSnapshot, Relationship } from './types'
 import {
-  clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
+  clipDiagramEnd, compactBddFields, detachedDiagramPorts, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership,
   diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor,
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
@@ -45,7 +45,9 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
       childrenByOwner.set(element.ownerId, children)
     }
     const ids = new Set(diagram?.elementIds)
-    const rawPositions = diagramPositions(elements.filter(element => ids.has(element.id)), snapshot?.notations ?? [], id, context.nodeSize)
+    const visible = elements.filter(element => ids.has(element.id))
+    const rawPositions = diagramPositions(visible, snapshot?.notations ?? [], id, context.nodeSize)
+    const instances = diagramNotationInstances(visible, snapshot?.notations ?? [], id)
     const stacks = fieldStacks(diagram?.kind ?? '', rawPositions.filter(position =>
       !shapeVariantOf(position.element.type, position.style)))
     const positions = compactBddFields(rawPositions, stacks)
@@ -59,7 +61,7 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
     const nodes = diagramRoutingNodes(diagram?.kind ?? '', positions)
     const ports = detachedDiagramPorts(positions, byId, ownershipLinksFor(byId, relationships))
     const routing = { nodes, edges: [...diagramEdgesFor(relations, id, nodes, diagram?.kind), ...ports] }
-    return { diagram, positions, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner }
+    return { diagram, positions, instances, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner }
 }
 
 function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string, context: DiagramViewContext) {
@@ -83,10 +85,13 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   const nodes = new Map<string, Change>()
   const lines = new Map<string, Change>()
   const counts = { added: 0, removed: 0, moved: 0, resized: 0, styled: 0, rerouted: 0, relationChanges: 0, renamed: 0 }
-  const ids = new Set([...before.byId.keys(), ...after.byId.keys()])
-  for (const nodeId of ids) {
-    const a = before.byId.get(nodeId)
-    const b = after.byId.get(nodeId)
+  const notationsOf = ({ byId, instances }: Scene) =>
+    new Map([...byId, ...instances.map(({ id, position }) => [id, position] as const)])
+  const beforeNotations = notationsOf(before)
+  const afterNotations = notationsOf(after)
+  for (const nodeId of new Set([...beforeNotations.keys(), ...afterNotations.keys()])) {
+    const a = beforeNotations.get(nodeId)
+    const b = afterNotations.get(nodeId)
     if (!a || !b) {
       nodes.set(nodeId, a ? 'removed' : 'added')
       counts[a ? 'removed' : 'added']++
@@ -132,7 +137,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   return { nodes, lines, counts, frame }
 }
 
-function boundsOf(scene: Pick<Scene, 'positions' | 'sequence' | 'routes'>) {
+function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'routes'>) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   const point = (x: number, y: number) => {
     left = Math.min(left, x)
@@ -140,7 +145,10 @@ function boundsOf(scene: Pick<Scene, 'positions' | 'sequence' | 'routes'>) {
     right = Math.max(right, x)
     bottom = Math.max(bottom, y)
   }
-  scene.positions.forEach(({ x, y, w, h }) => { point(x, y); point(x + w, y + h) })
+  for (const { x, y, w, h } of [...scene.positions, ...scene.instances.map(item => item.position)]) {
+    point(x, y)
+    point(x + w, y + h)
+  }
   scene.routes.forEach(path => path.forEach(({ x, y }) => point(x, y)))
   const sequence = scene.sequence
   if (sequence) {
@@ -269,6 +277,13 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       return <g key={id} data-preview-node={id} data-change={change}>
         {renderDiagramNode(position, nodeContext, placements.get(id) ?? 'below')}
         {change && nodeOutline(position, change)}
+      </g>
+    })}
+    {scene.instances.map(({ id, position }) => {
+      const change = changeOnSide(changes?.nodes, id)
+      return <g key={id} data-preview-instance={id} data-change={change}>
+        {change && nodeOutline(position, change)}
+        {renderDiagramNode(position, nodeContext, 'below')}
       </g>
     })}
     {swimlaneLayout === 'grid' && <SwimlaneGrid positions={scene.positions} />}

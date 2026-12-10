@@ -14,6 +14,10 @@ public record Notation(
         double height,
         Map<String, String> style) {
 
+    public static boolean isInstanceId(String id) {
+        return id != null && id.matches("instance-[0-9a-fA-F-]{36}");
+    }
+
     public Notation {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(diagramId, "diagramId");

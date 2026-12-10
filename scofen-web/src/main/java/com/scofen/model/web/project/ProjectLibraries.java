@@ -3,12 +3,14 @@ package com.scofen.model.web.project;
 import com.scofen.model.core.ValidationException;
 import com.scofen.model.metamodel.ElementType;
 import com.scofen.model.metamodel.ModelElement;
+import com.scofen.model.metamodel.ModelSnapshot;
 import com.scofen.model.web.auth.AuthService.Principal;
 import com.scofen.model.web.workspace.WorkspaceDirectory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -17,12 +19,17 @@ import java.util.UUID;
 @Component
 final class ProjectLibraries {
     private static final String KIND = "library-reference";
+    private static final String TRACE = "library-element-trace";
 
     record Source(String id, String name, List<ProjectWorkflow.BaselineInfo> versions) {}
     record PackageOption(String id, String name) {}
     record Link(String id, String source, String baseline, String packageId) {}
     record Content(Link link, String name, String version, List<ModelElement> elements) {}
     record Usage(String projectId, String name, String baseline) {}
+    record TraceInput(String linkId, String expectedBaseline, String localElementId, String libraryElementId) {}
+    record ElementTrace(String id, String source, String baseline, String localElementId, String libraryElementId) {}
+    record TraceView(ElementTrace trace, String localName, String libraryName, String versionName, boolean localMissing) {}
+    private record VersionKey(String source, String baseline) {}
 
     private final ProjectRecords records;
     private final ProjectAccess access;
@@ -80,6 +87,51 @@ final class ProjectLibraries {
                 .orElseThrow(() -> new ValidationException("该版本中找不到引用包"));
         var included = packageIds(elements, link.packageId());
         return new Content(link, name, baseline.info().name(), elements.stream().filter(item -> included.contains(item.id())).toList());
+    }
+
+    synchronized TraceView trace(String project, TraceInput input, ModelSnapshot local, Principal user) {
+        var localElement = local.elements().stream()
+                .filter(element -> element.id().equals(input.localElementId()) && !element.id().startsWith("ext-"))
+                .findFirst().orElseThrow(() -> new ValidationException("当前项目中找不到可追溯的元素"));
+        var library = open(project, input.linkId(), user);
+        if (!library.link().baseline().equals(input.expectedBaseline())) {
+            throw new ValidationException("共享包版本已更新，请重新打开共享包");
+        }
+        var target = library.elements().stream().filter(element -> element.id().equals(input.libraryElementId()))
+                .findFirst().orElseThrow(() -> new ValidationException("当前共享包中找不到要追溯的元素"));
+        var existing = records.list(project, TRACE, ElementTrace.class).stream()
+                .filter(trace -> trace.source().equals(library.link().source()) && trace.baseline().equals(library.link().baseline())
+                        && trace.localElementId().equals(localElement.id()) && trace.libraryElementId().equals(target.id()))
+                .findFirst();
+        var trace = existing.orElseGet(() -> {
+            var created = new ElementTrace(UUID.randomUUID().toString(), library.link().source(), library.link().baseline(),
+                    localElement.id(), target.id());
+            records.save(project, TRACE, created.id(), created);
+            return created;
+        });
+        return new TraceView(trace, localElement.name(), target.name(), library.version(), false);
+    }
+
+    List<TraceView> traces(String project, ModelSnapshot local, Principal user) {
+        var names = new HashMap<String, String>();
+        local.elements().forEach(element -> names.put(element.id(), element.name()));
+        var versions = new HashMap<VersionKey, ProjectWorkflow.Baseline>();
+        return records.list(project, TRACE, ElementTrace.class).stream()
+                .filter(trace -> access.grant(trace.source(), user).canView())
+                .flatMap(trace -> {
+                    var version = versions.computeIfAbsent(new VersionKey(trace.source(), trace.baseline()),
+                            key -> workflow.baseline(key.source(), key.baseline()));
+                    String localName = names.get(trace.localElementId());
+                    return version.snapshot().elements().stream()
+                            .filter(item -> item.id().equals(trace.libraryElementId()))
+                            .findFirst().stream().map(target -> new TraceView(trace, localName, target.name(),
+                                    version.info().name(), localName == null));
+                }).sorted(java.util.Comparator.comparing((TraceView item) -> item.localName() == null ? "" : item.localName())
+                        .thenComparing(TraceView::libraryName).thenComparing(item -> item.trace().id())).toList();
+    }
+
+    synchronized void removeTrace(String project, String id) {
+        records.delete(project, TRACE, id);
     }
 
     List<Usage> usages(String source, String packageId, Principal principal) {

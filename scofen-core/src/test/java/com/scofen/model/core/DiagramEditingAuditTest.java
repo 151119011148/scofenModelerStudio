@@ -53,6 +53,48 @@ class DiagramEditingAuditTest {
     }
 
     @Test
+    void notationInstancesHaveIndependentGeometryAndAreRestoredExactly() {
+        seed();
+        String id = "instance-" + UUID.randomUUID();
+        String other = "instance-" + UUID.randomUUID();
+        command("SET_NOTATION_STYLE", Map.of("items", List.of(Map.of("notationId", "n-d1-a",
+                "style", Map.of("positionLocked", "on", "fill", "#abcdef")))));
+        var primary = executor.repository().findNotation("n-d1-a").orElseThrow();
+        for (String instance : List.of(id, other)) {
+            command("CREATE_NOTATION_INSTANCE", Map.of("id", instance, "diagramId", "d1", "elementId", "a",
+                    "x", instance.equals(id) ? 400 : 800, "y", 140, "width", 214, "height", 76));
+        }
+        var sibling = executor.repository().findNotation(other).orElseThrow();
+        assertThat(sibling.style()).containsEntry("fill", "#abcdef").doesNotContainKey("positionLocked");
+        command("MOVE_NOTATION_INSTANCE", Map.of("id", id, "x", 460, "y", 170, "width", 230, "height", 90));
+        var moved = executor.repository().findNotation(id).orElseThrow();
+        assertThat(moved.x()).isEqualTo(460);
+        assertThat(moved.width()).isEqualTo(230);
+        assertThat(executor.repository().findNotation(other)).contains(sibling);
+        assertThat(executor.repository().findNotation(primary.id())).contains(primary);
+        assertThat(executor.repository().findDiagram("d1").orElseThrow().elementIds()).containsExactly("a", "b");
+
+        command("DELETE_NOTATION_INSTANCE", Map.of("id", id));
+        assertThat(executor.repository().findNotation(id)).isEmpty();
+        assertThat(executor.repository().findRelationship("r")).isPresent();
+        executor.undo("tester");
+        assertThat(executor.repository().findNotation(id)).contains(moved);
+
+        command("SET_DIAGRAM_CONTENT", Map.of("diagramId", "d1", "elementIds", List.of("b"),
+                "hiddenRelationshipIds", List.of()));
+        assertThat(executor.repository().findNotation(id)).isEmpty();
+        assertThat(executor.repository().findNotation(other)).isEmpty();
+        executor.undo("tester");
+        assertThat(executor.repository().findNotation(id)).contains(moved);
+        assertThat(executor.repository().findNotation(other)).contains(sibling);
+
+        command("REMOVE_FROM_DIAGRAM", Map.of("diagramId", "d1", "elementId", "a"));
+        assertThat(executor.repository().findNotation(id)).isEmpty();
+        executor.undo("tester");
+        assertThat(executor.repository().findNotation(id)).contains(moved);
+    }
+
+    @Test
     void frozenDiagramAndLockedNodeRejectWritesAtTheCommandBoundary() {
         seed();
         var move = Map.<String, Object>of("diagramId", "d1", "elementId", "a", "x", 130, "y", 130);

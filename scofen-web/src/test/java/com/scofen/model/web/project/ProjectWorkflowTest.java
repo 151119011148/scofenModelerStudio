@@ -186,6 +186,45 @@ class ProjectWorkflowTest {
     }
 
     @Test
+    void libraryElementTracesPinTheBaselineAndRequireAccessToBothProjects() {
+        String source = directory.addProject("personal", "Library", "", owner.username()).id();
+        String destination = directory.addProject("personal", "Consumer", "", owner.username()).id();
+        access.changeMember(destination, owner, visitor.username(), "viewer");
+        var libraries = new ProjectLibraries(records, access, workflow, directory);
+        var sourceModel = model();
+        create(sourceModel, "lib", "Package", "Shared package", "root");
+        create(sourceModel, "target", "Block", "Original name", "lib");
+        create(sourceModel, "unshared", "Block", "Outside the library", "root");
+        var old = workflow.publish(source, sourceModel.snapshot(), owner, "Library v1", "");
+        var destModel = model();
+        create(destModel, "client", "Block", "Local block", "root");
+        var link = libraries.save(destination, new ProjectLibraries.Link(null, source, old.id(), "lib"), owner);
+        var input = new ProjectLibraries.TraceInput(link.id(), old.id(), "client", "target");
+
+        assertThatThrownBy(() -> libraries.trace(destination,
+                new ProjectLibraries.TraceInput(link.id(), old.id(), "client", "unshared"), destModel.snapshot(), owner))
+                .isInstanceOf(ValidationException.class);
+        var trace = libraries.trace(destination, input, destModel.snapshot(), owner);
+        assertThat(libraries.trace(destination, input, destModel.snapshot(), owner).trace().id()).isEqualTo(trace.trace().id());
+        assertThat(libraries.traces(destination, destModel.snapshot(), visitor)).isEmpty();
+
+        access.changeMember(source, owner, visitor.username(), "viewer");
+        execute(sourceModel, "RENAME_ELEMENT", Map.of("id", "target", "name", "Updated name"));
+        var latest = workflow.publish(source, sourceModel.snapshot(), owner, "Library v2", "");
+        libraries.save(destination, new ProjectLibraries.Link(link.id(), source, latest.id(), "lib"), owner);
+        assertThatThrownBy(() -> libraries.trace(destination, input, destModel.snapshot(), owner))
+                .isInstanceOf(ValidationException.class);
+        assertThat(libraries.traces(destination, destModel.snapshot(), visitor)).singleElement().satisfies(read -> {
+            assertThat(read.libraryName()).isEqualTo("Original name");
+            assertThat(read.trace().baseline()).isEqualTo(old.id());
+        });
+        libraries.detach(destination, link.id());
+        assertThat(libraries.traces(destination, destModel.snapshot(), owner)).hasSize(1);
+        libraries.removeTrace(destination, trace.trace().id());
+        assertThat(libraries.traces(destination, destModel.snapshot(), owner)).isEmpty();
+    }
+
+    @Test
     void evidenceAndResolvedReviewsAreFrozenWithTheBaseline() {
         var model = model();
         create(model, "req", "Requirement", "Requirement", "root");

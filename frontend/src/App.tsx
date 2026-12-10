@@ -65,6 +65,7 @@ import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movab
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
 import { DiagramSimulation } from './DiagramSimulation'
+import { ParametricSimulation } from './ParametricSimulation'
 import { exportReqIf } from './reqif'
 import { RESIZE_HANDLES, resizeShape, type ResizeHandle } from './shapeResize'
 import { SwimlaneGrid } from './SwimlaneGrid'
@@ -74,7 +75,7 @@ import {
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
-import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, type LayoutInput } from './layout'
+import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, layoutSelectedSwimlanes, type LayoutInput } from './layout'
 import { layoutBddHierarchy } from './bddLayout'
 import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
@@ -92,8 +93,9 @@ import { TABLE_VIEWS, tableViewIcon, tableViewLabel } from './TableView'
 import type { TableViewId } from './TableView'
 import { ProjectPanel, type ProjectSection } from './ProjectPanel'
 import { RequirementImportPanel } from './RequirementImportPanel'
-import { readObjectLink } from './projectWorkflow'
-import type { ObjectLink, ObjectTarget, ProjectOverview } from './projectWorkflow'
+import { LibraryTraceOverlay, layoutLibraryTraceTargets } from './LibraryTraceOverlay'
+import { readObjectLink, requestId } from './projectWorkflow'
+import type { LibraryElementTrace, ObjectLink, ObjectTarget, ProjectOverview } from './projectWorkflow'
 import './projectWorkflow.css'
 import TaggedValuesEditor from './TaggedValuesEditor'
 import TypedTagsEditor from './TypedTagsEditor'
@@ -103,8 +105,9 @@ import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
+import { DiagramNotationInstance } from './DiagramNotationInstance'
 import {
-  compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramPositions, diagramRelationshipMembership,
+  compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
   diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
@@ -1049,6 +1052,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 当前打开的需求表 / 通用表 / 通用矩阵视图；与 activeDiagramId 并存，切回图标签即恢复画布。 */
   const [activeViewId, setActiveViewId] = useState<TableViewId | ''>('')
   const [selectedId, setPrimaryElementId] = useState<string | null>(null)
+  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
   const [treeElementSelectionId, setTreeElementSelectionId] = useState<string | null>(null)
   const [selectedDiagramId, setPrimaryDiagramId] = useState<string | null>(null)
   // 关系是独立模型对象：选中连线后在属性窗口按关系类型的元类链编辑属性。
@@ -1056,17 +1060,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [canvasPicks, setCanvasPicks] = useState<CanvasPick[]>([])
   const canvasSelection = useRef(false)
   const setSelectedId = useCallback((id: string | null) => {
+    setSelectedInstanceId(null)
     canvasSelection.current = false
     setCanvasPicks([])
     setPrimaryElementId(id)
   }, [])
   const setSelectedRelationId = useCallback((id: string | null) => {
+    setSelectedInstanceId(null)
     canvasSelection.current = false
     setCanvasPicks([])
     setPrimaryRelationId(id)
   }, [])
   const setSelectedDiagramId = useCallback((id: string | null) => {
     if (id) {
+      setSelectedInstanceId(null)
       canvasSelection.current = false
       setCanvasPicks([])
     }
@@ -1247,6 +1254,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [requirementImportOpen, setRequirementImportOpen] = useState(false)
   const [projectOverview, setProjectOverview] = useState<{ project: string; value: ProjectOverview } | null>(null)
   const overview = projectOverview?.project === activeProjectId ? projectOverview.value : null
+  const [showLibraryTraces, setShowLibraryTraces] = useState(false)
+  const [libraryTraces, setLibraryTraces] = useState<{ project: string; entries: LibraryElementTrace[] } | null>(null)
+  const [libraryTraceError, setLibraryTraceError] = useState(false)
+  useEffect(() => {
+    if (!showLibraryTraces || !activeProjectId || !overview) return
+    let active = true
+    setLibraryTraceError(false)
+    void projectApi(activeProjectId).libraryTraces().then(entries => {
+      if (active) setLibraryTraces({ project: activeProjectId, entries })
+    }, () => {
+      if (active) { setLibraryTraces(null); setLibraryTraceError(true) }
+    })
+    return () => { active = false }
+  }, [activeProjectId, overview, showLibraryTraces])
   const activeGrant = overview?.grant ?? workspace?.spaces.flatMap(space => space.projects).find(project => project.id === activeProjectId)?.grant
   const noAccessibleProjects = workspace?.currentProjectId === ''
   const [presentation, setPresentation] = useState(false)
@@ -2406,6 +2427,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const selectionSet = useMemo(() => new Set(activePicks.filter(pick => pick.kind === 'element').map(pick => pick.id)), [activePicks])
   const relationSelectionSet = useMemo(() => new Set(activePicks.filter(pick => pick.kind === 'relation').map(pick => pick.id)), [activePicks])
   const selectCanvasPicks = useCallback((picks: CanvasPick[]) => {
+    setSelectedInstanceId(null)
     const primary = picks.at(-1)
     canvasSelection.current = Boolean(primary)
     setCanvasPicks(picks.length > 1 ? picks : [])
@@ -2666,10 +2688,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 选中元素在当前图里的记法（坐标 / 尺寸）；不在图内时为 null。 */
   const selectionNotation = useMemo(
     () => (selectedId
-      ? model.notations.find((notation) => notation.diagramId === activeDiagramId && notation.elementId === selectedId) ?? null
+      ? model.notations.find(notation => notation.diagramId === activeDiagramId && notation.elementId === selectedId
+        && (selectedInstanceId ? notation.id === selectedInstanceId : !isNotationInstance(notation.id))) ?? null
       : null),
-    [model.notations, activeDiagramId, selectedId],
+    [model.notations, activeDiagramId, selectedId, selectedInstanceId],
   )
+  const activeInstanceId = selectionNotation && isNotationInstance(selectionNotation.id) ? selectionNotation.id : null
 
   /**
    * Where-used：选中对象被哪些图、关系、属性引用。与「关系」页签的出 / 入边不同，
@@ -3724,6 +3748,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const baseNotationPositions = useMemo(() => diagramPositions(visibleElements, model.notations, activeDiagramId, nodeSize),
     [visibleElements, model.notations, activeDiagramId, nodeSize])
+  const notationInstances = useMemo(() => diagramNotationInstances(visibleElements, model.notations, activeDiagramId),
+    [visibleElements, model.notations, activeDiagramId])
   const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, baseNotationPositions.filter(position =>
     !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, baseNotationPositions])
   const basePositions = useMemo(() => compactBddFields(baseNotationPositions, fieldGroups), [baseNotationPositions, fieldGroups])
@@ -3731,18 +3757,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const canEditCanvas = canEdit && !diagramFrozen
   const positionLocked = useMemo(() => {
     const ids = new Set(model.notations.filter(item => item.diagramId === activeDiagramId
-      && item.style?.positionLocked === 'on').map(item => item.elementId))
+      && !isNotationInstance(item.id) && item.style?.positionLocked === 'on').map(item => item.elementId))
     for (const { header, rows } of fieldGroups) {
       const group = [header, ...rows].map(item => item.element.id)
       if (group.some(id => ids.has(id))) group.forEach(id => ids.add(id))
     }
     return ids
   }, [model.notations, activeDiagramId, fieldGroups])
-  const movableSelection = useMemo(() => new Set([...movableFieldSelection(selectionSet, fieldGroups)]
-    .filter(id => !positionLocked.has(id))), [selectionSet, fieldGroups, positionLocked])
+  const movableSelection = useMemo(() => activeInstanceId ? new Set<string>()
+    : new Set([...movableFieldSelection(selectionSet, fieldGroups)].filter(id => !positionLocked.has(id))),
+  [activeInstanceId, selectionSet, fieldGroups, positionLocked])
 
   const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
   useLayoutEffect(() => {
+    setSelectedInstanceId(null)
     cancelAnimationFrame(gestureFrame.current)
     gestureFrame.current = 0
     latestPointer.current = null
@@ -3848,6 +3876,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [positions, basePositions, basePortLinks, positionById, ownershipRelations])
 
   const baseRoutingNodes = useMemo(() => diagramRoutingNodes(activeDiagramKind, basePositions), [activeDiagramKind, basePositions])
+  const libraryTraceTargets = useMemo(() => showLibraryTraces && activeDiagramKind !== 'seq' && libraryTraces?.project === activeProjectId
+    ? layoutLibraryTraceTargets(libraryTraces.entries, baseRoutingNodes) : [],
+  [showLibraryTraces, activeProjectId, activeDiagramKind, libraryTraces, baseRoutingNodes])
   const routingNodes = useMemo(() => positions === basePositions ? baseRoutingNodes : diagramRoutingNodes(activeDiagramKind, positions),
     [activeDiagramKind, positions, basePositions, baseRoutingNodes])
   const routingById = useMemo(() => new Map(routingNodes.map(node => [node.id, node])), [routingNodes])
@@ -3890,14 +3921,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
-    if (!seqLayout && positions.length === 0) {
+    const symbols = [...positions, ...notationInstances.map(item => item.position)]
+    if (!seqLayout && symbols.length === 0) {
       return null
     }
     const box = seqLayout ? { ...seqLayout.box } : {
-      left: Math.min(...positions.map((item) => item.x)),
-      top: Math.min(...positions.map((item) => item.y)),
-      right: Math.max(...positions.map((item) => item.x + item.w)),
-      bottom: Math.max(...positions.map((item) => item.y + item.h)),
+      left: Math.min(...symbols.map((item) => item.x)),
+      top: Math.min(...symbols.map((item) => item.y)),
+      right: Math.max(...symbols.map((item) => item.x + item.w)),
+      bottom: Math.max(...symbols.map((item) => item.y + item.h)),
+    }
+    for (const { rect } of libraryTraceTargets) {
+      box.right = Math.max(box.right, rect.x + rect.w)
+      box.bottom = Math.max(box.bottom, rect.y + rect.h)
     }
     for (const route of renderedRoutes.values()) {
       for (const point of route) {
@@ -3916,7 +3952,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       box.bottom = Math.max(box.bottom, point.y + height / 2)
     }
     return box
-  }, [positions, renderedRoutes, seqLayout, edgeLabels, labelPositions])
+  }, [positions, notationInstances, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets])
 
   /**
    * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
@@ -4000,6 +4036,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setPan({ x: left - (viewportWidth / next - width) / 2, y: top - padding / next })
   }, [drawingBounds, viewportWidth, viewportHeight])
 
+  const fittedLibraryTraceScope = useRef('')
+  useLayoutEffect(() => {
+    if (!showLibraryTraces) {
+      fittedLibraryTraceScope.current = ''
+      return
+    }
+    if (!libraryTraceTargets.length || fittedLibraryTraceScope.current === canvasScope) return
+    fittedLibraryTraceScope.current = canvasScope
+    fitCanvas()
+  }, [canvasScope, fitCanvas, libraryTraceTargets.length, showLibraryTraces])
+
   const enterPresentation = () => {
     if (!activeDiagramObj || activeViewId || busy) return
     setMenubarOpen(null)
@@ -4061,7 +4108,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const diagramStyle = swimlane && activeDiagramObj && swimlane.layout !== swimlaneLayoutOf(activeDiagramObj.style)
         ? { diagramId: activeDiagramObj.id, style: { swimlaneLayout: swimlane.layout } } : undefined
       const elementsById = new Map(snapshot.elements.map((item) => [item.id, item]))
-      const notationBy = new Map(snapshot.notations.map((item) => [`${item.diagramId}|${item.elementId}`, item]))
+      const notationBy = new Map(snapshot.notations.filter(item => !isNotationInstance(item.id)).map((item) => [`${item.diagramId}|${item.elementId}`, item]))
       const batches: { items: Record<string, unknown>[]; routes: Record<string, unknown>[] }[] = []
       let batch: typeof batches[number] = { items: [], routes: [] }
       let moved = 0
@@ -4117,17 +4164,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         const partial = scope === 'selection' || locked.size > 0
         const eligible = scope === 'selection' ? movableSelection : ids
-        const movingIds = new Set(elements.filter(element => eligible.has(element.id) && !locked.has(element.id))
-          .map(element => element.id))
-        if (partial && (!movingIds.size || elements.some(element => isPartitionType(element.type)))) {
+        const hasSwimlanes = elements.some(element => isPartitionType(element.type))
+        const laneSelection = partial && hasSwimlanes
+        const movingIds = new Set(elements.filter(element => eligible.has(element.id) && !locked.has(element.id)
+          && (!laneSelection || !isPartitionType(element.type))).map(element => element.id))
+        if (partial && !movingIds.size) {
           skipped += 1
           continue
         }
         const { input, expand } = fieldStackLayout(partial ? {
           ...originalInput, elements: elements.filter(element => movingIds.has(element.id)),
         } : originalInput, stacks.filter(stack => !partial || movingIds.has(stack.header.element.id)))
-        const hasSwimlanes = elements.some((element) => isPartitionType(element.type))
-        if (strategy === 'spaced' && hasSwimlanes) {
+        const lanePlacements = laneSelection ? layoutSelectedSwimlanes(originalInput, originals, movingIds) : null
+        if ((laneSelection && !lanePlacements) || (strategy === 'spaced' && hasSwimlanes && !laneSelection)) {
           skipped += 1
           continue
         }
@@ -4140,7 +4189,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         const result = layered && !specialized && !hasSwimlanes && engine ? await engine.layout(input) : null
         const stackHeaders = new Set(stacks.map(stack => stack.header.element.id))
-        const units = strategy === 'spaced' ? spreadDiagram(input.elements.map((element, index) => {
+        const units = lanePlacements ?? (strategy === 'spaced' ? spreadDiagram(input.elements.map((element, index) => {
           const id = element.id
           const notation = notationBy.get(`${diagram.id}|${id}`)
           const size = input.sizeOf?.(id) ?? sizeOf(id)
@@ -4152,15 +4201,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             : undefined
           return { id, x: notation?.x ?? 36 + (index % 3) * 196,
             y: notation?.y ?? 36 + Math.floor(index / 3) * 128, ...size, height }
-        }), bounds) : specialized ?? result?.placements ?? autoLayout(input).placements
+        }), bounds) : specialized ?? result?.placements ?? autoLayout(input).placements)
         if (units.length !== input.elements.length || hasLayoutOverlap(units, (id) => input.sizeOf?.(id) ?? sizeOf(id), hasSwimlanes)) {
           skipped += 1
           continue
         }
-        const placements = partial
+        const placements = lanePlacements ?? (partial
           ? placePartialLayout(expand(units), originals, [...originals].filter(([id]) => !movingIds.has(id)).map(([, rect]) => rect),
             sizeOf, bounds)
-          : expand(units)
+          : expand(units))
         if (!placements) {
           skipped += 1
           continue
@@ -4477,16 +4526,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // ── 图形样式：三处写入都走命令（服务端权威 / 可撤销 / WS Patch 广播） ──
   /** 当前图上被选中元素对应的记法 id：多选时一次批量命令写完，一步撤销。 */
   const styleTargetIds = useMemo(() => {
-    const picked = selectionSet
+    if (activeInstanceId) return [activeInstanceId]
     return model.notations
-      .filter((notation) => notation.diagramId === activeDiagramId && picked.has(notation.elementId))
-      .map((notation) => notation.id)
-  }, [model.notations, activeDiagramId, selectionSet])
+      .filter(notation => notation.diagramId === activeDiagramId && selectionSet.has(notation.elementId) && !isNotationInstance(notation.id))
+      .map(notation => notation.id)
+  }, [model.notations, activeDiagramId, selectionSet, activeInstanceId])
 
   const selectedNotationsByType = useMemo(() => {
     const result = new Map<string, typeof model.notations>()
+    const targets = new Set(styleTargetIds)
     for (const notation of model.notations) {
-      if (notation.diagramId !== activeDiagramId || !selectionSet.has(notation.elementId)) continue
+      if (!targets.has(notation.id)) continue
       const element = elementById.get(notation.elementId)
       if (!element) continue
       const code = codeOf(element.type)
@@ -4495,7 +4545,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       result.set(code, notations)
     }
     return result
-  }, [activeDiagramId, selectionSet, model.notations, elementById, codeOf])
+  }, [styleTargetIds, model.notations, elementById, codeOf])
 
   const currentLineStyle = useMemo(
     () => relationStyleOf(selectedRelation, activeDiagramId),
@@ -5598,7 +5648,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     jumpToDiagram(diagram.id)
-    const notation = model.notations.find((item) => item.diagramId === diagram.id && item.elementId === elementId)
+    const notation = model.notations.find((item) => item.diagramId === diagram.id && item.elementId === elementId && !isNotationInstance(item.id))
     if (notation) {
       positionedDiagram.current = JSON.stringify([activeProjectId, diagram.id])
       setPan({
@@ -7611,7 +7661,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ? (activeSpec?.allowedTypes.includes(codeOf(menuElement.type)) ?? false)
     : false
 
-  const quickNode = selectedId && canEditCanvas && !relationTool && !moving && !panDrag && !marquee
+  const quickNode = selectedId && !activeInstanceId && canEditCanvas && !relationTool && !moving && !panDrag && !marquee
     && canvasPicks.length <= 1 && !seqFragmentIds.has(selectedId) && seqLayout?.frame?.element.id !== selectedId
     ? positionById.get(selectedId) : undefined
   const resizeNode = quickNode && !positionLocked.has(quickNode.element.id) && activeDiagramId && !presentation && !nudge && !legendMatches &&
@@ -8316,11 +8366,40 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const setPositionLock = (elementId: string) => {
-    const notation = model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === elementId)
+    const notation = model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === elementId && !isNotationInstance(item.id))
     if (!notation || !canEditCanvas) return
     void runCommand('SET_NOTATION_STYLE', { items: [{ notationId: notation.id,
       style: { positionLocked: notation.style?.positionLocked === 'on' ? '' : 'on' } }] })
     setMenu(null)
+  }
+
+  const canAddInstance = (element: ModelElement) => activeDiagramObj && !activeDiagramObj.customTypeId
+    && !['seq', 'act', 'stm'].includes(activeDiagramKind)
+    && !['port', 'flowport'].includes(shapeOf(element.type))
+
+  const selectInstance = (id: string, elementId: string) => {
+    selectCanvasPicks([{ kind: 'element', id: elementId }])
+    setSelectedInstanceId(id)
+  }
+
+  const addInstance = async (elementId: string) => {
+    const original = baseNotationPositions.find(position => position.element.id === elementId)
+    if (!original || !canEditCanvas || !canAddInstance(original.element)) return
+    const id = 'instance-' + requestId()
+    const origin = { elementId, x: original.x + original.w + 36, y: original.y }
+    const free = placePartialLayout([origin], new Map(), [...basePositions, ...notationInstances.map(item => item.position)],
+      () => original, { maxX: canvas.maxX, maxY: canvas.maxY })?.[0]
+    if (!free) {
+      say(pick('画布内没有可放置引用图形的空间', 'No free space for the reference symbol'))
+      return
+    }
+    const ok = await runCommand('CREATE_NOTATION_INSTANCE', { id, elementId, diagramId: activeDiagramId,
+      x: free.x, y: free.y, width: original.w, height: original.h })
+    if (ok) selectInstance(id, elementId)
+  }
+
+  const removeInstance = async (id: string) => {
+    if (canEditCanvas && await runCommand('DELETE_NOTATION_INSTANCE', { id })) selectCanvasPicks([])
   }
 
   const deleteSelection = () => {
@@ -8363,7 +8442,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       void runCommand('DELETE_RELATIONSHIP', { id })
     }
   }
-  removeCanvasSelectionRef.current = () => removeFromDiagram(activePicks)
+  removeCanvasSelectionRef.current = () => activeInstanceId ? void removeInstance(activeInstanceId) : removeFromDiagram(activePicks)
   deleteSelectionRef.current = deleteSelection
   renameSelectionRef.current = renameSelection
 
@@ -10144,6 +10223,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               {activeDiagramObj && ['act', 'stm'].includes(activeDiagramKind) && <div className="dt-actions">
                 <button type="button" onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('单步运行', 'Step simulation')}</button>
               </div>}
+              {activeDiagramObj && activeDiagramKind === 'par' && <div className="dt-actions">
+                <button type="button" onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('约束求值', 'Evaluate constraints')}</button>
+              </div>}
               {activeDiagramObj && canEdit && <div className="dt-actions">
                 <button type="button" disabled={busy} onClick={() => void applyFrameStyle({ frozen: diagramFrozen ? '' : 'on' })}>
                   {diagramFrozen ? pick('解冻图面', 'Unfreeze') : pick('冻结图面', 'Freeze')}
@@ -10179,6 +10261,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   <option value="column" disabled={!canSetColumn && selectedLane.style.swimlaneAxis !== 'column'}>{pick('列分区', 'Column partition')}</option>
                 </select>}
               </>}
+              {activeDiagramObj && activeDiagramKind !== 'seq' && !isScheduleDiagram(activeDiagramObj) &&
+                <button type="button" className="dt-frame-toggle" aria-pressed={showLibraryTraces}
+                  onClick={() => setShowLibraryTraces(value => !value)}>{pick('共享库追溯', 'Library traces')}</button>}
+              {showLibraryTraces && libraryTraceError && <span role="alert">{pick('读取共享库追溯失败', 'Could not load library traces')}</span>}
+              {activeInstanceId && <button type="button" className="dt-frame-toggle" disabled={!canEditCanvas || busy}
+                onClick={() => void removeInstance(activeInstanceId)}>{pick('移除引用图形', 'Remove reference symbol')}</button>}
               <button type="button" className={`dt-frame-toggle${legendKey ? ' active' : ''}`}
                 aria-expanded={legendOpen} aria-controls="diagram-legend"
                 disabled={!activeDiagramObj || legendEntries.size === 0}
@@ -10330,10 +10418,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               const id = position.element.id
               if (!passesLegend(id) || seqLayout?.frame?.element.id === id || seqFragmentIds.has(id)) return null
               return <CanvasNode key={id} position={position} render={renderNode}
-                selected={selectedId === id} multiSelected={canvasPicks.length > 1 && selectionSet.has(id)}
+                selected={!activeInstanceId && selectedId === id} multiSelected={canvasPicks.length > 1 && selectionSet.has(id)}
                 isLinkSource={relationSource === id} dragging={moving?.elementId === id}
                 interfaceNamePlacement={interfaceNamePlacements.get(id) ?? 'below'} />
             })}
+            {notationInstances.filter(({ position }) => passesLegend(position.element.id)).map(({ id, position }) =>
+              <DiagramNotationInstance key={id} id={id} position={position} selected={activeInstanceId === id}
+                label={pick('引用图形', 'Reference symbol') + ' · ' + position.element.name}
+                resizeLabel={pick('调整引用图形尺寸', 'Resize reference symbol')}
+                canMove={canEditCanvas && !busy && position.style.positionLocked !== 'on'}
+                bounds={canvas} toPoint={toSvgPoint} onSelect={() => selectInstance(id, position.element.id)}
+                onCommit={({ x, y, w, h }) => void runCommand('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h })}
+                render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById },
+                  interfaceNamePlacements.get(shape.element.id) ?? 'below', { selected })} />)}
+            {!!libraryTraceTargets.length && <LibraryTraceOverlay
+              targets={libraryTraceTargets.filter(item => passesLegend(item.trace.localElementId))}
+              label={pick('打开共享库基线', 'Open library baseline')} />}
             {laneLayout === 'grid' && <SwimlaneGrid positions={positions.filter(({ element }) => passesLegend(element.id))} />}
             {seqLayout?.activations.filter(activation => passesLegend(activation.lifelineId)).map(renderSeqActivation)}
             {seqDrag?.moved && seqLayout?.messages[seqDrag.targetIndex] && (
@@ -10792,6 +10892,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           {menuTarget?.kind === 'element' && (
             <>
               {menu?.fromCanvas && <>
+                {menuElement && canAddInstance(menuElement) && <button type="button" disabled={!canEditCanvas || busy} onClick={() => {
+                  setMenu(null)
+                  void addInstance(menuTarget.id)
+                }}>{pick('添加引用图形', 'Add reference symbol')}</button>}
                 <button type="button" disabled={!canEditCanvas} onClick={() => {
                   setRelatedDialog({ id: menuTarget.id, type: '', direction: 'both', depth: 1, local: false })
                   setMenu(null)
@@ -10800,7 +10904,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   removeFromDiagram([{ kind: 'element', id: menuTarget.id }]); setMenu(null)
                 }}>{pick('从当前图移除图形', 'Remove symbol from diagram')}</button>
                 <button type="button" disabled={!canEditCanvas} onClick={() => setPositionLock(menuTarget.id)}>
-                  {model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === menuTarget.id)?.style?.positionLocked === 'on'
+                  {model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === menuTarget.id && !isNotationInstance(item.id))?.style?.positionLocked === 'on'
                     ? pick('解除图元固定', 'Unlock position') : pick('固定图元位置', 'Lock position')}
                 </button>
               </>}
@@ -11253,9 +11357,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
-      {simulateId && activeDiagramObj?.id === simulateId && <DiagramSimulation key={simulateId} diagram={activeDiagramObj}
-        elements={model.elements} relations={currentDiagramRelationships}
-        onLocate={id => selectCanvasPicks([{ kind: 'element', id }])} onClose={() => setSimulateId('')} />}
+      {simulateId && activeDiagramObj?.id === simulateId && (activeDiagramKind === 'par'
+        ? <ParametricSimulation key={simulateId} diagram={activeDiagramObj} elements={model.elements}
+          relations={currentDiagramRelationships} onClose={() => setSimulateId('')} />
+        : <DiagramSimulation key={simulateId} diagram={activeDiagramObj} elements={model.elements}
+          relations={currentDiagramRelationships} onLocate={id => selectCanvasPicks([{ kind: 'element', id }])}
+          onClose={() => setSimulateId('')} />)}
       {relatedDialog && <div className="modal-overlay" onPointerDown={() => setRelatedDialog(null)}>
         <div className="modal" role="dialog" aria-label={pick('显示相关元素', 'Display related elements')}
           onPointerDown={event => event.stopPropagation()}>

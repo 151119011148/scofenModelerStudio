@@ -117,6 +117,13 @@ export interface TraceResult {
 }
 
 export interface LibraryLink { id?: string; source: string; baseline: string; packageId: string }
+export interface LibraryElementTrace {
+  trace: { id: string; source: string; baseline: string; localElementId: string; libraryElementId: string }
+  localName?: string
+  libraryName: string
+  versionName: string
+  localMissing: boolean
+}
 export interface LibraryCatalog { sources: { id: string; name: string; versions: BaselineInfo[] }[]; links: LibraryLink[] }
 export interface LibraryContent { link: LibraryLink; name: string; version: string; elements: import('./types').ModelElement[] }
 

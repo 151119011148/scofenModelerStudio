@@ -388,7 +388,8 @@ public class ModelController {
                           @RequestAttribute(AuthController.PRINCIPAL_ATTRIBUTE) Principal principal) {
         String command = java.util.Objects.toString(request.type(), "");
         if (command.startsWith("RESTORE_") || command.equals("IMPORT_MODEL")
-                || (command.startsWith("DELETE_") && !principal.hasPermission(Permission.MODEL_DELETE.code()))) {
+                || (command.startsWith("DELETE_") && !command.equals("DELETE_NOTATION_INSTANCE")
+                    && !principal.hasPermission(Permission.MODEL_DELETE.code()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前角色不能执行此命令");
         }
         return commands(request, ProjectAccess.session(principal, sessionId), projectId);

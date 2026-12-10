@@ -110,6 +110,30 @@ public final class ProjectWorkflowController {
         return libraries.preview(context.project(), id, baseline, context.principal());
     }
 
+    @GetMapping("/libraries/traces")
+    public List<ProjectLibraries.TraceView> libraryTraces(HttpServletRequest request) {
+        var context = context(request);
+        return libraries.traces(context.project(), snapshot(context), context.principal());
+    }
+
+    @PostMapping("/libraries/traces")
+    public ProjectLibraries.TraceView traceLibraryElement(HttpServletRequest request,
+            @RequestBody ProjectLibraries.TraceInput input) {
+        var context = context(request);
+        require(context.grant().canEdit());
+        var saved = libraries.trace(context.project(), input, snapshot(context), context.principal());
+        sockets.projectRecordsChanged(context.project());
+        return saved;
+    }
+
+    @DeleteMapping("/libraries/traces/{id}")
+    public void removeLibraryTrace(HttpServletRequest request, @PathVariable String id) {
+        var context = context(request);
+        require(context.grant().canEdit());
+        libraries.removeTrace(context.project(), id);
+        sockets.projectRecordsChanged(context.project());
+    }
+
     @GetMapping("/libraries/usages")
     public List<ProjectLibraries.Usage> libraryUsages(HttpServletRequest request, @RequestParam String packageId) {
         var context = context(request);

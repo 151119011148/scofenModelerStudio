@@ -13,7 +13,8 @@ const source = await build({
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
       export { layoutBddHierarchy } from './bddLayout'
-      export { autoLayout, diagramLayoutEdges } from './layout'
+      export { autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes } from './layout'
+      export { solveParametricDiagram } from './parametricSolver'
       export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } from './notation'`,
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
@@ -21,7 +22,7 @@ const source = await build({
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
   diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
-  autoLayout, diagramLayoutEdges,
+  autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes, solveParametricDiagram,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
 
@@ -514,4 +515,58 @@ test('saving or reopening a manually moved edge preserves its parallel peer and 
   assert.deepEqual(reattached.get('moved')?.[0], { x: 80, y: 173 })
   assert.strictEqual(reattached.get('peer'), unedited.get('peer'))
   assert.strictEqual(reattached.get('crossing'), unedited.get('crossing'))
+})
+
+test('selection layout across swimlanes preserves the frames and avoids unselected nodes', () => {
+  const elements = [
+    ['lane-a', 'ActivityPartition'], ['lane-b', 'ActivityPartition'],
+    ['start', 'InitialNode', 'lane-a'], ['submit', 'OpaqueAction', 'lane-a'],
+    ['review', 'OpaqueAction', 'lane-b'], ['done', 'ActivityFinalNode', 'lane-b'],
+  ].map(([id,type,ownerId]) => ({ id, name: id, type, ownerId }))
+  const relationships = [['start','submit'], ['submit','review'], ['review','done']]
+    .map(([sourceId,targetId],index) => ({ id: 'r'+index, type: 'controlFlow', sourceId, targetId }))
+  const r = (x, y, w = 120, h = 54) => ({ x, y, w, h })
+  const original = new Map([
+    ['lane-a',r(20,20,245,500)], ['lane-b',r(265,20,245,500)],
+    ['start',r(90,74,24,24)], ['submit',r(128,350)], ['review',r(281,147)], ['done',r(370,417,24,24)],
+  ])
+  const input = { diagramKind: 'act', elements, relationships, bounds: { maxX: 1200, maxY: 900 },
+    nodeSize: { width: 120, height: 54 }, sizeOf: id => original.get(id), swimlaneLayout: 'vertical' }
+  const before = JSON.stringify([...original])
+  const result = layoutSelectedSwimlanes(input, original, new Set(['lane-a','submit','review']))
+  assert.deepEqual(result.map(item => item.elementId), ['submit','review'])
+  assert.equal(JSON.stringify([...original]), before)
+  assert(result[0].y < result[1].y)
+  for (const [index, node] of result.entries()) {
+    const lane = original.get(index ? 'lane-b' : 'lane-a')
+    assert(node.x >= lane.x + 8 && node.x + 120 <= lane.x + lane.w - 8)
+    assert(node.y > lane.y + 30 && node.y + 54 <= lane.y + lane.h - 8)
+    for (const fixed of ['start', 'done'].map(id => original.get(id))) {
+      assert(node.x + 120 <= fixed.x || node.x >= fixed.x + fixed.w || node.y + 54 <= fixed.y || node.y >= fixed.y + fixed.h)
+    }
+  }
+})
+
+test('parametric equations propagate over bindings, compute chained values and report conflicting inputs', () => {
+  const node = (id, type, ownerId, properties, name = id) => ({ id, type, name, ownerId, properties })
+  const elements = [
+    node('v', 'ValueProperty'), node('i', 'ValueProperty', null, { defaultValue: '2.5' }),
+    node('power', 'ValueProperty'), node('result', 'ValueProperty'),
+    node('a', 'ConstraintBlock', null, { constraint: 'p = u * c' }),
+    node('b', 'ConstraintBlock', null, { constraint: 'y = -x^2 + 9' }),
+    ...['p','u','c'].map(id => node(id, 'ConstraintParameter','a')),
+    ...['x','y'].map(id => node(id, 'ConstraintParameter','b')),
+  ]
+  const relations = [['v','u'],['i','c'],['power','p'],['power','x'],['result','y']]
+    .map(([sourceId,targetId]) => ({ type: 'binding', sourceId, targetId }))
+  const diagram = { kind: 'par', elementIds: ['v','i','power','result','b','a'] }
+  const result = solveParametricDiagram(diagram, elements, relations, new Map([['v',12]]))
+  assert.equal(result.properties.find(item => item.id === 'power').value, 30)
+  assert.equal(result.properties.find(item => item.id === 'result').value, -891)
+  assert.deepEqual(result.equations.map(item => item.state), ['solved','solved'])
+  const conflicting = solveParametricDiagram(diagram, elements, relations, new Map([['v',12],['power',10]]))
+  assert.equal(conflicting.equations.find(item => item.label === 'a').state, 'conflict')
+  elements.find(e => e.id === 'b').properties.constraint = 'y = x / 0; y = missing + 1; y = 1+f(x)'
+  const failures = solveParametricDiagram(diagram, elements, relations, new Map([['v',12]]))
+  assert.deepEqual(failures.equations.slice(0,3).map(item => item.state), ['nonFinite','unknownSymbol','invalid'])
 })
