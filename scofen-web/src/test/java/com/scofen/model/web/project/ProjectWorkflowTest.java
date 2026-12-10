@@ -45,6 +45,59 @@ class ProjectWorkflowTest {
     private final Principal visitor = user("reader", BuiltinRoles.VIEWER_PERMISSIONS);
 
     @Test
+    void reqIfReadsNamesDescriptionsAndHierarchyThroughTheExistingImportPreview() {
+        var file = new MockMultipartFile("file", "external.reqif", "application/xml", """
+                <REQ-IF xmlns="http://www.omg.org/spec/ReqIF/20110401/reqif.xsd">
+                  <CORE-CONTENT><REQ-IF-CONTENT>
+                    <SPEC-TYPES><SPEC-OBJECT-TYPE><SPEC-ATTRIBUTES>
+                      <ATTRIBUTE-DEFINITION-STRING IDENTIFIER="description" LONG-NAME="Description"/>
+                    </SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE></SPEC-TYPES>
+                    <SPEC-OBJECTS>
+                      <SPEC-OBJECT IDENTIFIER="R1" LONG-NAME="Top"/>
+                      <SPEC-OBJECT IDENTIFIER="R2" LONG-NAME="Child"><VALUES>
+                        <ATTRIBUTE-VALUE-STRING THE-VALUE="Keep &amp; verify">
+                          <DEFINITION><ATTRIBUTE-DEFINITION-STRING-REF>description</ATTRIBUTE-DEFINITION-STRING-REF></DEFINITION>
+                        </ATTRIBUTE-VALUE-STRING>
+                      </VALUES></SPEC-OBJECT>
+                    </SPEC-OBJECTS>
+                    <SPECIFICATIONS><SPECIFICATION><CHILDREN><SPEC-HIERARCHY>
+                      <CHILDREN><SPEC-HIERARCHY><OBJECT><SPEC-OBJECT-REF>R2</SPEC-OBJECT-REF></OBJECT></SPEC-HIERARCHY></CHILDREN>
+                      <OBJECT><SPEC-OBJECT-REF>R1</SPEC-OBJECT-REF></OBJECT>
+                    </SPEC-HIERARCHY></CHILDREN></SPECIFICATION></SPECIFICATIONS>
+                  </REQ-IF-CONTENT></CORE-CONTENT>
+                </REQ-IF>
+                """.getBytes(StandardCharsets.UTF_8));
+        var imported = imports.read(file);
+        assertThat(imported.rows()).containsExactly(List.of("R1", "", "Top", "", ""),
+                List.of("R2", "R1", "Child", "Keep & verify", ""));
+        var blocked = new MockMultipartFile("file", "blocked.reqif", "application/xml",
+                "<!DOCTYPE REQ-IF><REQ-IF/>".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> imports.read(blocked)).isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void packageWriteLockRejectsAnEditorAndDoesNotAdvanceTheModel() {
+        String project = directory.addProject("personal", "Locked model", "", owner.username()).id();
+        var editor = user("editor", BuiltinRoles.EDITOR_PERMISSIONS);
+        access.changeMember(project, owner, editor.username(), "editor");
+        var policy = new PackageEditing(access, records);
+        var model = model();
+        create(model, "library", "Package", "Library", "root");
+        create(model, "item", "Block", "Original", "library");
+        model.setWriteGuard((session, before, after, changes) -> policy.validate(project, session, before, after, changes));
+        policy.change(project, owner, model.snapshot(), "library", "lock");
+
+        long before = model.revision();
+        assertThatThrownBy(() -> model.execute("editor/session", Command.of("RENAME_ELEMENT", before, "rejected",
+                Map.of("id", "item", "name", "Blocked")))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(model.revision()).isEqualTo(before);
+        assertThat(model.repository().findElement("item").orElseThrow().name()).isEqualTo("Original");
+        model.execute("owner/session", Command.of("RENAME_ELEMENT", before, "accepted",
+                Map.of("id", "item", "name", "Edited by lock holder")));
+        assertThat(model.revision()).isEqualTo(before + 1);
+    }
+
+    @Test
     void membersCanReviewWithoutEditingAndReceivesOnlyTheirProjects() throws Exception {
         var a = directory.addProject("personal", "Project A", "", owner.username()).id();
         var b = directory.addProject("team", "Project B", "", owner.username()).id();
@@ -115,6 +168,21 @@ class ProjectWorkflowTest {
         assertThat(imports.commit(invalid, model, "test", "invalid").errors()).isEqualTo(2);
         assertThat(model.revision()).isEqualTo(invalid.baseRevision());
         assertThat(model.snapshot().elements()).extracting(ModelElement::name).doesNotContain("V");
+    }
+
+    @Test
+    void reimportPreservesLocalEditsAndRequiresResolutionForCompetingChanges() {
+        var model = model();
+        var rows = List.of(row(2, "R", "", "Requirement", "original"));
+        imports.commit(input(model, rows), model, "test", "initial");
+        var req = model.snapshot().elements().stream().filter(element -> element.name().equals("Requirement")).findFirst().orElseThrow();
+        execute(model, "UPDATE_PROPERTY", Map.of("id", req.id(), "key", "text", "value", "local"));
+        assertThat(imports.preview(input(model, rows), model.snapshot()).unchanged()).isEqualTo(1);
+        var external = input(model, List.of(row(2, "R", "", "Requirement", "incoming")));
+        assertThat(imports.preview(external, model.snapshot()).rows().get(0).message()).contains("本地与文件均已修改");
+        var accepted = new RequirementImport.Input(external.baseRevision(), external.source(), external.ownerId(), external.rows(), true);
+        imports.commit(accepted, model, "test", "explicit");
+        assertThat(model.repository().findElement(req.id()).orElseThrow().property("text")).isEqualTo("incoming");
     }
 
     @Test

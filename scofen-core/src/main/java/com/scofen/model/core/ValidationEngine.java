@@ -61,6 +61,15 @@ public final class ValidationEngine {
     }
 
     private static final String SCHEDULE_DATES = "schedule:dates";
+    public static final String REQUIREMENT_IMPORT_BASE = "import:baseline";
+
+    private static void assertRequirementImportBase(ElementType type, Object value) {
+        if (type != ElementType.REQUIREMENT || !(value instanceof Map<?, ?> values)
+                || !Set.of("name", "text", "requirementStatus", "ownerId").equals(values.keySet())
+                || values.values().stream().anyMatch(item -> !(item instanceof String text) || text.length() > 10000)) {
+            throw new ValidationException("无效的需求同步版本");
+        }
+    }
 
     private static void assertScheduleDates(ElementType type, Object value) {
         if ((type != ElementType.PACKAGE && type != ElementType.INSTANCE_SPECIFICATION)
@@ -74,6 +83,18 @@ public final class ValidationEngine {
         try {
             LocalDate first = LocalDate.parse(start);
             LocalDate last = LocalDate.parse(end);
+            Object actualStart = dates.get("actualStart"), actualEnd = dates.get("actualEnd");
+            if (actualStart != null || actualEnd != null) {
+                if (!(actualStart instanceof String actualFirst) || !(actualEnd instanceof String actualLast)
+                        || !actualFirst.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") || !actualLast.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+                    throw new ValidationException("实际日期须同时填写开始和结束日期");
+                }
+                LocalDate actualFrom = LocalDate.parse(actualFirst), actualTo = LocalDate.parse(actualLast);
+                if (actualFrom.getYear() == 0 || actualFrom.isAfter(actualTo)
+                        || (type == ElementType.INSTANCE_SPECIFICATION && !actualFrom.equals(actualTo))) {
+                    throw new ValidationException("实际结束日期须不早于实际开始日期，里程碑必须是单日");
+                }
+            }
             if (first.getYear() == 0 || first.isAfter(last)
                     || (type == ElementType.INSTANCE_SPECIFICATION && !first.equals(last))) {
                 throw new ValidationException("任务结束日期不得早于开始日期，里程碑必须是单日");
@@ -115,6 +136,30 @@ public final class ValidationEngine {
             ElementType.COMMENT);
 
     public void validate(Command cmd, InMemoryModelRepository repository) {
+        switch (cmd.type()) {
+            case "CREATE_ELEMENT", "CREATE_RELATIONSHIP", "PASTE_ELEMENTS" -> {
+                String diagramId = cmd.str("diagramId");
+                if (diagramId != null && !diagramId.isBlank()) assertDiagramUnfrozen(repository, diagramId);
+            }
+            case "SET_DIAGRAM_CONTENT", "ADD_TO_DIAGRAM", "REMOVE_FROM_DIAGRAM", "MOVE_NOTATION" -> {
+                assertDiagramUnfrozen(repository, cmd.str("diagramId"));
+                if (cmd.type().equals("ADD_TO_DIAGRAM") && cmd.payload().containsKey("x")) {
+                    assertPositionUnlocked(repository, cmd.str("diagramId"), cmd.str("elementId"));
+                }
+            }
+            case "DELETE_NOTATION" -> {
+                String id = cmd.str("id");
+                if (id != null) repository.findNotation(id).ifPresent(notation ->
+                        assertDiagramUnfrozen(repository, notation.diagramId()));
+            }
+            case "UPDATE_PROPERTY" -> {
+                String key = cmd.str("key");
+                if (key != null && (key.startsWith("route:") || key.startsWith("style:"))) {
+                    assertDiagramUnfrozen(repository, key.substring(key.indexOf(':') + 1));
+                }
+            }
+            default -> { }
+        }
         switch (cmd.type()) {
             case "CREATE_ELEMENT" -> {
                 require(cmd.str("id"), "id");
@@ -205,6 +250,12 @@ public final class ValidationEngine {
                     if (!remove) {
                         assertStylePatch(value);
                     }
+                    return;
+                }
+                if (REQUIREMENT_IMPORT_BASE.equals(key)) {
+                    var element = repository.findElement(targetId)
+                            .orElseThrow(() -> new ValidationException("需求不存在: " + targetId));
+                    if (!remove) assertRequirementImportBase(ElementType.fromAny(element.type()).orElse(null), value);
                     return;
                 }
                 if (SCHEDULE_DATES.equals(key)) {
@@ -537,6 +588,7 @@ public final class ValidationEngine {
                 if (!diagram.elementIds().contains(elementId)) {
                     throw new ValidationException("Element " + elementId + " is not on diagram " + diagramId);
                 }
+                assertPositionUnlocked(repository, diagramId, elementId);
                 double x = cmd.decimal("x");
                 double y = cmd.decimal("y");
                 assertPosition(x, y);
@@ -561,10 +613,15 @@ public final class ValidationEngine {
                     if (repository.findNotation(id).isEmpty()) {
                         throw new ValidationException("Unknown notation: " + id);
                     }
+                    assertDiagramUnfrozen(repository, repository.findNotation(id).orElseThrow().diagramId());
                     assertStylePatch(row.get("style"));
                 }
             }
             case "SET_DIAGRAM_STYLE" -> {
+                var styles = NotationStyle.fromPropertyValue(cmd.payload().get("style"));
+                if (!(styles.size() == 1 && styles.containsKey("frozen") && !Boolean.TRUE.equals(cmd.payload().get("replace")))) {
+                    assertDiagramUnfrozen(repository, cmd.str("diagramId"));
+                }
                 // 图框样式按图保存：开关、边框色、标题都是这张图的表示层状态。
                 String diagramId = cmd.str("diagramId");
                 require(diagramId, "diagramId");
@@ -694,6 +751,47 @@ public final class ValidationEngine {
                         .orElseThrow(() -> new ValidationException("Unknown element: " + elementId));
                 ElementType.fromAny(element.type()).ifPresent(type -> assertDiagramAllows(diagram, type, repository));
                 assertOptionalPosition(cmd);
+            }
+            case "SET_DIAGRAM_CONTENT" -> {
+                String diagramId = cmd.str("diagramId");
+                Diagram diagram = repository.findDiagram(diagramId)
+                        .orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+                if ((cmd.payload().containsKey("expectedElementIds") && !cmd.strList("expectedElementIds").equals(diagram.elementIds()))
+                        || (cmd.payload().containsKey("expectedHiddenRelationshipIds")
+                        && !cmd.strList("expectedHiddenRelationshipIds").equals(diagram.hiddenRelationshipIds()))) {
+                    throw new ValidationException("图表内容已被其他操作修改，请重新选择");
+                }
+                List<String> refs = cmd.strList("elementIds");
+                List<String> hidden = cmd.strList("hiddenRelationshipIds");
+                Set<String> elements = new HashSet<>(refs);
+                if (elements.size() != refs.size() || new HashSet<>(hidden).size() != hidden.size()) {
+                    throw new ValidationException("Duplicate diagram member");
+                }
+                Set<String> existing = Set.copyOf(diagram.elementIds());
+                for (String id : refs) {
+                    if (existing.contains(id)) continue;
+                    var element = repository.findElement(id)
+                            .orElseThrow(() -> new ValidationException("Unknown element: " + id));
+                    ElementType.fromAny(element.type()).ifPresent(type -> assertDiagramAllows(diagram, type, repository));
+                }
+                for (String id : hidden) {
+                    if (!diagram.hiddenRelationshipIds().contains(id) && repository.findRelationship(id).isEmpty()) {
+                        throw new ValidationException("Unknown relationship: " + id);
+                    }
+                }
+                Set<String> placed = new HashSet<>();
+                for (Map<String, Object> row : cmd.mapList("notations")) {
+                    String id = rowString(row, "elementId");
+                    if (!elements.contains(id) || existing.contains(id) || !placed.add(id)) {
+                        throw new ValidationException("Invalid diagram notation: " + id);
+                    }
+                    assertPosition(rowDecimal(row, "x"), rowDecimal(row, "y"));
+                    if (!Double.isFinite(rowDecimal(row, "width")) || !Double.isFinite(rowDecimal(row, "height"))
+                            || rowDecimal(row, "width") <= 0 || rowDecimal(row, "height") <= 0) {
+                        throw new ValidationException("Invalid notation size");
+                    }
+                    assertStylePatch(row.get("style"));
+                }
             }
             case "REMOVE_FROM_DIAGRAM" -> require(cmd.str("diagramId"), "diagramId");
             default -> throw new ValidationException("Unknown command type: " + cmd.type());
@@ -1107,6 +1205,20 @@ public final class ValidationEngine {
      * <p>逐节点发 MOVE_NOTATION 会把一次排布炸成几十条 revision、几十步撤销，
      * 所以整批走一条命令；批内每个落点仍按单条移动的同一套规则校验。</p>
      */
+    private static void assertDiagramUnfrozen(InMemoryModelRepository repository, String diagramId) {
+        if (diagramId == null) return;
+        repository.findDiagram(diagramId).filter(diagram -> "on".equals(diagram.style().get("frozen"))).ifPresent(diagram -> {
+            throw new ValidationException("图面已冻结: " + diagram.name());
+        });
+    }
+
+    private static void assertPositionUnlocked(InMemoryModelRepository repository, String diagramId, String elementId) {
+        repository.findNotation("n-" + diagramId + "-" + elementId)
+                .filter(notation -> "on".equals(notation.style().get("positionLocked"))).ifPresent(notation -> {
+                    throw new ValidationException("图元位置已固定: " + elementId);
+                });
+    }
+
     private static void assertSetNotations(Command cmd, InMemoryModelRepository repository) {
         List<Map<String, Object>> items = cmd.mapList("items");
         List<Map<String, Object>> routes = cmd.mapList("routes");
@@ -1117,6 +1229,7 @@ public final class ValidationEngine {
             }
             repository.findDiagram(diagramId)
                     .orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+            assertDiagramUnfrozen(repository, diagramId);
             assertStylePatch(patch.get("style"));
         }
         if (items.isEmpty() && routes.isEmpty() && cmd.strList("removeIds").isEmpty() && layout == null) {
@@ -1132,6 +1245,8 @@ public final class ValidationEngine {
             String elementId = rowString(row, "elementId");
             require(diagramId, "diagramId");
             require(elementId, "elementId");
+            assertDiagramUnfrozen(repository, diagramId);
+            assertPositionUnlocked(repository, diagramId, elementId);
             if (!seen.add(diagramId + "/" + elementId)) {
                 throw new ValidationException("Duplicate notation in batch: " + diagramId + "/" + elementId);
             }
@@ -1148,12 +1263,15 @@ public final class ValidationEngine {
         if (routes.size() > NOTATION_BATCH_MAX) {
             throw new ValidationException("Too many routes in one command: " + routes.size());
         }
+        for (String id : cmd.strList("removeIds")) repository.findNotation(id).ifPresent(notation ->
+                assertDiagramUnfrozen(repository, notation.diagramId()));
         Set<List<String>> seenRoutes = new HashSet<>();
         for (Map<String, Object> row : routes) {
             String diagramId = rowString(row, "diagramId");
             String relationId = rowString(row, "relationId");
             require(diagramId, "diagramId");
             require(relationId, "relationId");
+            assertDiagramUnfrozen(repository, diagramId);
             if (!seenRoutes.add(List.of(diagramId, relationId))) {
                 throw new ValidationException("Duplicate route in batch: " + relationId);
             }
@@ -1349,6 +1467,10 @@ public final class ValidationEngine {
             return;
         }
         for (Map.Entry<String, Object> entry : element.properties().entrySet()) {
+            if (REQUIREMENT_IMPORT_BASE.equals(entry.getKey())) {
+                assertRequirementImportBase(type, entry.getValue());
+                continue;
+            }
             if (SCHEDULE_DATES.equals(entry.getKey())) {
                 assertScheduleDates(type, entry.getValue());
                 continue;

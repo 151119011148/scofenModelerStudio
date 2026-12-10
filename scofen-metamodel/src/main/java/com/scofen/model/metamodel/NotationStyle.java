@@ -58,7 +58,8 @@ public final class NotationStyle {
             "shapeVariant", Set.of("layer", "container", "rectangle", "rounded", "database"),
             "swimlaneLayout", Set.of("vertical", "horizontal", "grid"),
             "swimlaneAxis", Set.of("row", "column"),
-            "frame", Set.of("on", "off"));
+            "frame", Set.of("on", "off"),
+            "frozen", Set.of("on", "off"));
 
     private static final Pattern COLOR = Pattern.compile("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");
     private static final Set<String> COLOR_LITERALS = Set.of("none", "transparent");
@@ -71,6 +72,8 @@ public final class NotationStyle {
         keys.addAll(NUMBER_KEYS.keySet());
         keys.addAll(ENUM_KEYS.keySet());
         keys.add(FRAME_TITLE);
+        keys.add("positionLocked");
+        keys.add("compartments");
         ALL_KEYS = Set.copyOf(keys);
     }
 
@@ -148,7 +151,11 @@ public final class NotationStyle {
                 }
                 continue;
             }
-            Set<String> allowed = ENUM_KEYS.get(key);
+            Set<String> allowed = switch (key) {
+                case "positionLocked" -> Set.of("on", "off");
+                case "compartments" -> Set.of("all", "properties", "ports", "operations", "none");
+                default -> ENUM_KEYS.get(key);
+            };
             if (allowed != null && !allowed.contains(value)) {
                 throw new IllegalArgumentException("样式值不在允许集合内: " + key + "=" + value);
             }

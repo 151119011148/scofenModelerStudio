@@ -3,7 +3,7 @@ import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRout
   normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
 import { numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
-import { bddCompartmentOf, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
+import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { METRICS } from './shapeStyle'
 
 export type CanvasPosition = RouteRect & {
@@ -19,6 +19,7 @@ export type InterfaceNamePlacement = 'above' | 'below' | InterfaceNameCorner
 export function diagramRelationshipMembership(diagrams: readonly Diagram[]) {
   const byDiagram = new Map<string, Set<string>>()
   const assigned = new Set<string>()
+  const hidden = new Map(diagrams.map(diagram => [diagram.id, new Set(diagram.hiddenRelationshipIds)]))
   for (const { id, relationshipIds } of diagrams) {
     if (!relationshipIds?.length) continue
     byDiagram.set(id, new Set(relationshipIds))
@@ -28,7 +29,8 @@ export function diagramRelationshipMembership(diagrams: readonly Diagram[]) {
   return (diagramId: string, relationshipId: string): boolean => {
     const listed = byDiagram.get(diagramId)
     // 没有显式引用的旧图按端点推导。新建关系尚无图引用，也继续按端点显示。
-    return !listed || listed.has(relationshipId) || !assigned.has(relationshipId)
+    return !hidden.get(diagramId)?.has(relationshipId)
+      && (!listed || listed.has(relationshipId) || !assigned.has(relationshipId))
   }
 }
 
@@ -38,6 +40,7 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
   const byId = new Map(positions.map(position => [position.element.id, position]))
   const blocks = new Map<string, CanvasPosition>()
   const rows = new Map<string, CanvasPosition>()
+  const suppressed = new Set<string>()
   for (const stack of stacks) {
     const block = byId.get(stack.header.element.id)
     if (!block || shapeVariantOf(block.element.type, block.style)) continue
@@ -51,6 +54,10 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
       const row = byId.get(item.element.id)
       const label = row && bddCompartmentOf(row.element.type)
       if (!row || !label) continue
+      if (!compartmentAllows(block.style.compartments, row.element.type)) {
+        suppressed.add(row.element.id)
+        continue
+      }
       const group = grouped.get(label) ?? []
       group.push(row)
       grouped.set(label, group)
@@ -74,9 +81,9 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
       ...block, h: top, compartments: { headerHeight, sections },
     })
   }
-  if (!blocks.size) return positions
+  if (!blocks.size && !suppressed.size) return positions
   return [
-    ...positions.filter(position => !rows.has(position.element.id))
+    ...positions.filter(position => !rows.has(position.element.id) && !suppressed.has(position.element.id))
       .map(position => blocks.get(position.element.id) ?? position),
     ...rows.values(),
   ]

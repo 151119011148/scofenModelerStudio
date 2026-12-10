@@ -64,6 +64,8 @@ import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movab
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
+import { DiagramSimulation } from './DiagramSimulation'
+import { exportReqIf } from './reqif'
 import { RESIZE_HANDLES, resizeShape, type ResizeHandle } from './shapeResize'
 import { SwimlaneGrid } from './SwimlaneGrid'
 import { SWIMLANE_LAYOUTS, swimlaneLayoutOf, type SwimlaneLayout } from './swimlanes'
@@ -72,7 +74,7 @@ import {
   SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
-import { autoLayout, hasLayoutOverlap, isLayoutImmutable, type LayoutInput } from './layout'
+import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, type LayoutInput } from './layout'
 import { layoutBddHierarchy } from './bddLayout'
 import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
@@ -192,7 +194,7 @@ type PropertySort = 'CATALOG' | 'KEY_ASC' | 'KEY_DESC'
 type PropEditorMode = 'text' | 'textarea' | 'boolean' | 'enum' | 'reference' | 'list' | 'json'
 
 /** 自动排布的范围：当前打开的图，或项目里所有可排的图。 */
-type LayoutScope = 'diagram' | 'all'
+type LayoutScope = 'diagram' | 'selection' | 'all'
 
 const ZOOM_MIN = 0.12
 const ZOOM_MAX = 2.5
@@ -717,6 +719,7 @@ interface ContextMenuState {
   x: number
   y: number
   target: MenuTarget
+  fromCanvas?: boolean
 }
 
 interface CreateDialogState {
@@ -1051,16 +1054,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // 关系是独立模型对象：选中连线后在属性窗口按关系类型的元类链编辑属性。
   const [selectedRelationId, setPrimaryRelationId] = useState<string | null>(null)
   const [canvasPicks, setCanvasPicks] = useState<CanvasPick[]>([])
+  const canvasSelection = useRef(false)
   const setSelectedId = useCallback((id: string | null) => {
+    canvasSelection.current = false
     setCanvasPicks([])
     setPrimaryElementId(id)
   }, [])
   const setSelectedRelationId = useCallback((id: string | null) => {
+    canvasSelection.current = false
     setCanvasPicks([])
     setPrimaryRelationId(id)
   }, [])
   const setSelectedDiagramId = useCallback((id: string | null) => {
-    if (id) setCanvasPicks([])
+    if (id) {
+      canvasSelection.current = false
+      setCanvasPicks([])
+    }
     setPrimaryDiagramId(id)
   }, [])
   const [marquee, setMarquee] = useState<MarqueeState | null>(null)
@@ -1126,6 +1135,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [newGraphQuery, setNewGraphQuery] = useState('')
   const [relationDialog, setRelationDialog] = useState<RelationshipDialogState | null>(null)
   // 自动排布：打开时记住范围，策略单独存（关窗重开不必再选一遍）。
+  const [paletteSearch, setPaletteSearch] = useState('')
+  const [simulateId, setSimulateId] = useState('')
+  const [commonDocumentation, setCommonDocumentation] = useState('')
+  const [relatedDialog, setRelatedDialog] = useState<{ id: string; type: string; direction: 'out' | 'in' | 'both'; depth: number; local: boolean } | null>(null)
   const [layoutDialog, setLayoutDialog] = useState<LayoutScope | null>(null)
   const [layoutStrategy, setLayoutStrategy] = useState<LayoutChoice>('auto')
   // 华望「类图布局」的方向与名称次序选项；auto/none 保持原有打分选向与重心排序。
@@ -1544,6 +1557,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 校验报告请求序号：丢弃过期响应，避免快速切项目 / 连续命令时旧结果覆盖新结果。 */
   const validationReqRef = useRef(0)
+  const validationProject = useRef('')
   /** 拉取服务端权威校验报告（结构问题 + 需求覆盖）。状态栏计数与底部坞共用这一份。 */
   const loadValidation = useCallback(async (): Promise<void> => {
     const token = ++validationReqRef.current
@@ -1554,6 +1568,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (token !== validationReqRef.current || getProjectId() !== projectAtStart) {
         return
       }
+      validationProject.current = projectAtStart
       setValidationReport(report)
       setValidationError(null)
     } catch (error) {
@@ -2392,6 +2407,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const relationSelectionSet = useMemo(() => new Set(activePicks.filter(pick => pick.kind === 'relation').map(pick => pick.id)), [activePicks])
   const selectCanvasPicks = useCallback((picks: CanvasPick[]) => {
     const primary = picks.at(-1)
+    canvasSelection.current = Boolean(primary)
     setCanvasPicks(picks.length > 1 ? picks : [])
     setPrimaryElementId(primary?.kind === 'element' ? primary.id : null)
     setPrimaryRelationId(primary?.kind === 'relation' ? primary.id : null)
@@ -3711,7 +3727,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, baseNotationPositions.filter(position =>
     !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, baseNotationPositions])
   const basePositions = useMemo(() => compactBddFields(baseNotationPositions, fieldGroups), [baseNotationPositions, fieldGroups])
-  const movableSelection = useMemo(() => movableFieldSelection(selectionSet, fieldGroups), [selectionSet, fieldGroups])
+  const diagramFrozen = activeDiagramObj?.style?.frozen === 'on'
+  const canEditCanvas = canEdit && !diagramFrozen
+  const positionLocked = useMemo(() => {
+    const ids = new Set(model.notations.filter(item => item.diagramId === activeDiagramId
+      && item.style?.positionLocked === 'on').map(item => item.elementId))
+    for (const { header, rows } of fieldGroups) {
+      const group = [header, ...rows].map(item => item.element.id)
+      if (group.some(id => ids.has(id))) group.forEach(id => ids.add(id))
+    }
+    return ids
+  }, [model.notations, activeDiagramId, fieldGroups])
+  const movableSelection = useMemo(() => new Set([...movableFieldSelection(selectionSet, fieldGroups)]
+    .filter(id => !positionLocked.has(id))), [selectionSet, fieldGroups, positionLocked])
 
   const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
   useLayoutEffect(() => {
@@ -4029,7 +4057,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const bounds = { maxX: canvas.maxX, maxY: canvas.maxY }
     let engine: ReturnType<typeof import('./elkLayout').createLayeredLayout> | undefined
     try {
-      const targets = scope === 'diagram' ? (activeDiagramObj ? [activeDiagramObj] : []) : snapshot.diagrams
+      const targets = scope !== 'all' ? (activeDiagramObj ? [activeDiagramObj] : []) : snapshot.diagrams
       const diagramStyle = swimlane && activeDiagramObj && swimlane.layout !== swimlaneLayoutOf(activeDiagramObj.style)
         ? { diagramId: activeDiagramObj.id, style: { swimlaneLayout: swimlane.layout } } : undefined
       const elementsById = new Map(snapshot.elements.map((item) => [item.id, item]))
@@ -4040,7 +4068,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       let routed = 0
       let skipped = 0
       for (const diagram of targets) {
-        if (isScheduleDiagram(diagram) || isLayoutImmutable(diagram.kind)) {
+        if (diagram.style?.frozen === 'on' || isScheduleDiagram(diagram) || isLayoutImmutable(diagram.kind)) {
           skipped += 1
           continue
         }
@@ -4077,7 +4105,27 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           return notation && !shapeVariantOf(element.type, notation.style)
             ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
         }))
-        const { input, expand } = fieldStackLayout(originalInput, stacks)
+        const originals = new Map(elements.flatMap(element => {
+          const notation = notationBy.get(diagram.id + "|" + element.id)
+          return notation ? [[element.id, { x: notation.x, y: notation.y, ...sizeOf(element.id) }] as const] : []
+        }))
+        const locked = new Set(elements.filter(element =>
+          notationBy.get(diagram.id + "|" + element.id)?.style?.positionLocked === 'on').map(element => element.id))
+        for (const { header, rows } of stacks) {
+          const group = [header, ...rows].map(item => item.element.id)
+          if (group.some(id => locked.has(id))) group.forEach(id => locked.add(id))
+        }
+        const partial = scope === 'selection' || locked.size > 0
+        const eligible = scope === 'selection' ? movableSelection : ids
+        const movingIds = new Set(elements.filter(element => eligible.has(element.id) && !locked.has(element.id))
+          .map(element => element.id))
+        if (partial && (!movingIds.size || elements.some(element => isPartitionType(element.type)))) {
+          skipped += 1
+          continue
+        }
+        const { input, expand } = fieldStackLayout(partial ? {
+          ...originalInput, elements: elements.filter(element => movingIds.has(element.id)),
+        } : originalInput, stacks.filter(stack => !partial || movingIds.has(stack.header.element.id)))
         const hasSwimlanes = elements.some((element) => isPartitionType(element.type))
         if (strategy === 'spaced' && hasSwimlanes) {
           skipped += 1
@@ -4109,7 +4157,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           skipped += 1
           continue
         }
-        const placements = expand(units)
+        const placements = partial
+          ? placePartialLayout(expand(units), originals, [...originals].filter(([id]) => !movingIds.has(id)).map(([, rect]) => rect),
+            sizeOf, bounds)
+          : expand(units)
+        if (!placements) {
+          skipped += 1
+          continue
+        }
+        const allPlacements = partial ? [...placements, ...[...originals]
+          .filter(([id]) => !movingIds.has(id)).map(([elementId, rect]) => ({ elementId, ...rect }))] : placements
 
         const items = placements.flatMap((placement) => {
           const notation = notationBy.get(`${diagram.id}|${placement.elementId}`)
@@ -4136,8 +4193,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
         let plannedRoutes = result?.routes
         const routeAfterLayout = ['pkg', 'req', 'act', 'stm'].includes(diagram.kind)
-        if ((stacks.length || hierarchy || routeAfterLayout) && strategy !== 'spaced') {
-          const rawPositions = placements.map((placement) => {
+        if (partial || ((stacks.length || hierarchy || routeAfterLayout) && strategy !== 'spaced')) {
+          const rawPositions = allPlacements.map((placement) => {
             const element = elementsById.get(placement.elementId)!
             const size = sizeOf(element.id)
             return { element, x: placement.x, y: placement.y, w: placement.w ?? size.w, h: placement.h ?? size.h,
@@ -4159,6 +4216,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           }))
         }
         const routes = relationships.flatMap<Record<string, unknown>>((relation) => {
+          if (partial && !movingIds.has(relation.sourceId) && !movingIds.has(relation.targetId)) return []
           const before = readLayoutRoute(relation.properties, diagram.id)
           const points = plannedRoutes?.get(relation.id)
           const entry = { diagramId: diagram.id, relationId: relation.id }
@@ -4304,6 +4362,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return []
     }
     const options = childOptionsFor(quickMenu.targetId)
+    const preferred = options.filter(type => (activeDiagramKind === 'bdd' && ['VALUE_PROPERTY', 'PART', 'PROPERTY'].includes(type.code))
+      || (activeDiagramKind === 'ibd' && ['PORT', 'FLOW_PORT', 'PART'].includes(type.code))
+      || (activeDiagramKind === 'act' && ['OPAQUE_ACTION', 'ACTION', 'ACTIVITY_PARTITION'].includes(type.code)))
     const bucketOf = (item: ElementTypeInfo): number => {
       const code = `${item.code} ${item.uml} ${item.stereotype}`.toLowerCase()
       if (/fme|fault|failure|hazard|risk|reliab|safety|安全|可靠|故障|风险/.test(code)) return 1
@@ -4315,12 +4376,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const names = ['常用元素', '安全和可靠性', '其他模块', '其他需求']
     const namesEn = ['Common Elements', 'Security and Reliability', 'Other Blocks', 'Other Requirements']
-    return names.map((name, index) => ({
-      name,
-      nameEn: namesEn[index],
-      items: options.filter((item) => bucketOf(item) === index),
-    })).filter((group) => group.items.length > 0)
-  }, [quickMenu, childOptionsFor])
+    return [{ name: '图种常用', nameEn: 'Common for this diagram', items: preferred },
+      ...names.map((name, index) => ({
+        name, nameEn: namesEn[index],
+        items: options.filter(item => !preferred.includes(item) && bucketOf(item) === index),
+      }))].filter(group => group.items.length > 0)
+  }, [quickMenu, childOptionsFor, activeDiagramKind])
 
   const canJoinDiagram = activeSpec?.allowedTypes.includes(createType) ?? false
 
@@ -4457,6 +4518,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             ...patch,
             ...(keepShape && previous?.shapeVariant ? { shapeVariant: previous.shapeVariant } : {}),
             ...(replace && previous?.swimlaneAxis ? { swimlaneAxis: previous.swimlaneAxis } : {}),
+            ...(replace && previous?.positionLocked ? { positionLocked: previous.positionLocked } : {}),
           } }
         }),
         ...(replace ? { replace: true } : {}),
@@ -4517,6 +4579,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       x: Math.min(event.clientX, window.innerWidth - 240),
       y: Math.min(event.clientY, window.innerHeight - (target.kind === 'reference' ? 124 : 280)),
       target,
+      fromCanvas: event.target instanceof Node && (svgRef.current?.contains(event.target) ?? false),
     })
   }
 
@@ -4919,6 +4982,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   commitNudgeRef.current = commitNudge
   // 删除 / 重命名声明在组件后段，键盘 effect 的依赖数组在渲染期求值会踩 TDZ，用 ref 转发。
   const deleteSelectionRef = useRef<() => void>(() => {})
+  const removeCanvasSelectionRef = useRef<() => void>(() => {})
   const renameSelectionRef = useRef<() => void>(() => {})
   useEffect(() => () => {
     if (nudgeTimer.current !== null) {
@@ -5109,7 +5173,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 对齐 / 分布：只动记法坐标，一条 SET_NOTATIONS 一步撤销。分布要求至少 3 个图形。 */
   const alignSelection = (mode: AlignMode) => {
-    if (!activeDiagramId || busy) {
+    if (!activeDiagramId || !canEditCanvas || busy) {
       return
     }
     const sel = positions.filter((item) =>
@@ -5265,7 +5329,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         if (event.key === 'Delete' || event.key === 'Backspace') {
           if (canEdit && (selected || selectedDiagram || selectedRelation || selectionSet.size > 0)) {
             event.preventDefault()
-            deleteSelectionRef.current()
+            if (canvasSelection.current) removeCanvasSelectionRef.current()
+            else deleteSelectionRef.current()
           }
           return
         }
@@ -5275,7 +5340,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           return
         }
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const movable = canEdit && !busy && activeDiagramId
+          const movable = canEditCanvas && !busy && activeDiagramId
             && positions.some((item) => movableSelection.has(item.element.id) && !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type)))
           if (!movable) {
             return
@@ -5334,7 +5399,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
-    marquee, shapeResize, canvasPicks, selectionSet, canEdit, selected, selectedDiagram, selectedRelation,
+    marquee, shapeResize, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
@@ -5634,6 +5699,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const validationCounts = validationReport?.counts ?? { error: 0, warning: 0, info: 0 }
   const totalProblems = validationCounts.error + validationCounts.warning + validationCounts.info
+  const validationCurrent = validationProject.current === activeProjectId && validationReport?.revision === model.revision
+    && !validationLoading && !validationError
 
   const filteredProblems = useMemo(() => {
     const rank = { error: 0, warning: 1, info: 2 } as const
@@ -5983,7 +6050,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       toggleCanvasPick('element', element.id)
       return
     }
-    if (!canEdit || positionById.get(element.id)?.compartmentRow) {
+    if (!canEditCanvas || positionLocked.has(element.id) || positionById.get(element.id)?.compartmentRow) {
       event.stopPropagation()
       selectCanvasPicks([{ kind: 'element', id: element.id }])
       return
@@ -6004,7 +6071,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const groupIds = groupDrag ? movableSelection : movableFieldSelection(new Set([element.id]), fieldGroups)
     const group = notationPositions
-      .filter((item) => groupIds.has(item.element.id) && item.element.id !== element.id)
+      .filter((item) => groupIds.has(item.element.id) && !positionLocked.has(item.element.id) && item.element.id !== element.id)
       .map((item) => ({ id: item.element.id, originX: item.x, originY: item.y }))
     gestureRoutes.current = baseRoutes
     setDrag({
@@ -6200,7 +6267,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const startShapeResize = (event: ReactPointerEvent<SVGRectElement>, elementId: string, handle: ResizeHandle) => {
-    if (event.button !== 0 || !event.isPrimary || !canEdit || !activeDiagramId || shapeResize || drag || nudge) return
+    if (event.button !== 0 || !event.isPrimary || !canEditCanvas || positionLocked.has(elementId) || !activeDiagramId || shapeResize || drag || nudge) return
     const origin = notationPositions.find(position => position.element.id === elementId)
     if (!origin) return
     event.preventDefault()
@@ -6487,13 +6554,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const coreUplift = useMemo(() => activeDiagramKind === 'profile'
     ? new Set(['TAG_DEFINITION', 'DIAGRAM_TYPE'])
     : new Set<string>(), [activeDiagramKind])
+  const paletteMatches = useCallback((entry: { code: string; label: string; labelEn?: string }) => {
+    const search = paletteSearch.trim().toLowerCase()
+    return !search || [entry.code, entry.label, entry.labelEn ?? ''].some(value => value.toLowerCase().includes(search))
+  }, [paletteSearch])
   const corePalette = useMemo<ElementTypeInfo[]>(
-    () => paletteEntries.filter((item) => item.tier !== 'ADVANCED' || coreUplift.has(item.code)),
-    [paletteEntries, coreUplift],
+    () => paletteEntries.filter(item => paletteMatches(item) && (item.tier !== 'ADVANCED' || coreUplift.has(item.code))),
+    [paletteEntries, coreUplift, paletteMatches],
   )
   const advancedPalette = useMemo<ElementTypeInfo[]>(
-    () => paletteEntries.filter((item) => item.tier === 'ADVANCED' && !coreUplift.has(item.code)),
-    [paletteEntries, coreUplift],
+    () => paletteEntries.filter(item => paletteMatches(item) && item.tier === 'ADVANCED' && !coreUplift.has(item.code)),
+    [paletteEntries, coreUplift, paletteMatches],
   )
   const elementGroups = useMemo(() => {
     const groups: { key: string; label: string; items: ElementTypeInfo[] }[] = []
@@ -6538,19 +6609,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const order = ['requirement', 'namespace', 'structure', 'constraint',
       'activity', 'interaction', 'state', 'usecase']
     const groups: { key: string; label: string; items: RelationshipTypeInfo[] }[] = []
+    const matching = relationEntries.filter(paletteMatches)
     for (const key of order) {
-      const items = relationEntries.filter((item) => item.family === key)
+      const items = matching.filter((item) => item.family === key)
       if (items.length > 0) {
         groups.push({ key, label: t(RELATION_FAMILY_LABELS[key] ?? key), items })
       }
     }
     const grouped = new Set(groups.map((group) => group.key))
-    const rest = relationEntries.filter((item) => !grouped.has(item.family))
+    const rest = matching.filter((item) => !grouped.has(item.family))
     if (rest.length > 0) {
       groups.push({ key: 'other', label: t('其他'), items: rest })
     }
     return groups
-  }, [relationEntries, locale])
+  }, [relationEntries, locale, paletteMatches])
   /** 关系类型显示名：服务端同时下发中英文，按当前语言取。 */
   /** 关系族名的双语显示名。身份要稳定：模型树行组件靠它判断自己是否需要重渲染。 */
   const relationLabel = useCallback(
@@ -6575,6 +6647,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 点选（或拖入）关系组件 → 进入连线模式，随后在画布上依次点击起点、终点。 */
   const activateRelationTool = (code: string) => {
+    if (!canEditCanvas) return
     setRelationTool(code)
     setSeqMessageTool(null)
     setRelationSource(null)
@@ -6583,6 +6656,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 序列图的消息种类工具：仍走 'message' 关系，只是预设 messageSort / 自消息端点。 */
   const activateSeqMessageTool = (key: string) => {
+    if (!canEditCanvas) return
     const tool = seqMessageToolOf(key)
     if (!tool) {
       return
@@ -6663,8 +6737,34 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }
 
+  const relationTargetAllowed = (id: string) => {
+    if (!relationTool) return true
+    if (relationTool === 'message') return seqLifelineById.has(id)
+    if (!relationSource) return true
+    if (id === relationSource) return false
+    if (['generalization', 'containment', 'profileApplication'].includes(relationTool)
+      && model.relationships.some(edge => edge.type === relationTool && edge.sourceId === relationSource && edge.targetId === id)) return false
+    if (relationTool !== 'generalization') return true
+    const visited = new Set<string>()
+    const queue = [id]
+    while (queue.length) {
+      const target = queue.pop()!
+      if (target === relationSource) return false
+      if (visited.has(target)) continue
+      visited.add(target)
+      for (const edge of model.relationships) {
+        if (edge.type === 'generalization' && edge.sourceId === target) queue.push(edge.targetId)
+      }
+    }
+    return true
+  }
+
   const handleRelationPick = async (elementId: string) => {
     if (!relationTool || relationCreatingRef.current) {
+      return
+    }
+    if (elementId !== relationSource && !relationTargetAllowed(elementId)) {
+      say(pick('该图元不能作为当前关系的端点', 'This symbol cannot be used as the current relationship endpoint'))
       return
     }
     const tool = relationTool === 'message' ? seqMessageToolOf(seqMessageTool) : null
@@ -6708,7 +6808,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const createElementFromPalette = async (typeCode: string, x: number, y: number) => {
-    if (!activeDiagramObj || !activeDiagramId || elementCreatingRef.current) {
+    if (!activeDiagramObj || !activeDiagramId || !canEditCanvas || elementCreatingRef.current) {
       return
     }
     elementCreatingRef.current = true
@@ -7511,10 +7611,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ? (activeSpec?.allowedTypes.includes(codeOf(menuElement.type)) ?? false)
     : false
 
-  const quickNode = selectedId && canEdit && !relationTool && !moving && !panDrag && !marquee
+  const quickNode = selectedId && canEditCanvas && !relationTool && !moving && !panDrag && !marquee
     && canvasPicks.length <= 1 && !seqFragmentIds.has(selectedId) && seqLayout?.frame?.element.id !== selectedId
     ? positionById.get(selectedId) : undefined
-  const resizeNode = quickNode && activeDiagramId && !presentation && !nudge && !legendMatches &&
+  const resizeNode = quickNode && !positionLocked.has(quickNode.element.id) && activeDiagramId && !presentation && !nudge && !legendMatches &&
     !quickNode.compartmentRow && !controlSizeOf(quickNode.element.type) &&
     !isBackdropShape(shapeOf(quickNode.element.type)) && !['port', 'flowport'].includes(shapeOf(quickNode.element.type))
     ? quickNode : null
@@ -7595,7 +7695,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const prevPoint = path[path.length - 2]
     const style = relationshipStyle(relation.type, activeDiagramKind)
     const ends = associationEnds(relation)
-    const arrowStyle = ends.length ? 'none' : style.arrow
+    const navigable = (end: 'source' | 'target') => relation.type.toLowerCase() === 'association'
+      && [true, 'true'].includes(relation.properties?.[end + 'Navigable'] as string | boolean)
+    const arrowStyle = navigable('target') ? 'open' : style.arrow
+    const sourceArrow = navigable('source') ? arrowGeometry(path[1].x, path[1].y, sEdge.x, sEdge.y) : null
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
     const lineStyle = relationStyleOf(relation, activeDiagramId)
     const lineColor = colorOr(lineStyle, 'lineColor', style.color)
@@ -7655,6 +7758,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={isSelected ? lineWidth + 0.8 : lineWidth}
           strokeDasharray={lineDash}
         />
+        {sourceArrow && <polyline data-navigation="source"
+          points={sourceArrow.v1 + ' ' + sEdge.x + ',' + sEdge.y + ' ' + sourceArrow.v2}
+          fill="none" stroke={lineColor} strokeWidth={lineWidth} />}
         {arrowStyle === 'filled' && (
           <polygon points={arrow.points} fill={lineColor} stroke="none" />
         )}
@@ -7706,7 +7812,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               edgeActions.current.say('已选中连线：拖拽线段调整走线，双击恢复自动路由')
             }
             edgeActions.current.selectCanvasPicks([{ kind: 'relation', id: relation.id }])
-            if (!canEdit) return
+            if (!canEditCanvas) return
             const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
             event.currentTarget.setPointerCapture(event.pointerId)
             gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
@@ -7732,7 +7838,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             {'：'}{sourceName} → {targetName}{t('｜点击查看 / 编辑关系属性')}
           </title>
         </polyline>
-        {canEdit && primary && !relationTool && (['source', 'target'] as const).map((endpoint) => {
+        {canEditCanvas && primary && !relationTool && (['source', 'target'] as const).map((endpoint) => {
           const point = endpoint === 'source' ? sEdge : tEdge
           const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
           return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
@@ -8106,6 +8212,117 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
   }
 
+  const relatedCandidates = (() => {
+    if (!relatedDialog || !activeDiagramObj) return []
+    const root = elementById.get(relatedDialog.id)
+    const within = relatedDialog.local && root?.ownerId ? new Set([root.ownerId, ...descendants(root.ownerId)]) : null
+    const visited = new Set([relatedDialog.id])
+    let layer = [relatedDialog.id]
+    const allowed = new Set(activeSpec?.allowedTypes ?? [])
+    const result: ModelElement[] = []
+    for (let depth = 0; layer.length && depth < relatedDialog.depth && result.length < 100; depth++) {
+      const next: string[] = []
+      const endpoints = new Set(layer)
+      for (const edge of model.relationships) {
+        if (relatedDialog.type && edge.type !== relatedDialog.type) continue
+        const adjacent = [
+          ...(relatedDialog.direction !== 'in' && endpoints.has(edge.sourceId) ? [edge.targetId] : []),
+          ...(relatedDialog.direction !== 'out' && endpoints.has(edge.targetId) ? [edge.sourceId] : []),
+        ]
+        for (const id of adjacent) {
+          const element = elementById.get(id)
+          if (!element || visited.has(id) || (within && !within.has(id))) continue
+          visited.add(id)
+          next.push(id)
+          if (allowed.has(codeOf(element.type))) result.push(element)
+        }
+      }
+      layer = next
+    }
+    return result.filter(item => !activeDiagramObj.elementIds.includes(item.id)).slice(0, 100)
+  })()
+
+  const displayRelated = async () => {
+    if (!activeDiagramObj || !relatedCandidates.length || !canEditCanvas) return
+    const diagram = activeDiagramObj
+    const existing = notationPositions.map(item => ({ x: item.x, y: item.y, w: item.w, h: item.h }))
+    const expectedRevision = model.revision
+    const arranged = placePartialLayout(relatedCandidates.map((item, index) => ({
+      elementId: item.id, x: 48 + (index % 5) * (nodeSize.width + 28),
+      y: 48 + Math.floor(index / 5) * (nodeSize.height + 28),
+    })), new Map(), existing, () => ({ w: nodeSize.width, h: nodeSize.height }), canvas)
+    if (!arranged) {
+      say(pick('画布空间不足，无法放置关联元素', 'Insufficient space for related symbols'))
+      return
+    }
+    const ok = await runCommandDeferred('SET_DIAGRAM_CONTENT', () => {
+      if (revisionRef.current !== expectedRevision) throw new Error(pick('模型已更新，请重新预览', 'The model changed. Preview again.'))
+      return {
+        diagramId: diagram.id, elementIds: [...diagram.elementIds, ...relatedCandidates.map(item => item.id)],
+        hiddenRelationshipIds: diagram.hiddenRelationshipIds ?? [],
+        expectedElementIds: diagram.elementIds, expectedHiddenRelationshipIds: diagram.hiddenRelationshipIds ?? [],
+        notations: arranged.map(item => ({ ...item, width: nodeSize.width, height: nodeSize.height, style: {} })),
+      }
+    })
+    if (ok) setRelatedDialog(null)
+  }
+
+  const removeFromDiagram = (picks: CanvasPick[]) => {
+    const diagram = activeDiagramObj
+    if (!diagram || !canEditCanvas || !picks.length) return
+    const remove = new Set(picks.filter(pick => pick.kind === 'element').map(pick => pick.id))
+    const hide = picks.filter(pick => pick.kind === 'relation' && !pick.id.startsWith('virtual:')).map(pick => pick.id)
+    void runCommandDeferred('SET_DIAGRAM_CONTENT', () => {
+      const latest = modelRef.current.diagrams.find(item => item.id === diagram.id)
+      if (!latest) throw new Error(pick('图已不存在', 'Diagram no longer exists'))
+      return {
+        diagramId: diagram.id,
+        elementIds: latest.elementIds.filter(id => !remove.has(id)),
+        hiddenRelationshipIds: [...new Set([...(latest.hiddenRelationshipIds ?? []), ...hide])],
+        expectedElementIds: latest.elementIds, expectedHiddenRelationshipIds: latest.hiddenRelationshipIds ?? [],
+      }
+    }).then(ok => { if (ok) selectCanvasPicks([]) })
+  }
+
+  const reroute = async (relationIds: ReadonlySet<string>) => {
+    if (!canEditCanvas || !activeDiagramObj || isScheduleDiagram(activeDiagramObj) || seqLayout || busy) return
+    const diagramId = activeDiagramObj.id
+    const refresh = new Set(diagramEdges.filter(edge => !edge.manual && (!relationIds.size || relationIds.has(edge.id))).map(edge => edge.id))
+    if (!refresh.size) {
+      say(pick('没有需要重算的自动连线', 'No automatic paths to reroute'))
+      return
+    }
+    const edges = diagramEdges.map(edge => refresh.has(edge.id) ? { ...edge, cached: undefined }
+      : { ...edge, manual: edge.manual ?? baseRoutes.routes.get(edge.id) })
+    const routes = routeDiagramEdges(baseRoutingNodes, edges)
+    const byId = new Map(baseRoutingNodes.map(node => [node.id, node]))
+    const payload = edges.flatMap(edge => {
+      const points = routes.get(edge.id)
+      if (!refresh.has(edge.id)) return []
+      const clear = points && points.length <= 256 && points.every(({ x, y }) => x >= 0 && y >= 0 && x <= canvas.maxX && y <= canvas.maxY)
+        && routeClearsObstacles(points, byId.get(edge.sourceId)!, byId.get(edge.targetId)!, baseRoutingNodes)
+      return clear ? [{ diagramId, relationId: edge.id, points }] : []
+    })
+    if (!payload.length) {
+      say(pick('未找到可用走线', 'No clear routes found'))
+      return
+    }
+    const expectedRevision = model.revision
+    const ok = await runCommandDeferred('SET_NOTATIONS', () => {
+      if (revisionRef.current !== expectedRevision) throw new Error(pick('模型已更新，请重新走线', 'The model changed. Reroute again.'))
+      return { routes: payload }
+    })
+    if (ok) say(pick('已重算 {count} 条自动连线', 'Rerouted {count} automatic paths'), { count: payload.length })
+  }
+
+  const setPositionLock = (elementId: string) => {
+    const notation = model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === elementId)
+    if (!notation || !canEditCanvas) return
+    void runCommand('SET_NOTATION_STYLE', { items: [{ notationId: notation.id,
+      style: { positionLocked: notation.style?.positionLocked === 'on' ? '' : 'on' } }] })
+    setMenu(null)
+  }
+
   const deleteSelection = () => {
     // 多选命令同时删除显式选中的关系及图形的级联内容，一步撤销。
     const multi = [...selectionSet].filter((id) => {
@@ -8146,6 +8363,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       void runCommand('DELETE_RELATIONSHIP', { id })
     }
   }
+  removeCanvasSelectionRef.current = () => removeFromDiagram(activePicks)
   deleteSelectionRef.current = deleteSelection
   renameSelectionRef.current = renameSelection
 
@@ -8163,7 +8381,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         { label: '新建通用矩阵', run: () => openTableView('generic-matrix') },
         { label: '新建需求满足矩阵', run: () => openTableView('satisfy-matrix') },
         { label: '新建需求验证矩阵', run: () => openTableView('verify-matrix') },
-        { label: '导入需求 Excel / CSV…', run: () => setRequirementImportOpen(true), disabled: !canImport },
+        { label: pick('导入需求 Excel / CSV / ReqIF…', 'Import Excel / CSV / ReqIF…'),
+          run: () => setRequirementImportOpen(true), disabled: !canImport },
+        { label: pick('导出需求 ReqIF', 'Export requirements (ReqIF)'), disabled: !canExport, run: () => {
+          const name = workspace?.currentProjectName ?? projectRoot?.name ?? 'Scofen'
+          const source = exportReqIf(model.elements.filter(element => !isExtensionId(element.id)), name)
+          if (source) downloadBlob(new Blob([source], { type: 'application/xml;charset=utf-8' }), name + '.reqif')
+          else say(pick('项目中没有需求', 'No requirements in the project'))
+        } },
         { label: '新建关系…', run: openRelationDialog, disabled: !canEdit || !activeDiagramObj },
         'separator',
         { label: '导入 XMI…', run: openImportDialog, disabled: !canImport },
@@ -9029,6 +9254,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     : ''}
             </span>
           </div>
+          {propsTab === 'attrs' && selectionSet.size > 1 && !relationSelectionSet.size && <form className="project-fields"
+            onSubmit={event => { event.preventDefault(); void runCommand('SET_COMMON_PROPERTY', {
+              ids: [...selectionSet], key: 'documentation', value: commonDocumentation,
+            }) }}>
+            <label>{pick('共有文档', 'Common documentation')}
+              <textarea value={commonDocumentation} onChange={event => setCommonDocumentation(event.target.value)} />
+            </label>
+            <button type="submit" disabled={!canEdit || busy || selectionSet.size > 100}>{pick('应用到选中元素', 'Apply to selected elements')}</button>
+          </form>}
           {propsTab === 'attrs' ? (
             selectedDiagram ? (
               <>
@@ -9511,6 +9745,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 <span className="tb-current-name">{activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')}</span>
                 <span className="tb-count">{activeDiagramObj?.name ?? ''}</span>
               </div>
+              <label className="tree-filter">
+                <input type="search" value={paletteSearch} onChange={event => setPaletteSearch(event.target.value)}
+                  aria-label={pick('搜索本图组件', 'Search diagram palette')} placeholder={pick('搜索本图组件', 'Search palette')} />
+              </label>
               <div className="tb-scroll">
                 {/* 序列图把七种消息组件置顶：画时序图时最常用，不该藏在关系组底部让人滚半天 */}
                 {activeDiagramKind === 'seq' && (
@@ -9710,7 +9948,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               </div>
               <StylePanel
                 catalog={styleCatalog}
-                canEdit={canEdit}
+                canEdit={canEditCanvas}
                 busy={busy}
                 diagram={activeDiagramObj}
                 frameEnabled={frameEnabled}
@@ -9898,12 +10136,29 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 {activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')}
               </span>
               <span className="dt-name">{activeDiagramObj?.name ?? '—'}</span>
+              {diagramFrozen && <span className="dt-kind">{pick('图面已冻结', 'Frozen')}</span>}
               {presentation ? <div className="dt-actions">
                 <button type="button" onClick={fitCanvas}>{t('适应窗口')}</button>
                 <button type="button" onClick={exitPresentation}>{t('退出演示')} · Esc</button>
               </div> : <>
+              {activeDiagramObj && ['act', 'stm'].includes(activeDiagramKind) && <div className="dt-actions">
+                <button type="button" onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('单步运行', 'Step simulation')}</button>
+              </div>}
+              {activeDiagramObj && canEdit && <div className="dt-actions">
+                <button type="button" disabled={busy} onClick={() => void applyFrameStyle({ frozen: diagramFrozen ? '' : 'on' })}>
+                  {diagramFrozen ? pick('解冻图面', 'Unfreeze') : pick('冻结图面', 'Freeze')}
+                </button>
+                {!seqLayout && <button type="button" disabled={!canEditCanvas || busy} onClick={() => void reroute(new Set())}>
+                  {pick('只重走线', 'Reroute')}
+                </button>}
+                {!!activeDiagramObj.hiddenRelationshipIds?.length && <button type="button" disabled={!canEditCanvas || busy}
+                  onClick={() => void runCommand('SET_DIAGRAM_CONTENT', { diagramId: activeDiagramObj.id,
+                    elementIds: activeDiagramObj.elementIds, hiddenRelationshipIds: [] })}>
+                  {pick('恢复隐藏连线', 'Show hidden paths')}
+                </button>}
+              </div>}
               <span className="dt-counts">
-                {paletteEntries.length} {t('类元素')} · {relationEntries.length} {t('类关系')}
+                {activeDiagramObj?.elementIds.length ?? 0} {pick('个图元', 'symbols')} · {visibleRelations.length} {pick('条连线', 'relationships')}
                 {relationTool && <span className="dt-linkflag">{t(' · 连线中 «{relation}»（Esc 退出）', {
                   relation: activeSeqTool ? pick(activeSeqTool.label, activeSeqTool.labelEn) : relationLabel(relationTool),
                 })}</span>}
@@ -10150,7 +10405,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 ))}
               </g>
             })()}
-            {marquee && (
+              {relationTool && relationSource && positions.filter(item =>
+                item.element.id !== relationSource && !item.compartmentRow && relationTargetAllowed(item.element.id)).map(item =>
+                <rect key={'legal-target-' + item.element.id} x={item.x - 3} y={item.y - 3}
+                  width={item.w + 6} height={item.h + 6} rx={5} fill="none" stroke="#12866f"
+                  strokeDasharray="4 4" vectorEffect="non-scaling-stroke" pointerEvents="none" data-export="omit" />)}
+              {marquee && (
               <rect
                 x={Math.min(marquee.startX, marquee.x)}
                 y={Math.min(marquee.startY, marquee.y)}
@@ -10210,7 +10470,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 </>
               )}
               {selectionSet.size > 0 && <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={copySelection}>{t('复制')}</button>}
-              <button type="button" disabled={busy} className="multi-danger" title={t('删除（Del）')} onClick={deleteSelection}>{t('删除')}</button>
+              <button type="button" disabled={busy || !canEditCanvas} onClick={() => removeFromDiagram(activePicks)}>{pick('从图中移除', 'Remove from diagram')}</button>
+              <button type="button" disabled={busy || !canEditCanvas || !movableSelection.size} onClick={() => setLayoutDialog('selection')}>{pick('排布选区', 'Layout selection')}</button>
+              {relationSelectionSet.size > 0 && <button type="button" disabled={busy || !canEditCanvas || Boolean(seqLayout)}
+                onClick={() => void reroute(relationSelectionSet)}>{pick('重走选中连线', 'Reroute selected')}</button>}
               <button
                 type="button"
                 className="multi-close"
@@ -10463,9 +10726,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             title={t('校验问题面板')}
             onClick={() => (bottomDockOpen ? setBottomDockOpen(false) : openBottomDock('problems'))}
           >
-            {validationCounts.error > 0 && <span className="sb-badge err">✕ {validationCounts.error}</span>}
-            {validationCounts.warning > 0 && <span className="sb-badge warn">⚠ {validationCounts.warning}</span>}
-            {totalProblems === 0 && <span className="sb-badge ok">✓ {t('校验通过')}</span>}
+            {validationCurrent && validationCounts.error > 0 && <span className="sb-badge err">✕ {validationCounts.error}</span>}
+            {validationCurrent && validationCounts.warning > 0 && <span className="sb-badge warn">⚠ {validationCounts.warning}</span>}
+            {validationCurrent && validationCounts.info > 0 && <span className="sb-badge">ⓘ {validationCounts.info}</span>}
+            {validationCurrent && totalProblems === 0 && <span className="sb-badge ok">✓ {t('校验通过')} · rev {model.revision}</span>}
+            {!validationCurrent && <span className="sb-badge">{validationError
+              ? pick('校验请求失败', 'Validation failed')
+              : validationLoading ? pick('校验中…', 'Validating…') : pick('校验待更新', 'Validation pending')}</span>}
           </button>
           {relationTool && (
             <span className="sb-item link-status">
@@ -10524,6 +10791,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           </>}
           {menuTarget?.kind === 'element' && (
             <>
+              {menu?.fromCanvas && <>
+                <button type="button" disabled={!canEditCanvas} onClick={() => {
+                  setRelatedDialog({ id: menuTarget.id, type: '', direction: 'both', depth: 1, local: false })
+                  setMenu(null)
+                }}>{pick('显示相关元素…', 'Display related elements…')}</button>
+                <button type="button" disabled={!canEditCanvas} onClick={() => {
+                  removeFromDiagram([{ kind: 'element', id: menuTarget.id }]); setMenu(null)
+                }}>{pick('从当前图移除图形', 'Remove symbol from diagram')}</button>
+                <button type="button" disabled={!canEditCanvas} onClick={() => setPositionLock(menuTarget.id)}>
+                  {model.notations.find(item => item.diagramId === activeDiagramId && item.elementId === menuTarget.id)?.style?.positionLocked === 'on'
+                    ? pick('解除图元固定', 'Unlock position') : pick('固定图元位置', 'Lock position')}
+                </button>
+              </>}
               <button type="button" onClick={() => openCreate(menuElement!.id)}>{t('新建子元素…')}</button>
               <button type="button" onClick={() => openDiagramDialog(menuElement!.id)}>{t('在此新建图…')}</button>
               <div className="menu-section">{t('表格与矩阵')}</div>
@@ -10623,6 +10903,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           )}
           {menuTarget?.kind === 'relation' && (
             <>
+              {menu?.fromCanvas && <>
+                <button type="button" disabled={!canEditCanvas} onClick={() => {
+                  removeFromDiagram([{ kind: 'relation', id: menuTarget.id }]); setMenu(null)
+                }}>{pick('从当前图隐藏连线', 'Hide path in this diagram')}</button>
+                <button type="button" disabled={!canEditCanvas || Boolean(seqLayout)} onClick={() => {
+                  void reroute(new Set([menuTarget.id])); setMenu(null)
+                }}>{pick('重新自动走线', 'Reroute path')}</button>
+              </>}
               <button
                 type="button"
                 onClick={() => { selectOnTree({ kind: 'relation', id: menuRelation!.id }); setMenu(null) }}
@@ -10832,7 +11120,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
-      {projectPanel && <ProjectPanel key={`${activeProjectId}/${projectPanel.link?.baseline ?? ''}`}
+      {projectPanel && <ProjectPanel onRepairPort={(id, type) =>
+        runCommand('UPDATE_PROPERTY', { id, key: 'type', value: type })} currentUser={session.user.username} key={`${activeProjectId}/${projectPanel.link?.baseline ?? ''}`}
         project={activeProjectId} name={selectedProject?.name ?? projectRoot?.name ?? ''} model={model}
         target={projectPanel.link?.target ?? selectedProjectTarget} link={projectPanel.link} section={projectPanel.section}
         diagramContext={{ codeOf, typeInfo, nodeSize, frameDefaultOpen }}
@@ -10964,6 +11253,42 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
+      {simulateId && activeDiagramObj?.id === simulateId && <DiagramSimulation key={simulateId} diagram={activeDiagramObj}
+        elements={model.elements} relations={currentDiagramRelationships}
+        onLocate={id => selectCanvasPicks([{ kind: 'element', id }])} onClose={() => setSimulateId('')} />}
+      {relatedDialog && <div className="modal-overlay" onPointerDown={() => setRelatedDialog(null)}>
+        <div className="modal" role="dialog" aria-label={pick('显示相关元素', 'Display related elements')}
+          onPointerDown={event => event.stopPropagation()}>
+          <h2 className="modal-title">{pick('显示相关元素', 'Display related elements')} · {elementById.get(relatedDialog.id)?.name}</h2>
+          <label className="field">{pick('关系类型', 'Relationship type')}
+            <select value={relatedDialog.type} onChange={event => setRelatedDialog({ ...relatedDialog, type: event.target.value })}>
+              <option value="">{pick('全部关系', 'All relationships')}</option>
+              {allRelations.map(item => <option key={item.code} value={item.code}>{pick(item.label, item.labelEn)}</option>)}
+            </select>
+          </label>
+          <label className="field">{pick('方向', 'Direction')}
+            <select value={relatedDialog.direction} onChange={event =>
+              setRelatedDialog({ ...relatedDialog, direction: event.target.value as 'in' | 'out' | 'both' })}>
+              <option value="both">{pick('双向', 'Both')}</option>
+              <option value="out">{pick('出边', 'Outgoing')}</option>
+              <option value="in">{pick('入边', 'Incoming')}</option>
+            </select>
+          </label>
+          <label className="field">{pick('层数', 'Depth')}
+            <input type="number" min="1" max="5" value={relatedDialog.depth} onChange={event =>
+              setRelatedDialog({ ...relatedDialog, depth: clamp(Number(event.target.value) || 1, 1, 5) })} />
+          </label>
+          <label><input type="checkbox" checked={relatedDialog.local}
+            onChange={event => setRelatedDialog({ ...relatedDialog, local: event.target.checked })} />{pick('限所在包', 'Current package only')}</label>
+          <p className="hint">{pick('可加入 ' + relatedCandidates.length + ' 个图元', relatedCandidates.length + ' matching symbols')}</p>
+          <ul>{relatedCandidates.slice(0, 12).map(item => <li key={item.id}>{item.name}</li>)}</ul>
+          <div className="modal-actions">
+            <button type="button" onClick={() => setRelatedDialog(null)}>{t('取消')}</button>
+            <button type="button" className="primary" disabled={busy || !relatedCandidates.length}
+              onClick={() => void displayRelated()}>{pick('加入当前图', 'Add to diagram')}</button>
+          </div>
+        </div>
+      </div>}
       {layoutDialog && (
         <div className="modal-overlay" onPointerDown={() => setLayoutDialog(null)}>
           <div className="modal" onPointerDown={(event) => event.stopPropagation()}>
@@ -10978,6 +11303,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 onChange={(event) => setLayoutDialog(event.target.value as LayoutScope)}
               >
                 <option value="diagram">{t('仅当前图')}{activeDiagramObj ? ` · ${activeDiagramObj.name}` : ''}</option>
+                <option value="selection" disabled={!movableSelection.size}>{pick('仅选中图元', 'Selected symbols')}</option>
                 <option value="all">{t('全部图表')} · {model.diagrams.length}</option>
               </select>
             </label>
@@ -11028,7 +11354,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               <button
                 type="button"
                 className="primary"
-                disabled={busy || (layoutDialog === 'diagram' && !activeDiagramObj)}
+                disabled={busy || (layoutDialog !== 'all' && (!activeDiagramObj || diagramFrozen))}
                 onClick={() => void runAutoLayout(layoutStrategy, layoutDialog)}
               >{t('开始排布')}</button>
             </div>

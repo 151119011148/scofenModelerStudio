@@ -16,7 +16,7 @@ export function isScheduleDiagram(diagram: Diagram | null | undefined) {
   return diagram?.customTypeId === UAF_ROADMAP || diagram?.customTypeId === DODAF_TIMELINE
 }
 
-type Dates = { startDate: string; endDate: string }
+type Dates = { startDate: string; endDate: string; actualStart?: string; actualEnd?: string }
 type Row = { element: ModelElement; dates: Dates; milestone: boolean; depth: number }
 type Draft = Dates & { id?: string; name: string; milestone: boolean; parent: string }
 type Command = (type: string, payload: Record<string, unknown>) => Promise<boolean>
@@ -31,7 +31,9 @@ function readDates(element: ModelElement): Dates | undefined {
   const start = dayNumber(value.startDate)
   const end = dayNumber(value.endDate)
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return
-  return { startDate: value.startDate, endDate: value.endDate }
+  const actualStart = typeof value.actualStart === 'string' && Number.isFinite(dayNumber(value.actualStart)) ? value.actualStart : undefined
+  const actualEnd = typeof value.actualEnd === 'string' && Number.isFinite(dayNumber(value.actualEnd)) ? value.actualEnd : undefined
+  return { startDate: value.startDate, endDate: value.endDate, actualStart, actualEnd }
 }
 
 function scheduleRows(diagram: Diagram, elements: ModelElement[]): Row[] {
@@ -82,14 +84,15 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [scale, setScale] = useState('auto')
+  const [existing, setExisting] = useState('')
   const rows = scheduleRows(diagram, elements)
   const rowById = new Map(rows.map((row, index) => [row.element.id, { ...row, index }]))
   const heading = diagram.customTypeId === UAF_ROADMAP
     ? pick('UAF Pj-Rm 项目路线图', 'UAF Pj-Rm Projects Roadmap')
     : pick('DoDAF PV-2 项目时间线', 'DoDAF PV-2 Project Timelines')
   const today = dayNumber(new Date().toISOString().slice(0, 10))
-  const start = rows.length ? Math.min(...rows.map(row => dayNumber(row.dates.startDate))) : today
-  const end = rows.length ? Math.max(...rows.map(row => dayNumber(row.dates.endDate))) : today
+  const start = rows.length ? Math.min(...rows.flatMap(row => [row.dates.startDate, row.dates.actualStart ?? row.dates.startDate].map(dayNumber))) : today
+  const end = rows.length ? Math.max(...rows.flatMap(row => [row.dates.endDate, row.dates.actualEnd ?? row.dates.endDate].map(dayNumber))) : today
   const days = end - start + 1
   const step = scale === 'day' ? 1 : scale === 'week' ? 7 : days <= 21 ? 1 : days <= 170 ? 7 : Math.ceil(days / 24)
   const tickDays = Math.max(step, Math.ceil(days / 366))
@@ -122,6 +125,13 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
   const conflicts = edges.filter(edge => edge.conflict)
   const tasks = rows.filter(row => !row.milestone)
   const selected = selectedId ? rowById.get(selectedId) : undefined
+  const available = elements.filter(item => !diagram.elementIds.includes(item.id) && readDates(item)
+    && (item.stereotypes.includes('ActualProject') || item.stereotypes.includes('ActualProjectMilestone')))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const deliveredThrough = selected ? relationships.filter(item =>
+    (item.sourceId === selected.element.id || item.targetId === selected.element.id)
+    && !item.stereotypes?.some(stereotype => ['ProjectSequence', 'MilestoneDependency'].includes(stereotype))) : []
+  const byId = new Map(elements.map(item => [item.id, item]))
 
   function openDraft(milestone: boolean, row?: Row) {
     setError('')
@@ -136,7 +146,15 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
   async function submitDates(event: FormEvent) {
     event.preventDefault()
     if (!draft || !allowedToEdit || !command || disabled) return
-    const dates = { startDate: draft.startDate, endDate: draft.milestone ? draft.startDate : draft.endDate }
+    const dates: Dates = { startDate: draft.startDate, endDate: draft.milestone ? draft.startDate : draft.endDate }
+    if (draft.actualStart || draft.actualEnd) {
+      dates.actualStart = draft.actualStart
+      dates.actualEnd = draft.milestone ? draft.actualStart : draft.actualEnd
+      if (!dates.actualStart || !dates.actualEnd || dates.actualEnd < dates.actualStart) {
+        setError(pick('请填写有效的实际开始和结束日期。', 'Enter a valid actual start and finish.'))
+        return
+      }
+    }
     if (dates.endDate < dates.startDate) {
       setError(pick('结束日期须在开始日期当天或之后。', 'The finish date must be on or after the start date.'))
       return
@@ -208,6 +226,16 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
           <option value="week">{pick('周', 'Week')}</option>
         </select></label>
         {allowedToEdit && <>
+          {available.length > 0 && <>
+            <select aria-label={pick('选择已有项目任务', 'Choose an existing task')} value={existing}
+              onChange={event => setExisting(event.target.value)}>
+              <option value="">{pick('选择已有任务或里程碑', 'Choose an existing task or milestone')}</option>
+              {available.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            <button type="button" disabled={disabled || !existing} onClick={async () => {
+              if (await command?.('ADD_TO_DIAGRAM', { diagramId: diagram.id, elementId: existing })) setExisting('')
+            }}>{pick('加入当前路线图', 'Add to this roadmap')}</button>
+          </>}
           <button type="button" disabled={disabled} onClick={() => openDraft(false)}>{pick('添加任务', 'Add task')}</button>
           <button type="button" disabled={disabled} onClick={() => openDraft(true)}>{pick('添加里程碑', 'Add milestone')}</button>
           <button type="button" disabled={disabled || rows.length < 2} onClick={() => {
@@ -232,6 +260,10 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
       </label>
       {!draft.milestone && <label>{pick('结束', 'Finish')} <input type="date" required value={draft.endDate}
         onChange={event => setDraft({ ...draft, endDate: event.target.value })} /></label>}
+      <label>{draft.milestone ? pick('实际达成', 'Actual milestone') : pick('实际开始', 'Actual start')}
+        <input type="date" value={draft.actualStart ?? ''} onChange={event => setDraft({ ...draft, actualStart: event.target.value })} /></label>
+      {!draft.milestone && <label>{pick('实际结束', 'Actual finish')}
+        <input type="date" value={draft.actualEnd ?? ''} onChange={event => setDraft({ ...draft, actualEnd: event.target.value })} /></label>}
       <button disabled={disabled}>{pick('保存', 'Save')}</button>
       <button type="button" disabled={saving} onClick={() => { setDraft(null); setError('') }}>{pick('取消', 'Cancel')}</button>
     </form>}
@@ -288,6 +320,10 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
                   <title>{edge.source} → {edge.target}</title>
                 </path>)}
               </svg>
+              {rows.map((row, index) => row.dates.actualStart && row.dates.actualEnd && <div key={'actual-' + row.element.id}
+                className="gantt-actual" title={pick('实际', 'Actual') + ' ' + row.dates.actualStart + ' – ' + row.dates.actualEnd}
+                style={{ top: index * ROW + ROW / 2 + 9, left: dateX(row.dates.actualStart),
+                  width: dateX(row.dates.actualEnd) - dateX(row.dates.actualStart) + dayWidth }} />)}
               {rows.map((row, index) => {
                 const left = dateX(row.dates.startDate)
                 const width = dateX(row.dates.endDate) - left + dayWidth
@@ -306,7 +342,14 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
       <footer className="gantt-legend">
         <span><i className="gantt-task-key" />{pick('任务', 'Task')}</span>
         <span><i className="gantt-milestone-key" />{pick('里程碑', 'Milestone')}</span>
+        <span><i className="gantt-actual-key" />{pick('实际日期', 'Actual dates')}</span>
         <span>⟶ {pick('完成后开始', 'Finish to start')}</span>
+        {selected && deliveredThrough.length > 0 && <details><summary>{pick('关联能力和交付对象', 'Related capabilities and deliverables')}</summary>
+          <ul>{deliveredThrough.map(item => {
+            const other = item.sourceId === selected.element.id ? item.targetId : item.sourceId
+            return <li key={item.id}>{item.name || item.type} · {byId.get(other)?.name ?? other}</li>
+          })}</ul>
+        </details>}
         {conflicts.length > 0 && <details className="gantt-conflicts">
           <summary>{conflicts.length} {pick('条依赖日期冲突', 'dependency date conflicts')}</summary>
           <ul>{conflicts.map(edge => <li key={edge.id}>{edge.source} → {edge.target}</li>)}</ul>

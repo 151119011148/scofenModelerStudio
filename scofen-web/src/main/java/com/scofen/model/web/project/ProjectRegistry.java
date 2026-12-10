@@ -42,6 +42,7 @@ public class ProjectRegistry {
     private final PatchBroker broker;
     private final WorkspaceDirectory directory;
     private final PersistenceServiceFactory factory;
+    private PackageEditing packageEditing;
     private final Map<String, CommandExecutor> runtimes = new ConcurrentHashMap<>();
 
     public ProjectRegistry(CommandExecutor primary, PatchBroker broker, WorkspaceDirectory directory,
@@ -50,6 +51,17 @@ public class ProjectRegistry {
         this.broker = broker;
         this.directory = directory;
         this.factory = factory;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setPackageEditing(PackageEditing editing) {
+        packageEditing = editing;
+        addWriteGuard(WorkspaceDirectory.CURRENT_PROJECT_ID, primary);
+    }
+
+    private void addWriteGuard(String project, CommandExecutor executor) {
+        if (packageEditing != null) executor.setWriteGuard(
+                (session, before, after, changes) -> packageEditing.validate(project, session, before, after, changes));
     }
 
     public CommandExecutor resolve(String projectId) {
@@ -119,6 +131,7 @@ public class ProjectRegistry {
                     System.out.println("[scofen] 扩展包已补齐到当前版本，project=" + projectId);
                 }
                 executor.setPersistence(persistence);
+                addWriteGuard(projectId, executor);
                 return executor;
             }
         }
@@ -146,6 +159,7 @@ public class ProjectRegistry {
         if (persistence.isEnabled()) {
             persistence.save(executor.snapshot());
         }
+        addWriteGuard(projectId, executor);
         return executor;
     }
 

@@ -130,13 +130,15 @@ public final class ProjectAnalysis {
         compare(result, "diagram", before.diagrams(), after.diagrams(), Diagram::id, Diagram::name,
                 diagram -> fields(Map.of(), "kind", diagram.kind().code(), "name", diagram.name(),
                         "ownerId", diagram.ownerId(), "elementIds", diagram.elementIds(), "relationshipIds",
-                        diagram.relationshipIds(), "style", diagram.style(), "customTypeId", diagram.customTypeId()));
+                        diagram.relationshipIds(), "hiddenRelationshipIds", diagram.hiddenRelationshipIds(), "style", diagram.style(), "customTypeId", diagram.customTypeId()));
         return result;
     }
 
     private static Map<String, Object> fields(Map<String, Object> properties, Object... fields) {
         Map<String, Object> result = new LinkedHashMap<>();
-        properties.forEach((key, value) -> result.put("properties." + key, value));
+        properties.forEach((key, value) -> {
+            if (!ValidationEngine.REQUIREMENT_IMPORT_BASE.equals(key)) result.put("properties." + key, value);
+        });
         for (int index = 0; index < fields.length; index += 2) result.put((String) fields[index], fields[index + 1]);
         return result;
     }

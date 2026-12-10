@@ -28,6 +28,8 @@ import java.util.UUID;
 public final class ProjectWorkflowController {
     private record Context(String project, Principal principal, ProjectAccess.Grant grant, String session) {}
     public record MemberRequest(String username, String role) {}
+    public record PackageRequest(String packageId, String action) {}
+    public record Assignment(String username) {}
     public record ReviewRequest(String type, String id, String text, long revision) {}
     public record ReplyRequest(String operation, String text) {}
     public record PublishRequest(String name, String notes, long revision) {}
@@ -40,14 +42,22 @@ public final class ProjectWorkflowController {
     private final ProjectWorkflow workflow;
     private final RequirementImport imports;
     private final PatchWebSocketHandler sockets;
+    private final PackageEditing packageEditing;
+    private final ProjectRuleSuite rules;
+    private final ProjectBranches branches;
+    private final ProjectLibraries libraries;
 
     public ProjectWorkflowController(ProjectAccess access, ProjectRegistry projects, ProjectWorkflow workflow,
-            RequirementImport imports, PatchWebSocketHandler sockets) {
+            RequirementImport imports, PatchWebSocketHandler sockets, PackageEditing packageEditing, ProjectRuleSuite rules, ProjectBranches branches, ProjectLibraries libraries) {
         this.access = access;
         this.projects = projects;
         this.workflow = workflow;
         this.imports = imports;
         this.sockets = sockets;
+        this.packageEditing = packageEditing;
+        this.rules = rules;
+        this.branches = branches;
+        this.libraries = libraries;
     }
 
     @GetMapping("/overview")
@@ -56,6 +66,8 @@ public final class ProjectWorkflowController {
         String project = context.project();
         return Map.of("grant", context.grant(), "views", workflow.views(project), "reviews", workflow.reviews(project),
                 "baselines", workflow.baselineList(project), "restorations", workflow.restorations(project),
+                "packagePolicies", packageEditing.policies(project),
+                "branches", branches.list(project, context.principal()),
                 "members", context.grant().canManage() ? access.members(project) : List.of());
     }
 
@@ -63,6 +75,118 @@ public final class ProjectWorkflowController {
     public void changeMember(HttpServletRequest request, @RequestBody MemberRequest input) {
         var context = context(request);
         access.changeMember(context.project(), context.principal(), input.username(), input.role());
+        sockets.projectRecordsChanged(context.project());
+    }
+
+    @GetMapping("/libraries")
+    public Map<String, Object> librarySources(HttpServletRequest request) {
+        var context = context(request);
+        return Map.of("sources", libraries.sources(context.project(), context.principal()),
+                "links", libraries.links(context.project(), context.principal()));
+    }
+
+    @GetMapping("/libraries/packages")
+    public List<ProjectLibraries.PackageOption> libraryPackages(HttpServletRequest request,
+            @RequestParam String source, @RequestParam String baseline) {
+        return libraries.packages(source, baseline, context(request).principal());
+    }
+
+    @PutMapping("/libraries")
+    public ProjectLibraries.Link linkLibrary(HttpServletRequest request, @RequestBody ProjectLibraries.Link input) {
+        var context = context(request);
+        require(context.grant().canEdit());
+        return libraries.save(context.project(), input, context.principal());
+    }
+
+    @GetMapping("/libraries/{id}")
+    public ProjectLibraries.Content openLibrary(HttpServletRequest request, @PathVariable String id) {
+        var context = context(request);
+        return libraries.open(context.project(), id, context.principal());
+    }
+
+    @GetMapping("/libraries/{id}/changes")
+    public List<ProjectAnalysis.Difference> previewLibrary(HttpServletRequest request, @PathVariable String id, @RequestParam String baseline) {
+        var context = context(request);
+        return libraries.preview(context.project(), id, baseline, context.principal());
+    }
+
+    @GetMapping("/libraries/usages")
+    public List<ProjectLibraries.Usage> libraryUsages(HttpServletRequest request, @RequestParam String packageId) {
+        var context = context(request);
+        return libraries.usages(context.project(), packageId, context.principal());
+    }
+
+    @DeleteMapping("/libraries/{id}")
+    public void detachLibrary(HttpServletRequest request, @PathVariable String id) {
+        var context = context(request);
+        require(context.grant().canEdit());
+        libraries.detach(context.project(), id);
+    }
+
+    @PostMapping("/branches")
+    public ProjectBranches.Branch createBranch(HttpServletRequest request, @RequestBody ProjectBranches.Create input) {
+        var context = context(request);
+        require(context.grant().canManage() && context.principal().hasPermission(Permission.PROJECT_CREATE.code()));
+        var branch = branches.create(context.project(), context.principal(), input);
+        sockets.projectRecordsChanged(context.project());
+        return branch;
+    }
+
+    @GetMapping("/branches/{id}/merge")
+    public ProjectBranches.Plan previewMerge(HttpServletRequest request, @PathVariable String id) {
+        var context = context(request);
+        return branches.preview(context.project(), context.principal(), id);
+    }
+
+    @PostMapping("/branches/merge")
+    public Map<String, Long> mergeBranch(HttpServletRequest request, @RequestBody ProjectBranches.Merge input) {
+        var context = context(request);
+        require(context.grant().canManage() && context.grant().canEdit());
+        return Map.of("revision", branches.merge(context.project(), context.principal(), context.session(), input));
+    }
+
+    @GetMapping("/rules")
+    public ProjectRuleSuite.Settings validationRules(HttpServletRequest request) {
+        return rules.settings(context(request).project());
+    }
+
+    @PutMapping("/rules")
+    public ProjectRuleSuite.Settings saveValidationRules(HttpServletRequest request, @RequestBody ProjectRuleSuite.Settings input) {
+        var context = context(request);
+        require(context.grant().canManage());
+        var saved = rules.save(context.project(), input);
+        sockets.projectRecordsChanged(context.project());
+        return saved;
+    }
+
+    @GetMapping("/rules/check")
+    public ProjectRuleSuite.Report checkRules(HttpServletRequest request, @RequestParam(defaultValue = "") String scope) {
+        var context = context(request);
+        return rules.validate(context.project(), projects.resolve(context.project()).snapshot(), scope);
+    }
+
+    @GetMapping("/requirement-impact")
+    public Map<String, Object> impact(HttpServletRequest request, @RequestParam String id, @RequestParam String baseline) {
+        var context = context(request);
+        var now = projects.resolve(context.project()).snapshot();
+        var before = workflow.baseline(context.project(), baseline).snapshot();
+        var differences = ProjectAnalysis.diff(before, now).stream()
+                .filter(change -> change.type().equals("element") && change.id().equals(id)).toList();
+        var trace = ProjectAnalysis.trace(now, id, "both", 4, Set.of("satisfy", "verify", "deriveReqt", "refine", "trace", "allocate"));
+        var affected = trace.nodes().stream().map(item -> item.target().id()).collect(java.util.stream.Collectors.toSet());
+        var evidence = workflow.evidence(context.project()).stream().filter(item -> item.requirementId().equals(id)
+                && affected.contains(item.testId()) && item.revision() <= before.revision())
+                .sorted(java.util.Comparator.comparingLong(ProjectWorkflow.Evidence::revision).reversed()).limit(50).toList();
+        return Map.of("changes", differences, "trace", trace, "evidence", evidence, "revision", now.revision());
+    }
+
+    @PutMapping("/package-editing")
+    public void packageEditing(HttpServletRequest request, @RequestBody PackageRequest input) {
+        var context = context(request);
+        var runtime = projects.resolve(context.project());
+        synchronized (runtime) {
+            packageEditing.change(context.project(), context.principal(), runtime.snapshot(), input.packageId(), input.action());
+        }
         sockets.projectRecordsChanged(context.project());
     }
 
@@ -142,6 +266,18 @@ public final class ProjectWorkflowController {
         ModelSnapshot model = snapshot(context);
         ProjectWorkflow.checkRevision(model, input.revision());
         var result = workflow.review(context.project(), model, context.principal(), input.type(), input.id(), input.text());
+        sockets.projectRecordsChanged(context.project());
+        return result;
+    }
+
+    @PutMapping("/reviews/{id}/assign")
+    public ProjectWorkflow.Review assignReview(HttpServletRequest request, @PathVariable String id, @RequestBody Assignment assignment) {
+        var context = context(request);
+        require(context.grant().canManage());
+        boolean eligible = access.members(context.project()).stream().anyMatch(member ->
+                member.username().equalsIgnoreCase(assignment.username()) && !"viewer".equals(member.role()));
+        if (!eligible) throw new ValidationException("请选择有评审权限的项目成员");
+        var result = workflow.assign(context.project(), id, context.principal(), assignment.username());
         sockets.projectRecordsChanged(context.project());
         return result;
     }

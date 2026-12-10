@@ -101,3 +101,5 @@
 .gantt-conflicts { color: var(--danger); }
 .gantt-conflicts summary { cursor: pointer; }
 .gantt-conflicts ul { margin: 4px 0; padding-inline-start: 16px; }
+.gantt-actual { position: absolute; height: 4px; border-radius: 3px; background: #12866f; }
+.gantt-actual-key { display: inline-block; width: 16px; height: 4px; background: #12866f; margin-inline-end: 5px; }

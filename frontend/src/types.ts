@@ -112,6 +112,7 @@ export interface Diagram {
   ownerId: string | null
   elementIds: string[]
   relationshipIds: string[]
+  hiddenRelationshipIds?: string[]
   /** 图的表示层配置（图框开关 / 边框 / 标题），由 SET_DIAGRAM_STYLE 写入。 */
   style?: StyleMap
   /** 用户自定义图类型定义元素 id；为空表示规范图。 */

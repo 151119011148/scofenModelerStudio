@@ -15,6 +15,7 @@ import { arrowGeometry, isLaneMembershipRelation, relationshipCaption, relations
 import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
 import { CANVAS_GRADIENTS } from './shapeStyle'
 import { useDiagramRoutes } from './useDiagramRoutes'
+import { routeDiagramEdges } from './edgeRouting'
 import { t } from './i18n'
 
 export interface DiagramViewContext {
@@ -30,8 +31,7 @@ type Change = 'added' | 'removed' | 'changed'
 const PAPER = 'var(--canvas-paper, #fff)'
 const CHANGE_COLORS: Record<Change, string> = { added: '#138557', removed: '#c6404c', changed: '#316de1' }
 
-function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string, context: DiagramViewContext) {
-  const data = useMemo(() => {
+function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: DiagramViewContext) {
     const diagram = snapshot?.diagrams.find(item => item.id === id)
     const elements = snapshot?.elements ?? []
     const diagramShowsRelationship = diagramRelationshipMembership(snapshot?.diagrams ?? [])
@@ -60,7 +60,10 @@ function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string,
     const ports = detachedDiagramPorts(positions, byId, ownershipLinksFor(byId, relationships))
     const routing = { nodes, edges: [...diagramEdgesFor(relations, id, nodes, diagram?.kind), ...ports] }
     return { diagram, positions, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner }
-  }, [snapshot, id, context.nodeSize])
+}
+
+function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string, context: DiagramViewContext) {
+  const data = useMemo(() => buildScene(snapshot, id, context), [snapshot, id, context.nodeSize])
   const { routes } = useDiagramRoutes(JSON.stringify([side, snapshot?.revision, id]), data.routing)
   return useMemo(() => ({ ...data, routes }), [data, routes])
 }
@@ -129,7 +132,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   return { nodes, lines, counts, frame }
 }
 
-function boundsOf(scene: Scene) {
+function boundsOf(scene: Pick<Scene, 'positions' | 'sequence' | 'routes'>) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   const point = (x: number, y: number) => {
     left = Math.min(left, x)
@@ -285,6 +288,19 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       return <Stroke key={relation.id} relation={relation} path={path} diagramId={diagram.id} diagramKind={diagram.kind} change={changeOnSide(changes?.lines, relation.id)} />
     })}
   </svg>
+}
+
+export function ExportDiagram({ snapshot, id, context }: {
+  snapshot: ModelSnapshot; id: string; context: DiagramViewContext
+}) {
+  const scene = buildScene(snapshot, id, context)
+  const { nodes, edges } = scene.routing
+  const routes = routeDiagramEdges(nodes, edges)
+  const box = boundsOf({ ...scene, routes })
+  if (!box) return null
+  const viewBox = [box.left, box.top, box.right - box.left, box.bottom - box.top].join(' ')
+  return <DiagramSnapshot scene={{ ...scene, routes }}
+    context={context} viewBox={viewBox} side="after" onPan={() => {}} />
 }
 
 export function DiagramComparison({ id, before, after, context }: { id: string; before?: Version; after: Version; context: DiagramViewContext }) {

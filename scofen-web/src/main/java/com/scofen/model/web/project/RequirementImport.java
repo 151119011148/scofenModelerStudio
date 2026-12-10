@@ -36,7 +36,11 @@ public final class RequirementImport {
     private static final int COLUMN_LIMIT = 50;
 
     public record FileRows(List<String> headers, List<List<String>> rows) {}
-    public record Input(long baseRevision, String source, String ownerId, List<InputRow> rows) {}
+    public record Input(long baseRevision, String source, String ownerId, List<InputRow> rows, boolean preferIncoming) {
+        public Input(long baseRevision, String source, String ownerId, List<InputRow> rows) {
+            this(baseRevision, source, ownerId, rows, false);
+        }
+    }
     public record InputRow(int line, String externalId, String parentId, String name, String text, String status) {}
     public record RowResult(int line, String externalId, String action, String message) {}
     public record Preview(long revision, List<RowResult> rows, int creates, int updates, int unchanged, int errors) {}
@@ -49,7 +53,13 @@ public final class RequirementImport {
         String name = Objects.toString(file.getOriginalFilename(), "").toLowerCase(Locale.ROOT);
         List<List<String>> rows = new ArrayList<>();
         try {
-            if (name.endsWith(".csv")) {
+            if (name.endsWith(".reqif")) {
+                try (var stream = file.getInputStream()) {
+                    var imported = ReqIfReader.read(stream);
+                    addRow(rows, imported.headers());
+                    for (var row : imported.rows()) addRow(rows, row);
+                }
+            } else if (name.endsWith(".csv")) {
                 try (var reader = new PushbackReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
                     int first = reader.read();
                     if (first >= 0 && first != '\ufeff') reader.unread(first);
@@ -81,7 +91,7 @@ public final class RequirementImport {
                     }
                 }
             } else {
-                throw new ValidationException("请选择 XLSX、XLS 或 UTF-8 CSV 文件");
+                throw new ValidationException("请选择 XLSX、XLS、UTF-8 CSV 或 ReqIF 文件");
             }
         } catch (ValidationException ex) {
             throw ex;
@@ -171,7 +181,7 @@ public final class RequirementImport {
                     if ("error".equals(outcomes.get(parent)) || !staged.elementExists(parentId)) {
                         throw new ValidationException("找不到父需求 " + parent);
                     }
-                    List<Command> changes = planRow(row, key, id, parentId, existing);
+                    List<Command> changes = planRow(row, key, id, parentId, existing, input.preferIncoming());
                     for (Command change : changes) {
                         rules.validate(change, staged);
                         staged.apply(change);
@@ -195,7 +205,7 @@ public final class RequirementImport {
                 count(results, "unchanged"), count(results, "error")), commands);
     }
 
-    private static List<Command> planRow(InputRow row, String key, String id, String owner, ModelElement existing) {
+    private static List<Command> planRow(InputRow row, String key, String id, String owner, ModelElement existing, boolean preferIncoming) {
         String raw = trim(row.status());
         String status = switch (raw) {
             case "", "草稿", "draft" -> "draft";
@@ -209,6 +219,17 @@ public final class RequirementImport {
         properties.put("id", key);
         if (existing == null || row.text() != null) properties.put("text", text);
         if (existing == null || row.status() != null) properties.put("requirementStatus", status);
+        Map<String, String> actual = existing == null ? Map.of() : Map.of(
+                "name", existing.name(), "ownerId", Objects.toString(existing.ownerId(), ""),
+                "text", Objects.toString(existing.property("text"), ""),
+                "requirementStatus", Objects.toString(existing.property("requirementStatus"), "draft"));
+        Map<?, ?> base = existing != null && existing.property(ValidationEngine.REQUIREMENT_IMPORT_BASE) instanceof Map<?, ?> stored
+                ? stored : actual;
+        Map<String, String> incoming = Map.of("name", name,
+                "ownerId", row.parentId() == null && existing != null ? Objects.toString(base.get("ownerId"), owner) : owner,
+                "text", row.text() == null && existing != null ? Objects.toString(base.get("text"), "") : text,
+                "requirementStatus", row.status() == null && existing != null ? Objects.toString(base.get("requirementStatus"), "draft") : status);
+        properties.put(ValidationEngine.REQUIREMENT_IMPORT_BASE, incoming);
         if (existing == null) {
             return List.of(command("CREATE_ELEMENT", Map.of("id", id, "type", "Requirement", "name", name,
                     "ownerId", owner, "properties", properties)));
@@ -216,6 +237,25 @@ public final class RequirementImport {
         if (ElementType.fromAny(existing.type()).orElse(null) != ElementType.REQUIREMENT) {
             throw new ValidationException("外部标识已被其他类型对象使用");
         }
+        Map<String, String> values = new LinkedHashMap<>();
+        List<String> conflicts = new ArrayList<>();
+        for (String field : List.of("name", "ownerId", "text", "requirementStatus")) {
+            String previous = Objects.toString(base.get(field), actual.get(field));
+            String server = actual.get(field), external = incoming.get(field);
+            if (external.equals(previous)) {
+                values.put(field, server);
+            } else {
+                if (!server.equals(previous) && !server.equals(external)) conflicts.add(field);
+                values.put(field, external);
+            }
+        }
+        if (!conflicts.isEmpty() && !preferIncoming) {
+            throw new ValidationException("本地与文件均已修改，请复核字段 " + String.join(", ", conflicts));
+        }
+        owner = values.get("ownerId");
+        name = values.get("name");
+        properties.put("text", values.get("text"));
+        properties.put("requirementStatus", values.get("requirementStatus"));
         List<Command> changes = new ArrayList<>();
         if (!existing.ownerId().equals(owner)) changes.add(command("MOVE_REQUIREMENT", Map.of("id", id, "ownerId", owner)));
         if (!existing.name().equals(name)) changes.add(command("RENAME_ELEMENT", Map.of("id", id, "name", name)));

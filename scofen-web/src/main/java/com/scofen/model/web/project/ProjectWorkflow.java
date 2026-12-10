@@ -32,7 +32,7 @@ public final class ProjectWorkflow {
     public record View(String id, String name, String kind, Settings settings) {}
     public record Message(String author, String authorName, String text, String at) {}
     public record Review(String id, ProjectAnalysis.Target target, long revision, String status,
-                         List<Message> messages, String updatedBy, String updatedAt) {}
+                         List<Message> messages, String updatedBy, String updatedAt, String assignee, String decision) {}
     public record Evidence(long revision, String requirementId, String testId, String result, String source,
                            String actor, String at) {}
     public record BaselineInfo(String id, String name, long revision, String author, String at,
@@ -77,7 +77,7 @@ public final class ProjectWorkflow {
     synchronized Review review(String project, ModelSnapshot model, Principal principal, String type, String id, String text) {
         ProjectAnalysis.Target target = ProjectAnalysis.target(model, type, id);
         Message first = message(principal, text);
-        Review review = new Review(UUID.randomUUID().toString(), target, model.revision(), "open", List.of(first), first.author(), first.at());
+        Review review = new Review(UUID.randomUUID().toString(), target, model.revision(), "open", List.of(first), first.author(), first.at(), "", "");
         records.save(project, REVIEW, review.id(), review);
         return review;
     }
@@ -87,13 +87,34 @@ public final class ProjectWorkflow {
                 .orElseThrow(() -> new ValidationException("评审批注不存在"));
         List<Message> messages = new ArrayList<>(previous.messages());
         String status = previous.status();
+        String decision = Objects.toString(previous.decision(), "");
         switch (Objects.toString(operation, "")) {
             case "reply" -> messages.add(message(principal, text));
             case "resolve" -> status = "resolved";
-            case "reopen" -> status = "open";
+            case "reopen" -> {
+                status = "open";
+                decision = "";
+            }
+            case "approve", "reject" -> {
+                if (!principal.username().equalsIgnoreCase(previous.assignee()) || !"open".equals(status)) {
+                    throw new ValidationException("只有当前待办的评审人可提交审签结论");
+                }
+                messages.add(message(principal, text));
+                decision = operation;
+                status = "resolved";
+            }
             default -> throw new ValidationException("请选择有效的批注操作");
         }
-        Review review = new Review(id, previous.target(), previous.revision(), status, messages, principal.username(), now());
+        Review review = new Review(id, previous.target(), previous.revision(), status, messages, principal.username(), now(), previous.assignee(), decision);
+        records.save(project, REVIEW, id, review);
+        return review;
+    }
+
+    synchronized Review assign(String project, String id, Principal principal, String username) {
+        Review previous = records.find(project, REVIEW, uuid(id), Review.class)
+                .orElseThrow(() -> new ValidationException("评审批注不存在"));
+        var review = new Review(id, previous.target(), previous.revision(), "open", previous.messages(),
+                principal.username(), now(), username, "");
         records.save(project, REVIEW, id, review);
         return review;
     }

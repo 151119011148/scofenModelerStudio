@@ -45,6 +45,17 @@ const DASH_OPTIONS = [
 /** 节点：文字 / 填充 / 边框三组，键名与服务端 NotationStyle 白名单一致。 */
 export const NODE_STYLE_GROUPS: Array<{ label: string; fields: StyleField[] }> = [
   {
+    label: '成员隔间',
+    fields: [{
+      key: 'compartments', label: '显示成员', kind: 'enum',
+      options: [
+        { value: 'all', label: '全部' }, { value: 'properties', label: '属性' },
+        { value: 'ports', label: '端口' }, { value: 'operations', label: '操作' },
+        { value: 'none', label: '隐藏' },
+      ],
+    }],
+  },
+  {
     label: '文字',
     fields: [
       { key: 'fontSize', label: '字号', kind: 'number', min: 8, max: 48, step: 1, fallback: 13 },

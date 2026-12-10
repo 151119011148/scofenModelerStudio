@@ -190,7 +190,7 @@ public class ExchangeController {
                 .map(diagram -> new Diagram(diagram.id(), diagram.kind(), diagram.name(), diagram.ownerId(),
                         diagram.elementIds().stream().filter(id -> !extensionIds.contains(id)).toList(),
                         diagram.relationshipIds().stream().filter(id -> !extensionIds.contains(id)).toList(),
-                        diagram.style(), diagram.customTypeId()))
+                        diagram.style(), diagram.customTypeId(), diagram.hiddenRelationshipIds()))
                 .toList();
         List<Notation> notations = snapshot.notations().stream()
                 .filter(notation -> !extensionIds.contains(notation.elementId()))
@@ -244,7 +244,7 @@ public class ExchangeController {
                                 .map(id -> importedRootId.equals(id) ? localRootId : id).toList(),
                         diagram.relationshipIds().stream()
                                 .map(id -> importedRootId.equals(id) ? localRootId : id).toList(),
-                        diagram.style(), diagram.customTypeId()))
+                        diagram.style(), diagram.customTypeId(), diagram.hiddenRelationshipIds()))
                 .toList();
         List<Notation> notations = snapshot.notations().stream()
                 .map(notation -> new Notation(notation.id(), notation.diagramId(),

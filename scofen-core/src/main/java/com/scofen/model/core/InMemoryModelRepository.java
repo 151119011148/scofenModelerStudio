@@ -486,7 +486,7 @@ public final class InMemoryModelRepository {
                         Diagram diagram = new Diagram(id, DiagramKind.fromCode(str(row, "kind")),
                                 str(row, "name"), blankToNull(str(row, "ownerId")),
                                 strList(row, "elementIds"), strList(row, "relationshipIds"),
-                                strMap(row, "style"), blankToNull(str(row, "customTypeId")));
+                                strMap(row, "style"), blankToNull(str(row, "customTypeId")), strList(row, "hiddenRelationshipIds"));
                         diagrams.put(id, diagram);
                         changes.add(new Change("add", "diagram", id, null, diagram));
                         affected.add(id);
@@ -566,7 +566,7 @@ public final class InMemoryModelRepository {
                         Diagram diagram = new Diagram(str(row, "id"), DiagramKind.fromCode(str(row, "kind")),
                                 str(row, "name"), blankToNull(str(row, "ownerId")),
                                 strList(row, "elementIds"), strList(row, "relationshipIds"),
-                                strMap(row, "style"), blankToNull(str(row, "customTypeId")));
+                                strMap(row, "style"), blankToNull(str(row, "customTypeId")), strList(row, "hiddenRelationshipIds"));
                         diagrams.put(diagram.id(), diagram);
                         changes.add(new Change("add", "diagram", diagram.id(), null, diagram));
                         affected.add(diagram.id());
@@ -773,8 +773,10 @@ public final class InMemoryModelRepository {
                     diagrams.put(id, after);
                     changes.add(new Change("update", "diagram", id, before, after));
                     affected.add(id);
-                    inverse = Command.of("SET_DIAGRAM_STYLE", revision, id + ":style:inverse",
-                            Map.of("diagramId", id, "style", before.style(), "replace", Boolean.TRUE));
+                    Map<String, Object> undoStyle = !replace && patch.size() == 1 && patch.containsKey("frozen")
+                            ? Map.of("diagramId", id, "style", Map.of("frozen", before.style().getOrDefault("frozen", "")))
+                            : Map.of("diagramId", id, "style", before.style(), "replace", Boolean.TRUE);
+                    inverse = Command.of("SET_DIAGRAM_STYLE", revision, id + ":style:inverse", undoStyle);
                 }
                 case "DELETE_NOTATION" -> {
                     String notationId = cmd.str("id");
@@ -934,6 +936,46 @@ public final class InMemoryModelRepository {
                     }
                     inverse = Command.of("REMOVE_FROM_DIAGRAM", revision, diagramId + ":inverse",
                             Map.of("diagramId", diagramId, "elementId", elementId));
+                }
+                case "SET_DIAGRAM_CONTENT" -> {
+                    String diagramId = cmd.str("diagramId");
+                    Diagram before = diagrams.get(diagramId);
+                    Diagram after = before.withContents(cmd.strList("elementIds"), cmd.strList("hiddenRelationshipIds"));
+                    Map<String, Map<String, Object>> requestedNotations = new LinkedHashMap<>();
+                    for (Map<String, Object> row : cmd.mapList("notations")) requestedNotations.put(str(row, "elementId"), row);
+                    List<Map<String, Object>> removedNotations = new ArrayList<>();
+                    Set<String> retained = Set.copyOf(after.elementIds());
+                    for (String elementId : before.elementIds()) {
+                        if (retained.contains(elementId)) continue;
+                        String id = notationId(diagramId, elementId);
+                        Notation notation = notations.remove(id);
+                        if (notation != null) {
+                            removedNotations.add(notationToMap(notation));
+                            changes.add(new Change("remove", "notation", id, notation, null));
+                            affected.add(id);
+                        }
+                    }
+                    Set<String> previous = Set.copyOf(before.elementIds());
+                    for (int index = 0; index < after.elementIds().size(); index++) {
+                        String elementId = after.elementIds().get(index);
+                        if (previous.contains(elementId)) continue;
+                        String id = notationId(diagramId, elementId);
+                        Map<String, Object> row = requestedNotations.get(elementId);
+                        Notation notation = row == null
+                                ? defaultNotation(diagramId, elementId, before.kind(), elements.get(elementId).type(), index)
+                                : new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
+                                        dbl(row, "width"), dbl(row, "height"), strMap(row, "style"));
+                        notations.put(id, notation);
+                        changes.add(new Change("add", "notation", id, null, notation));
+                        affected.add(id);
+                    }
+                    diagrams.put(diagramId, after);
+                    changes.add(new Change("update", "diagram", diagramId, before, after));
+                    affected.add(diagramId);
+                    inverse = Command.of("SET_DIAGRAM_CONTENT", revision, diagramId + ":inverse", Map.of(
+                            "diagramId", diagramId, "elementIds", before.elementIds(),
+                            "hiddenRelationshipIds", before.hiddenRelationshipIds(), "notations", removedNotations,
+                            "expectedElementIds", after.elementIds(), "expectedHiddenRelationshipIds", after.hiddenRelationshipIds()));
                 }
                 case "REMOVE_FROM_DIAGRAM" -> {
                     String diagramId = cmd.str("diagramId");
@@ -1156,6 +1198,7 @@ public final class InMemoryModelRepository {
         row.put("ownerId", orEmpty(diagram.ownerId()));
         row.put("elementIds", diagram.elementIds());
         row.put("relationshipIds", diagram.relationshipIds());
+        row.put("hiddenRelationshipIds", diagram.hiddenRelationshipIds());
         row.put("style", diagram.style());
         row.put("customTypeId", orEmpty(diagram.customTypeId()));
         return row;

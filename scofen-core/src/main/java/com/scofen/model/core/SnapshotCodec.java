@@ -128,7 +128,8 @@ public final class SnapshotCodec {
                 readStringList(node.path("elementIds")),
                 readStringList(node.path("relationshipIds")),
                 readStringMap(node.path("style")),
-                node.path("customTypeId").asText(null));
+                node.path("customTypeId").asText(null),
+                readStringList(node.path("hiddenRelationshipIds")));
     }
 
     private static Notation readNotation(JsonNode node) {

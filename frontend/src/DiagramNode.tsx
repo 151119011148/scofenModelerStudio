@@ -7,7 +7,7 @@ import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } 
 import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
 import { t } from './i18n'
-import { bddFieldText } from './fieldStacks'
+import { bddFieldText, compartmentAllows } from './fieldStacks'
 import { isGridColumn, SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
 
 interface NodeContext {
@@ -50,7 +50,7 @@ export function renderDiagramNode(
   const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
   const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
   const actorBox = shape === 'actor' ? actorBodyBox({ x: bx, y: by, w: bw, h: bh }) : null
-  const children = childrenByOwner.get(element.id) ?? []
+  const children = (childrenByOwner.get(element.id) ?? []).filter(child => compartmentAllows(style.compartments, child.type))
   // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
   const look = appearanceOf(shape)
   // 用户样式覆盖默认值；连线起点 / 选中态是临时交互色，优先级更高。
@@ -87,7 +87,7 @@ export function renderDiagramNode(
     for (const child of children) if (types.includes(codeOf(child.type).toUpperCase())) ids.push(child.id)
     return [...new Set(ids)].flatMap((id) => {
       const member = elementById.get(id)
-      return member ? [member.name] : []
+      return member && compartmentAllows(style.compartments, member.type) ? [member.name] : []
     })
   }
   const attributes = classMembers('ownedAttribute', ['PROPERTY', 'PART', 'VALUE_PROPERTY', 'REFERENCE_PROPERTY', 'FLOW_PROPERTY', 'PORT', 'FLOW_PORT'])

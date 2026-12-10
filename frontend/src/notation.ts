@@ -47,7 +47,7 @@ const RELATIONSHIP_STYLES: Record<string, RelStyle> = {
   constraintparameter: { color: '#805ad5', dashed: true, arrow: 'open', label: 'constraintParameter' },
   trace: { color: '#718096', dashed: true, arrow: 'open', label: 'trace' },
   copy: { color: '#718096', dashed: true, arrow: 'open', label: 'copy' },
-  association: { color: '#2d3748', dashed: false, arrow: 'open', label: '' },
+  association: { color: '#2d3748', dashed: false, arrow: 'none', label: '' },
   generalization: { color: '#2d3748', dashed: false, arrow: 'hollow', label: '' },
   dependency: { color: '#a0522d', dashed: true, arrow: 'open', label: 'depend' },
   include: { color: '#2f855a', dashed: true, arrow: 'open', label: 'include' },

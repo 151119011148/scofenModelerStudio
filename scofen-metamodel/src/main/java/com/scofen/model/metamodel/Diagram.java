@@ -19,15 +19,26 @@ public record Diagram(
         List<String> elementIds,
         List<String> relationshipIds,
         Map<String, String> style,
-        String customTypeId) {
+        String customTypeId,
+        List<String> hiddenRelationshipIds) {
 
     public Diagram {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(kind, "kind");
         elementIds = elementIds == null ? List.of() : List.copyOf(elementIds);
         relationshipIds = relationshipIds == null ? List.of() : List.copyOf(relationshipIds);
+        hiddenRelationshipIds = hiddenRelationshipIds == null ? List.of() : List.copyOf(hiddenRelationshipIds);
         style = style == null ? Map.of() : Map.copyOf(style);
         customTypeId = customTypeId == null || customTypeId.isBlank() ? null : customTypeId;
+    }
+
+    public Diagram(String id, DiagramKind kind, String name, String ownerId, List<String> elementIds,
+                   List<String> relationshipIds, Map<String, String> style, String customTypeId) {
+        this(id, kind, name, ownerId, elementIds, relationshipIds, style, customTypeId, List.of());
+    }
+
+    public Diagram withContents(List<String> refs, List<String> hiddenRelations) {
+        return new Diagram(id, kind, name, ownerId, refs, relationshipIds, style, customTypeId, hiddenRelations);
     }
 
     /** 兼容旧调用与旧快照：缺省样式为空表、不是自定义图。 */
@@ -62,25 +73,25 @@ public record Diagram(
     }
 
     public Diagram withName(String name) {
-        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, customTypeId);
+        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, customTypeId, hiddenRelationshipIds);
     }
 
     public Diagram withOwnerId(String ownerId) {
-        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, customTypeId);
+        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, customTypeId, hiddenRelationshipIds);
     }
 
     /** 只改成员引用，保留图框样式与自定义图类型。 */
     public Diagram withRefs(List<String> newElementIds) {
-        return new Diagram(id, kind, name, ownerId, newElementIds, relationshipIds, style, customTypeId);
+        return withContents(newElementIds, hiddenRelationshipIds);
     }
 
     /** 只改表示层样式，语义成员一律不动。 */
     public Diagram withStyle(Map<String, String> newStyle) {
-        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, newStyle, customTypeId);
+        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, newStyle, customTypeId, hiddenRelationshipIds);
     }
 
     /** 改自定义图类型引用；传 null 退回规范图。 */
     public Diagram withCustomTypeId(String newCustomTypeId) {
-        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, newCustomTypeId);
+        return new Diagram(id, kind, name, ownerId, elementIds, relationshipIds, style, newCustomTypeId, hiddenRelationshipIds);
     }
 }

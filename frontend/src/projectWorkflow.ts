@@ -50,6 +50,8 @@ export interface Review {
   messages: { author: string; authorName: string; text: string; at: string }[]
   updatedBy: string
   updatedAt: string
+  assignee?: string
+  decision?: string
 }
 
 export interface Evidence {
@@ -91,8 +93,17 @@ export interface Baseline {
   evidence: Evidence[]
 }
 
+export interface BranchPlan {
+  targetRevision: number
+  branchRevision: number
+  changes: Difference[]
+  conflicts: { type: string; id: string; target: unknown; branch: unknown }[]
+}
+
 export interface ProjectOverview {
+  branches?: { id: string; name: string; baseline: string }[]
   grant: ProjectGrant
+  packagePolicies?: { packageId: string; mode: string; holder: string }[]
   views: SavedView[]
   members: { username: string; role: string; inherited: boolean }[]
   reviews: Review[]
@@ -105,9 +116,27 @@ export interface TraceResult {
   truncated: boolean
 }
 
+export interface LibraryLink { id?: string; source: string; baseline: string; packageId: string }
+export interface LibraryCatalog { sources: { id: string; name: string; versions: BaselineInfo[] }[]; links: LibraryLink[] }
+export interface LibraryContent { link: LibraryLink; name: string; version: string; elements: import('./types').ModelElement[] }
+
+export interface RuleSettings {
+  structure: boolean
+  coverage: boolean
+  untypedPort: 'warning' | 'error' | 'info' | 'off'
+}
+
+export interface RequirementImpact {
+  changes: Difference[]
+  trace: TraceResult
+  evidence: Evidence[]
+  revision: number
+}
+
 export interface ImportInput {
   baseRevision: number
   source: string
+  preferIncoming?: boolean
   ownerId: string
   rows: { line: number; externalId: string; parentId: string | null; name: string; text: string | null; status: string | null }[]
 }

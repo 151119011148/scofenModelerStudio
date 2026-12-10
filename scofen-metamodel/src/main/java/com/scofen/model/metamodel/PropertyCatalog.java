@@ -398,6 +398,8 @@ public final class PropertyCatalog {
                 s("targetMultiplicity", "终点基数", STR, STD),
                 s("sourceRole", "起点角色", STR, STD),
                 s("targetRole", "终点角色", STR, STD),
+                s("sourceNavigable", "起点可导航", BOOL, STD),
+                s("targetNavigable", "终点可导航", BOOL, STD),
                 s("isDerived", "是否派生", BOOL, STD),
                 s("memberEnd", "成员端", REFS, STD),
                 s("ownedEnd", "拥有的端", REFS, EXP),

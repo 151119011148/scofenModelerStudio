@@ -582,7 +582,8 @@ public final class UmlXmiAdapter implements IModelAdapter {
                         listOf(row.get("elementIds")).stream().map(String::valueOf).toList(),
                         listOf(row.get("relationshipIds")).stream().map(String::valueOf).toList(),
                         stringMap(row.get("style")),
-                        asString(row.get("customTypeId"))));
+                        asString(row.get("customTypeId")),
+                        listOf(row.get("hiddenRelationshipIds")).stream().map(String::valueOf).toList()));
             }
             for (Object item : listOf(map.get("notations"))) {
                 Map<String, Object> row = asMap(item);

@@ -31,6 +31,7 @@ export interface ReportInput {
   labels: ReportLabels
   generatedAt: Date
   persistence?: string
+  template?: 'complete' | 'acceptance' | 'architecture'
   baseline?: { record: Baseline; url: (target: ObjectTarget) => string }
 }
 
@@ -249,7 +250,10 @@ export function buildModelReportHtml(input: ReportInput): string {
   ]
   if (baseline) sections.push({ id: 'review-history', no: '7', zh: '评审与验证记录', en: 'Review and test records' })
 
-  const toc = sections.map((s) => `<a href="#${s.id}">${s.no}. ${esc(L(s.zh, s.en))}</a>`).join('')
+  const visibleSections = new Set(input.template === 'acceptance'
+    ? ['overview', 'validation', 'coverage', 'trace', 'review-history']
+    : input.template === 'architecture' ? ['overview', 'catalog', 'diagrams'] : sections.map(item => item.id))
+  const toc = sections.filter(item => visibleSections.has(item.id)).map((s) => `<a href="#${s.id}">${s.no}. ${esc(L(s.zh, s.en))}</a>`).join('')
 
   const secHead = (id: string, no: string, zhText: string, enText: string, sub: string) =>
     `<div class="sec-head" id="${id}"><span class="no">${no}</span><h2>${esc(L(zhText, enText))}</h2><span class="sub">${esc(sub)}</span></div>`
@@ -441,13 +445,13 @@ export function buildModelReportHtml(input: ReportInput): string {
     </div>
   </div>
   <nav class="toc">${toc}</nav>
-  ${overview}
-  ${validationSection}
-  ${coverageSection}
-  ${traceSection}
-  ${catalogSection}
-  ${diagramSection}
-  ${reviewSection}
+  ${visibleSections.has('overview') ? overview : ''}
+  ${visibleSections.has('validation') ? validationSection : ''}
+  ${visibleSections.has('coverage') ? coverageSection : ''}
+  ${visibleSections.has('trace') ? traceSection : ''}
+  ${visibleSections.has('catalog') ? catalogSection : ''}
+  ${visibleSections.has('diagrams') ? diagramSection : ''}
+  ${visibleSections.has('review-history') ? reviewSection : ''}
   <footer>
     <span>${esc(baseline ? L('本报告基于已发布的基线快照。', 'Generated from the published baseline snapshot.') : L('本报告由模型快照实时生成；校验与覆盖数据来自服务端权威接口 /api/validation。', 'Generated live from the model snapshot; validation & coverage from the authoritative /api/validation endpoint.'))}</span>
     <span>Scofen Modeler Studio · rev ${esc(model.revision)} · ${esc(formatTime(generatedAt, zh))}</span>

@@ -133,7 +133,28 @@ export function projectApi(project: string) {
   })
   const send = <T>(path: string, method: string, data: object) => call<T>(path, { method, body: JSON.stringify(data) })
   return {
+    libraries: () => call<import('./projectWorkflow').LibraryCatalog>('libraries'),
+    libraryPackages: (source: string, baseline: string) =>
+      call<{ id: string; name: string }[]>('libraries/packages?' + new URLSearchParams({ source, baseline })),
+    saveLibrary: (link: import('./projectWorkflow').LibraryLink) => send<import('./projectWorkflow').LibraryLink>('libraries', 'PUT', link),
+    openLibrary: (id: string) => call<import('./projectWorkflow').LibraryContent>('libraries/' + encodeURIComponent(id)),
+    previewLibrary: (id: string, baseline: string) => call<Difference[]>(
+      'libraries/' + encodeURIComponent(id) + '/changes?' + new URLSearchParams({ baseline })),
+    libraryUsages: (packageId: string) => call<{ projectId: string; name: string; baseline: string }[]>(
+      'libraries/usages?' + new URLSearchParams({ packageId })),
+    detachLibrary: (id: string) => call<void>('libraries/' + encodeURIComponent(id), { method: 'DELETE' }),
+    assignReview: (id: string, username: string) => send<Review>('reviews/' + encodeURIComponent(id) + '/assign', 'PUT', { username }),
+    createBranch: (baseline: string, name: string) => send<{ id: string; name: string }>('branches', 'POST', { baseline, name }),
+    previewMerge: (branch: string) => call<import('./projectWorkflow').BranchPlan>('branches/' + encodeURIComponent(branch) + '/merge'),
+    mergeBranch: (branch: string, plan: import('./projectWorkflow').BranchPlan, conflicts: string) =>
+      send<{ revision: number }>('branches/merge', 'POST', { branch, targetRevision: plan.targetRevision, branchRevision: plan.branchRevision, conflicts }),
+    rules: () => call<import('./projectWorkflow').RuleSettings>('rules'),
+    saveRules: (settings: import('./projectWorkflow').RuleSettings) => send<import('./projectWorkflow').RuleSettings>('rules', 'PUT', settings),
+    checkRules: (scope: string) => call<Pick<ValidationReport, 'revision' | 'issues'>>('rules/check?' + new URLSearchParams({ scope })),
+    impact: (id: string, baseline: string) => call<import('./projectWorkflow').RequirementImpact>(
+      'requirement-impact?' + new URLSearchParams({ id, baseline })),
     overview: () => call<ProjectOverview>('overview'),
+    changePackagePolicy: (packageId: string, action: string) => send<void>('package-editing', 'PUT', { packageId, action }),
     changeMember: (username: string, role: string | null) => send<void>('members', 'PUT', { username, role }),
     saveView: (view: SavedView) => send<SavedView>('views', 'PUT', view),
     deleteView: (id: string) => call<void>(`views/${encodeURIComponent(id)}`, { method: 'DELETE' }),

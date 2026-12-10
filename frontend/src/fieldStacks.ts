@@ -23,6 +23,14 @@ export function bddCompartmentOf(type: string): string | undefined {
   return COMPARTMENT_BY_TYPE[normalizeTypeKey(type)]
 }
 
+export function compartmentAllows(mode: string | undefined, type: string): boolean {
+  if (!mode || mode === 'all') return true
+  const field = normalizeTypeKey(type)
+  const category = ['port', 'flowport'].includes(field) ? 'ports'
+    : ['operation', 'reception'].includes(field) ? 'operations' : 'properties'
+  return mode === category
+}
+
 export function bddFieldText(element: ModelElement, elements: ReadonlyMap<string, ModelElement>): string {
   const props = element.properties ?? {}
   const value = (key: string) => {

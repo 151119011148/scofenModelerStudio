@@ -19,6 +19,16 @@ public final class CommandExecutor {
     private final PatchSink sink;
     private final UndoStack undoStack;
     private PersistenceService persistence;
+    private WriteGuard writeGuard;
+
+    @FunctionalInterface
+    public interface WriteGuard {
+        void check(String session, ModelSnapshot before, ModelSnapshot after, List<Change> changes);
+    }
+
+    public synchronized void setWriteGuard(WriteGuard guard) {
+        writeGuard = guard;
+    }
     private final Map<String, Patch> idempotency = new ConcurrentHashMap<>();
 
     public CommandExecutor(InMemoryModelRepository repository, ValidationEngine validation, PatchSink sink) {
@@ -124,12 +134,13 @@ public final class CommandExecutor {
         }
 
         if (!APPLY_SNAPSHOT.equals(cmd.type())) validation.validate(cmd, repository);
-        ModelSnapshot previous = persistence.isEnabled() ? repository.snapshot() : null;
+        ModelSnapshot previous = persistence.isEnabled() || writeGuard != null ? repository.snapshot() : null;
         Patch raw;
         String delta;
         try {
             raw = repository.apply(cmd);
             ModelSnapshot snapshot = repository.snapshot();
+            if (writeGuard != null) writeGuard.check(sessionId, previous, snapshot, raw.changes());
             delta = validation.validateIncremental(snapshot, raw.affectedIds());
             if (persistence.isEnabled()) persistence.save(snapshot);
         } catch (RuntimeException ex) {

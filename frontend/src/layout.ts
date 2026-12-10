@@ -66,6 +66,44 @@ export interface LayoutResult {
   extent: { width: number; height: number }
 }
 
+type LayoutRect = { x: number; y: number; w: number; h: number }
+
+/** Keep the selected arrangement near its original position while avoiding anchored symbols. */
+export function placePartialLayout(
+  placements: Placement[], original: Map<string, LayoutRect>, fixed: LayoutRect[],
+  sizeOf: (id: string) => { w: number; h: number }, bounds: LayoutInput['bounds'],
+): Placement[] | null {
+  if (!placements.length) return []
+  const current = placements.flatMap(({ elementId }) => {
+    const rect = original.get(elementId)
+    return rect ? [rect] : []
+  })
+  const originX = Math.min(...placements.map(item => item.x))
+  const originY = Math.min(...placements.map(item => item.y))
+  const left = current.length ? Math.min(...current.map(item => item.x)) : originX
+  const top = current.length ? Math.min(...current.map(item => item.y)) : originY
+  const right = Math.max(...placements.map(item => item.x - originX + (item.w ?? sizeOf(item.elementId).w)))
+  const bottom = Math.max(...placements.map(item => item.y - originY + (item.h ?? sizeOf(item.elementId).h)))
+  if (right > bounds.maxX || bottom > bounds.maxY) return null
+  const xs = new Set([left, 0, ...fixed.flatMap(rect => [rect.x + rect.w + 20, rect.x - right - 20])])
+  const ys = new Set([top, 0, ...fixed.flatMap(rect => [rect.y + rect.h + 20, rect.y - bottom - 20])])
+  const nearby = (values: Set<number>, origin: number, max: number) =>
+    [...new Set([...values].map(value => Math.min(max, Math.max(0, value))))]
+      .sort((a, b) => Math.abs(a - origin) - Math.abs(b - origin)).slice(0, 24)
+  const candidates = nearby(xs, left, bounds.maxX - right)
+    .flatMap(x => nearby(ys, top, bounds.maxY - bottom).map(y => ({ x, y })))
+    .sort((a, b) => Math.hypot(a.x - left, a.y - top) - Math.hypot(b.x - left, b.y - top))
+  for (const candidate of candidates) {
+    const moved = placements.map(item => ({ ...item, x: item.x + candidate.x - originX, y: item.y + candidate.y - originY }))
+    if (moved.every(item => {
+      const size = sizeOf(item.elementId)
+      return fixed.every(rect => item.x + (item.w ?? size.w) + 10 <= rect.x || item.x - 10 >= rect.x + rect.w
+        || item.y + (item.h ?? size.h) + 10 <= rect.y || item.y - 10 >= rect.y + rect.h)
+    })) return moved
+  }
+  return null
+}
+
 const MARGIN = 36
 /**
  * 拆段与折行的候选尺寸。

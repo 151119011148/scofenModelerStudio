@@ -406,6 +406,17 @@ public class ModelController {
         if ("SET_ASSOCIATION_ENDS".equals(command.type())) {
             return runtime.executeBatch(sessionId, command.baseRevision(), clientCmdId, associationUpdates(payload, runtime.snapshot()));
         }
+        if ("SET_COMMON_PROPERTY".equals(command.type())) {
+            String key = command.str("key");
+            var ids = command.strList("ids");
+            if (key == null || !List.of("documentation", "visibility").contains(key)
+                    || ids.size() < 2 || ids.size() > 100 || new java.util.HashSet<>(ids).size() != ids.size()
+                    || !(payload.get("value") instanceof String value)) {
+                throw new ValidationException("请选择可批量编辑的共有属性");
+            }
+            return runtime.executeBatch(sessionId, command.baseRevision(), clientCmdId, ids.stream().map(id ->
+                    Command.of("UPDATE_PROPERTY", 0, id + ":" + key, Map.of("id", id, "key", key, "value", value))).toList());
+        }
         return runtime.execute(sessionId, command);
     }
 

@@ -22,6 +22,7 @@ export function RequirementImportPanel({ project, revision, packages, rootId, on
 }) {
   const [data, setData] = useState<{ headers: string[]; rows: string[][] } | null>(null)
   const [source, setSource] = useState('需求清单')
+  const [preferIncoming, setPreferIncoming] = useState(false)
   const [owner, setOwner] = useState(rootId)
   const [mapping, setMapping] = useState<Record<string, number>>({})
   const [plan, setPlan] = useState<{ input: ImportInput; result: ImportPreview } | null>(null)
@@ -57,7 +58,7 @@ export function RequirementImportPanel({ project, revision, packages, rootId, on
       return [{ line: index + 2, externalId: readCell('externalId'), parentId: optional('parentId'),
         name: readCell('name'), text: optional('text'), status: optional('status') }]
     })
-    const input: ImportInput = { baseRevision: revision, source, ownerId: owner, rows }
+    const input: ImportInput = { baseRevision: revision, source, ownerId: owner, rows, preferIncoming }
     invalidate()
     setPlan({ input, result: await api.preview(input) })
   })
@@ -74,9 +75,9 @@ export function RequirementImportPanel({ project, revision, packages, rootId, on
     <section className="project-dialog" role="dialog" aria-modal="true" aria-label="导入需求">
       <header><h2>导入需求</h2><button type="button" disabled={busy} onClick={onClose} aria-label="关闭">关闭</button></header>
       <div className="project-contents">
-        <p>选择 Excel 或 UTF-8 CSV。首行是表头，来源与外部 ID 用于匹配已有需求。</p>
+        <p>选择 Excel、UTF-8 CSV 或 ReqIF。来源与外部 ID 用于匹配已有需求。</p>
         <div className="project-fields">
-          <label>需求文件<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={event => {
+          <label>需求文件<input type="file" accept=".xlsx,.xls,.csv,.reqif" disabled={busy} onChange={event => {
             const file = event.currentTarget.files?.[0]
             if (file) void read(file)
           }} /></label>
@@ -86,6 +87,9 @@ export function RequirementImportPanel({ project, revision, packages, rootId, on
           </select></label>
         </div>
         {data && <div className="project-fields">
+          <label><input type="checkbox" checked={preferIncoming} onChange={event => {
+            setPreferIncoming(event.target.checked); invalidate()
+          }} /> 已复核冲突，采用导入文件的值</label>
           {FIELDS.map(field => <label key={field.key}>{field.label}
             <select value={mapping[field.key] ?? -1} onChange={event => {
               setMapping(previous => ({ ...previous, [field.key]: Number(event.target.value) })); invalidate()
