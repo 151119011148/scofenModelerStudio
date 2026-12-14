@@ -1376,7 +1376,8 @@ body.row-resizing * { cursor: row-resize !important; }
   background: transparent;
   padding: 4px 8px;
   border-radius: 5px;
-  font-size: 13px;
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   color: var(--text-2);
   cursor: pointer;
   user-select: none;
@@ -1397,7 +1398,7 @@ body.row-resizing * { cursor: row-resize !important; }
   font-size: 11px;
 }
 .tree-row.relation.selected { background: var(--accent-soft); color: var(--accent-text); }
-.tree-label { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 
 /* ── 模型树虚拟节点：扩展包（与项目隔离）/ 关系（按端点挂载） ── */
 .tree-row.virtual-group { font-size: 11.5px; }
@@ -1688,7 +1689,7 @@ body.row-resizing * { cursor: row-resize !important; }
   border-radius: 5px;
   background: transparent;
   padding: 5px 8px;
-  font-size: 12.5px;
+  font-size: var(--workbench-font);
   color: var(--text-2);
   text-align: left;
   cursor: grab;
@@ -2565,7 +2566,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .tb-rail-item:hover:not(:disabled) { background: var(--accent-soft); border: none; }
 .tb-current { flex-wrap: nowrap; padding: 6px 10px; }
 .tb-current-name { flex: 1 1 auto; }
-.tb-item { min-height: var(--workbench-control); padding: 4px 7px; font-size: var(--workbench-font); }
+.tb-item { min-height: var(--workbench-control); padding: 4px 7px; }
 
 /* ── 状态栏：选中 / 缩放 / 同步状态 三段 ── */
 .statusbar {

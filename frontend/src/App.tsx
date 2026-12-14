@@ -629,7 +629,7 @@ const TreeRow = memo(function TreeRow(props: TreeRowProps) {
         />
         <DiagramIcon code={diagram.kind} size={16}
           title={data.diagramLabel(diagram.customTypeId ?? diagram.kind)} />
-        <span className="tree-label">{diagram.name}</span>
+        <span className="tree-label" title={diagram.name}>{diagram.name}</span>
         <span className="child-count">{diagram.elementIds.length}</span>
       </div>
     )
@@ -686,7 +686,7 @@ const TreeRow = memo(function TreeRow(props: TreeRowProps) {
         onToggle={() => actions.toggleExpanded(element.id)}
       />
       <TypeIcon code={isRoot ? 'Model' : data.codeOf(element.type)} size={16} title={info} />
-      <span className="tree-label">{element.name}</span>
+      <span className="tree-label" title={element.name}>{element.name}</span>
       {isRoot ? (
         // 华望成品：根节点与子层 Package 同一套组件渲染，行末只留细小的类型名。
         // 文案保留供无障碍与脚本识别，视觉上不再用醒目的黄底徽章。
