@@ -873,6 +873,8 @@ type AlignMode = 'left' | 'right' | 'top' | 'bottom' | 'centerH' | 'centerV' | '
 /** 连线走线拖拽：按住某一段沿垂直方向平移，orig 保留起手路由供增量计算。 */
 interface EdgeDragState {
   relationId: string
+  pointerId: number
+  viewBox: string
   segment: number
   endpoint?: 'source' | 'target'
   straight?: boolean
@@ -5351,6 +5353,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         return
       }
       if (event.key === 'Escape') {
+        if (edgeDrag) {
+          cancelEdgeDrag()
+          return
+        }
         if (shapeResize) {
           cancelShapeResize()
           return
@@ -5451,7 +5457,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo, relationTool, busy, health, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
-    marquee, shapeResize, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
+    marquee, shapeResize, edgeDrag, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
@@ -6085,7 +6091,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     x: number,
     y: number,
   ) => {
-    if (event.button !== 0 || presentation || shapeResize) return
+    if (event.button !== 0 || presentation || shapeResize || edgeDrag) return
     event.preventDefault()
     setTreeElementSelectionId(null)
     // 连线模式下节点点击不再进入拖拽，而是依次作为关系的起点 / 终点。
@@ -6166,7 +6172,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   )
 
   const clampedPan = clampPan(pan.x, pan.y)
-  const viewBox = `${clampedPan.x} ${clampedPan.y} ${viewWidth} ${viewHeight}`
+  const viewBox = edgeDrag?.viewBox ?? `${clampedPan.x} ${clampedPan.y} ${viewWidth} ${viewHeight}`
 
   const applyZoom = (next: number) => {
     if (!Number.isFinite(next)) return
@@ -6270,7 +6276,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [activeViewId, zoomAtCursor, panByPixels])
 
   const handleCanvasPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (shapeResize) return
+    if (shapeResize || edgeDrag) return
     const onBackground = event.target === event.currentTarget
     const onFrame = event.target instanceof Element && event.target.hasAttribute('data-frame-pan')
     if (event.button === 0 && onBackground && event.pointerType !== 'touch' && !presentation) {
@@ -6351,6 +6357,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setShapeResize(null)
   }
 
+  const cancelEdgeDrag = () => {
+    takePointer()
+    gestureRoutes.current = null
+    setEdgeDrag(null)
+  }
+
   const moveEdgeTo = (gesture: EdgeDragState, point: RoutePoint): EdgeDragState => {
     const delta = { x: point.x - gesture.startX, y: point.y - gesture.startY }
     if (gesture.endpoint) {
@@ -6412,7 +6424,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       setPan(clampPan(panDrag.panX - pixelsToUnits(dx), panDrag.panY - pixelsToUnits(dy)))
       return
     }
-    if (shapeResize ? shapeResize.pointerId !== event.pointerId : !edgeDrag && !drag) return
+    if (shapeResize ? shapeResize.pointerId !== event.pointerId
+      : edgeDrag ? edgeDrag.pointerId !== event.pointerId : !drag) return
     latestPointer.current = { x: event.clientX, y: event.clientY, shift: event.shiftKey }
     if (gestureFrame.current) return
     gestureFrame.current = requestAnimationFrame(() => {
@@ -6427,6 +6440,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const handlePointerUp = (event?: ReactPointerEvent<SVGSVGElement> | PointerEvent) => {
     if (shapeResize && event && event.pointerId !== shapeResize.pointerId) return
+    if (edgeDrag && event && event.pointerId !== edgeDrag.pointerId) return
     const pointer = takePointer()
     gestureRoutes.current = null
     const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
@@ -6566,20 +6580,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   useLayoutEffect(() => {
-    if (!shapeResize) return
-    // Like the dock dividers, keep the gesture active beyond the small handle and the SVG.
+    const gesture = shapeResize ?? edgeDrag
+    if (!gesture) return
+    const cancel = shapeResize ? cancelShapeResize : cancelEdgeDrag
+    // Keep tracking after a handle moves away from the pointer or the pointer leaves the canvas.
     const onCancel = (event: PointerEvent) => {
-      if (event.pointerId === shapeResize.pointerId) cancelShapeResize()
+      if (event.pointerId === gesture.pointerId) cancel()
     }
     window.addEventListener('pointermove', handlePointerMove)
     window.addEventListener('pointerup', handlePointerUp)
     window.addEventListener('pointercancel', onCancel)
-    window.addEventListener('blur', cancelShapeResize)
+    window.addEventListener('blur', cancel)
     return () => {
       window.removeEventListener('pointermove', handlePointerMove)
       window.removeEventListener('pointerup', handlePointerUp)
       window.removeEventListener('pointercancel', onCancel)
-      window.removeEventListener('blur', cancelShapeResize)
+      window.removeEventListener('blur', cancel)
     }
   })
 
@@ -7732,9 +7748,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 激活条统一由 seqLayout 画——它们可能跨越多行，不能挂在某一条消息上。
    * 线型按 UML 规范的 messageSort：同步调用实心三角、异步开放箭头、信号/创建/删除/回复带构造型。
    */
-  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, selectCanvasPicks, toggleCanvasPick })
+  const edgeActions = useRef({ runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, viewBox, selectCanvasPicks, toggleCanvasPick })
   useLayoutEffect(() => {
-    edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, selectCanvasPicks, toggleCanvasPick }
+    edgeActions.current = { runCommand, say, openMenu, toSvgPoint, baseRoutes, renderedRoutes, viewBox, selectCanvasPicks, toggleCanvasPick }
   })
   const renderEdge = useCallback<CanvasEdgeRenderer>(({ relation, route, labelPosition, from, to, source, target, selected: isSelected, primary }) => {
     const sourceRect = source.rect
@@ -7865,11 +7881,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             }
             edgeActions.current.selectCanvasPicks([{ kind: 'relation', id: relation.id }])
             if (!canEditCanvas) return
+            event.preventDefault()
             const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
-            event.currentTarget.setPointerCapture(event.pointerId)
             gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
             setEdgeDrag({
               relationId: relation.id,
+              pointerId: event.pointerId,
+              viewBox: edgeActions.current.viewBox,
               segment: nearestRouteSegment(path, start),
               straight,
               startX: start.x, startY: start.y,
@@ -7892,9 +7910,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </polyline>
         {canEditCanvas && primary && !relationTool && (['source', 'target'] as const).map((endpoint) => {
           const point = endpoint === 'source' ? sEdge : tEdge
-          const hint = t(endpoint === 'source' ? '拖动起点' : '拖动终点')
+          const hint = endpoint === 'source'
+            ? pick('拖动起点到图形任意边', 'Drag the source endpoint to any side')
+            : pick('拖动终点到图形任意边', 'Drag the target endpoint to any side')
           return <circle key={endpoint} data-edge-endpoint={endpoint} data-export="omit"
-            cx={point.x} cy={point.y} r={5 / zoom} fill={endpoint === 'source' ? '#ffffff' : 'transparent'}
+            cx={point.x} cy={point.y} r={6 / zoom} fill="#ffffff"
             stroke="#1890ff" strokeWidth={1.5 / zoom}
             pointerEvents="all" style={{ cursor: 'grab' }}
             onPointerDown={(event) => {
@@ -7905,11 +7925,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 edgeActions.current.toggleCanvasPick('relation', relation.id)
                 return
               }
-              event.currentTarget.setPointerCapture(event.pointerId)
               const start = edgeActions.current.toSvgPoint(event.clientX, event.clientY)
               gestureRoutes.current = { ...edgeActions.current.baseRoutes, routes: edgeActions.current.renderedRoutes }
               setEdgeDrag({
                 relationId: relation.id, endpoint, segment: 0, startX: start.x, startY: start.y,
+                pointerId: event.pointerId, viewBox: edgeActions.current.viewBox,
                 orig: route, points: route, moved: false, sourceRect, targetRect,
                 sourceFootprint: source.footprint,
                 targetFootprint: target.footprint,
@@ -7935,7 +7955,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
       </g>
     )
-  }, [activeDiagramId, activeDiagramKind, canEdit, locale, relationLabel, relationTool, zoom])
+  }, [activeDiagramId, activeDiagramKind, canEdit, canEditCanvas, locale, relationLabel, relationTool, zoom])
 
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
@@ -10336,10 +10356,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             aria-label={t('模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
             onPointerDown={handleCanvasPointerDown}
             onDoubleClick={handleCanvasDoubleClick}
-            onPointerMove={shapeResize ? undefined : handlePointerMove}
-            onPointerUp={shapeResize ? undefined : handlePointerUp}
+            onPointerMove={shapeResize || edgeDrag ? undefined : handlePointerMove}
+            onPointerUp={shapeResize || edgeDrag ? undefined : handlePointerUp}
             onPointerCancel={() => {
-              if (shapeResize) return
+              if (shapeResize || edgeDrag) return
               takePointer()
               gestureRoutes.current = null
               setMarquee(null)
