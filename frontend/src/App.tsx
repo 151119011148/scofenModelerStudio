@@ -3495,20 +3495,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   /** 行尾「⋯」：选中该行并按属性类型准备草稿，再打开编辑弹框。 */
-  const openPropDialog = (spec: PropertySpec) => {
+  const openPropDialog = (spec: PropertySpec, targetId = propTargetId, draft = propertyText(spec)) => {
     setPropActiveKey(spec.key)
-    setPropDraft(propertyText(spec))
+    setPropDraft(draft)
     setRefSearch('')
     setRefPicker(null)
-    setPropDialog({ targetId: propTargetId, key: spec.key })
+    setPropDialog({ targetId, key: spec.key })
   }
 
-  /** F2 / 右键「重命名」：行内输入框已取消，改为直接打开 name 属性弹框。 */
-  const openNameDialog = () => {
+  /** F2、右键重命名与画布双击都使用名称属性编辑器。 */
+  const openNameDialog = (element?: ModelElement) => {
     setPropsTab('attrs')
-    const spec = propEntry?.properties.find((item) => item.key === 'name')
-    if (spec && canEdit) {
-      openPropDialog(spec)
+    const entry = element ? propCatalog?.types[codeOf(element.type)] : propEntry
+    const spec = entry?.properties.find((item) => item.key === 'name')
+    if (spec?.editable && canEdit) {
+      openPropDialog(spec, element?.id, element?.name)
     } else if (!canEdit) {
       say('当前角色为只读，无法编辑模型')
     }
@@ -3518,7 +3519,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   openNameDialogRef.current = openNameDialog
 
   const applyPropDraft = (spec: PropertySpec) => {
-    if (commitProperty(spec, propDraft)) {
+    if (!busy && commitProperty(spec, propDraft)) {
       closePropDialog()
     }
   }
@@ -3613,9 +3614,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           value={propDraft}
           placeholder={t('留空表示清除')}
           spellCheck={false}
+          onFocus={spec.key === 'name' ? event => event.currentTarget.select() : undefined}
           onChange={(event) => setPropDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault()
               applyPropDraft(spec)
             }
@@ -8182,6 +8184,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={1}
           pointerEvents="auto"
           style={{ cursor: 'pointer' }}
+          data-element-id={frame.element.id}
           onPointerDown={(event) => pickSequenceShape(event, frame.element.id)}
         />
         <text
@@ -8244,6 +8247,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={1}
           pointerEvents="auto"
           style={{ cursor: 'pointer' }}
+          data-element-id={fragment.element.id}
           onPointerDown={(event) => pickSequenceShape(event, fragment.element.id)}
         />
         <text x={fragment.x + 8} y={fragment.y + 13} className="seq-fragment-label">{label}</text>
@@ -8380,6 +8384,23 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const selectInstance = (id: string, elementId: string) => {
     selectCanvasPicks([{ kind: 'element', id: elementId }])
     setSelectedInstanceId(id)
+  }
+
+  const handleCanvasDoubleClick = (event: ReactMouseEvent<SVGSVGElement>) => {
+    if (event.button !== 0 || hasSelectionModifier(event) || event.altKey || !canEditCanvas || busy || relationTool) return
+    if (!(event.target instanceof Element)) return
+
+    // 拖动捕获指针后，双击可能落到引用图形的外层，而不是里面的模型节点。
+    const instanceId = event.target.closest('[data-notation-instance-id]')?.getAttribute('data-notation-instance-id')
+    const instance = instanceId ? notationInstances.find(item => item.id === instanceId) : undefined
+    const elementId = event.target.closest('[data-element-id]')?.getAttribute('data-element-id')
+    const element = instance?.position.element ?? (elementId ? elementById.get(elementId) : undefined)
+    if (!element) return
+
+    event.preventDefault()
+    if (instance) selectInstance(instance.id, element.id)
+    else selectCanvasPicks([{ kind: 'element', id: element.id }])
+    openNameDialog(element)
   }
 
   const addInstance = async (elementId: string) => {
@@ -10314,6 +10335,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             role="img"
             aria-label={t('模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
             onPointerDown={handleCanvasPointerDown}
+            onDoubleClick={handleCanvasDoubleClick}
             onPointerMove={shapeResize ? undefined : handlePointerMove}
             onPointerUp={shapeResize ? undefined : handlePointerUp}
             onPointerCancel={() => {
@@ -11239,8 +11261,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       {/* 属性编辑弹框：行尾「⋯」打开，控件由元属性的值类型决定 */}
       {propDialogSpec && propDialogSpec.editable && canEdit && (
         <div className="modal-overlay" onPointerDown={closePropDialog}>
-          <div className="modal prop-dialog" onPointerDown={(event) => event.stopPropagation()}>
-            <h2 className="modal-title">
+          <div className="modal prop-dialog" role="dialog" aria-labelledby="property-dialog-title"
+            onPointerDown={(event) => event.stopPropagation()}>
+            <h2 className="modal-title" id="property-dialog-title">
               <span className="prop-dlg-mark" aria-hidden="true">⋯</span>
               {t('编辑属性 · {label}', { label: pick(propDialogSpec.label, propDialogSpec.labelEn) })}
             </h2>
