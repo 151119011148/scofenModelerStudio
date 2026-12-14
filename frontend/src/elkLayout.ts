@@ -1,5 +1,6 @@
 import Elk, { type ElkNode } from 'elkjs/lib/elk-api'
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker'
+import { ROUTE_SHAPE_CLEARANCE } from './edgeRouting'
 import { compareLayoutNames, diagramLayoutEdges, isBehaviorLayout, isLayoutEntry, type LayoutInput, type Placement } from './layout'
 import { relationshipCaption, simplifyRoute, textWidth, wrapLabel, type RoutePoint } from './notation'
 
@@ -71,8 +72,8 @@ export function createLayeredLayout() {
           'elk.spacing.nodeNode': semanticSpacing ? '44' : '24',
           'elk.layered.spacing.nodeNodeBetweenLayers': semanticSpacing ? '84' : '50',
           'elk.spacing.componentComponent': '44',
-          'elk.spacing.edgeNode': semanticSpacing ? '18' : '12',
-          'elk.layered.spacing.edgeNodeBetweenLayers': semanticSpacing ? '18' : '12',
+          'elk.spacing.edgeNode': String(ROUTE_SHAPE_CLEARANCE),
+          'elk.layered.spacing.edgeNodeBetweenLayers': String(ROUTE_SHAPE_CLEARANCE),
           'elk.layered.spacing.edgeEdgeBetweenLayers': semanticSpacing ? '16' : '12',
           'elk.layered.cycleBreaking.strategy': behavior ? 'DFS_NODE_ORDER' : 'GREEDY_MODEL_ORDER',
           ...(behavior ? { 'elk.layered.feedbackEdges': 'true' } : {}),

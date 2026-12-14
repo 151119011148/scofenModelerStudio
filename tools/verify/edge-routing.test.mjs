@@ -8,7 +8,7 @@ const { build } = require('esbuild')
 const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
-    contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges } from './edgeRouting'
+    contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, routeClearsObstacles } from './edgeRouting'
       export { clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
@@ -19,7 +19,7 @@ const source = await build({
   },
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges,
+const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, routeClearsObstacles,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
   diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
   autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes, solveParametricDiagram,
@@ -311,6 +311,60 @@ function shareJunction(a, b) {
   }
   return b.axis >= a.low && b.axis <= a.high && a.axis >= b.low && a.axis <= b.high &&
     (b.axis === a.low || b.axis === a.high || a.axis === b.low || a.axis === b.high)
+}
+
+test('legacy elbows close to an endpoint are recomputed on each side of a block', () => {
+  for (const [turns, side] of ['bottom', 'left', 'top', 'right'].entries()) {
+    const rotate = ({ x, y }) => {
+      for (let i = 0; i < turns; i++) [x, y] = [860 - y, x]
+      return { x, y }
+    }
+    const rotatedBox = (id, x, y, w, h) => {
+      const a = rotate({ x, y })
+      const b = rotate({ x: x + w, y: y + h })
+      return box(id, Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+    }
+    const a = rotatedBox('a', 110, 110, 140, 80)
+    const b = rotatedBox('b', 460, 380, 140, 80)
+    const cached = [{ x: 180, y: 190 }, { x: 180, y: 200 }, { x: 530, y: 200 }, { x: 530, y: 380 }].map(rotate)
+    const edge = { id: 'route', sourceId: 'a', targetId: 'b', cached }
+    const route = routeDiagramEdges([a, b], [edge]).get(edge.id)
+    assert.notDeepEqual(route, cached, side)
+    assert(routeClearsObstacles(route, a, b, [a, b]), side)
+    const firstLeg = legs(route)[0]
+    const lastLeg = legs(route).at(-1)
+    assert(firstLeg.high - firstLeg.low >= 26 && lastLeg.high - lastLeg.low >= 26, JSON.stringify(route))
+    assert.strictEqual(routeDiagramEdges([a, b], [{ ...edge, manual: cached }]).get(edge.id), cached)
+  }
+})
+
+test('facing anchors use a centered elbow in a narrow corridor and stay on the boundary', () => {
+  const a = box('a', 110, 110, 140, 100)
+  const b = box('b', 270, 105, 140, 100)
+  const edge = { id: 'route', sourceId: 'a', targetId: 'b',
+    sourceAnchor: { side: 'right', ratio: 0.35 }, targetAnchor: { side: 'left', ratio: 0.75 } }
+  const route = routeDiagramEdges([a, b], [edge]).get(edge.id)
+  assert.deepEqual(route, [{ x: 250, y: 145 }, { x: 260, y: 145 }, { x: 260, y: 180 }, { x: 270, y: 180 }])
+})
+
+for (const [kind, type, relation] of [
+  ['pkg', 'Package', 'dependency'], ['req', 'Requirement', 'deriveReqt'], ['bdd', 'Block', 'association'],
+  ['ibd', 'Part', 'connector'], ['par', 'ValueProperty', 'binding'],
+  ['act', 'OpaqueAction', 'controlFlow'], ['stm', 'State', 'transition'], ['uc', 'UseCase', 'association'],
+  ['profile', 'Stereotype', 'generalization'],
+]) {
+  test(`${kind} reroutes around a third symbol with visible clearance`, () => {
+    const position = (id, x, y, w, h) => ({ element: { id, type, name: id }, x, y, w, h, style: {} })
+    const nodes = diagramRoutingNodes(kind, [
+      position('source', 70, 300, 120, 70), position('target', 680, 300, 120, 70),
+      position('obstacle', 310, 240, 180, 190),
+    ])
+    const edges = diagramEdgesFor([{ id: 'route', sourceId: 'source', targetId: 'target', type: relation }], 'diagram', nodes, kind)
+    const route = routeDiagramEdges(nodes, edges).get('route')
+    assert(routeClearsObstacles(route, nodes[0], nodes[1], nodes))
+    const aboveOrBelow = legs(route).filter(leg => leg.horizontal && leg.low < 490 && leg.high > 310)
+    assert(aboveOrBelow.length > 0 && aboveOrBelow.every(leg => leg.axis <= 214 || leg.axis >= 456), JSON.stringify(route))
+  })
 }
 
 test('saved manual and cached paths reserve their endpoint and occupied segments', () => {

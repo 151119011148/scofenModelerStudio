@@ -10,7 +10,8 @@ const UAF_ROADMAP = 'ext-uaf-project-roadmap'
 const DODAF_TIMELINE = 'ext-dodaf-pv2'
 const DAY = 86_400_000
 const ROW = 42
-const ENDPOINT_PADDING = 24
+const ENDPOINT_PADDING = 32
+const DEPENDENCY_CLEARANCE = 22
 
 export function isScheduleDiagram(diagram: Diagram | null | undefined) {
   return diagram?.customTypeId === UAF_ROADMAP || diagram?.customTypeId === DODAF_TIMELINE
@@ -102,6 +103,13 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
   const allowedToEdit = canEdit && !!command && !!diagram.ownerId
   const disabled = saving || busy
   const dateX = (date: string) => ENDPOINT_PADDING + (dayNumber(date) - start) * dayWidth
+  const barEnds = (row: Row) => {
+    const left = dateX(row.dates.startDate)
+    if (row.milestone) return { left: left + dayWidth / 2 - 8, right: left + dayWidth / 2 + 8 }
+    return { left, right: dateX(row.dates.endDate) + dayWidth }
+  }
+  const actualBar = (row: Row) => row.dates.actualStart && row.dates.actualEnd
+    ? [{ left: dateX(row.dates.actualStart), right: dateX(row.dates.actualEnd) + dayWidth }] : []
   const edges = relationships.flatMap(relation => {
     if (relation.type.toLowerCase() !== 'dependency'
         || !relation.stereotypes?.some(stereotype =>
@@ -109,16 +117,19 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
     const source = rowById.get(relation.sourceId)
     const target = rowById.get(relation.targetId)
     if (!source || !target) return []
-    const x1 = dateX(source.dates.endDate) + (source.milestone ? dayWidth / 2 + 8 : dayWidth)
-    const targetX = dateX(target.dates.startDate) + (target.milestone ? dayWidth / 2 : 0)
-    const rightApproach = targetX - x1 <= 20
-    const x2 = targetX + (rightApproach
-      ? (target.milestone ? 8 : dateX(target.dates.endDate) - targetX + dayWidth)
-      : (target.milestone ? -8 : 0))
+    const x1 = barEnds(source).right
+    const { left, right } = barEnds(target)
+    const first = Math.min(source.index, target.index)
+    const last = Math.max(source.index, target.index)
+    const obstacles = [...actualBar(rows[first]), ...rows.slice(first + 1, last).flatMap(row => [barEnds(row), ...actualBar(row)])]
+    const middle = (x1 + left) / 2
+    const rightApproach = left - x1 <= DEPENDENCY_CLEARANCE || obstacles.some(box =>
+      middle > box.left - DEPENDENCY_CLEARANCE && middle < box.right + DEPENDENCY_CLEARANCE)
+    const x2 = rightApproach ? right : left
     const y1 = source.index * ROW + ROW / 2
     const y2 = target.index * ROW + ROW / 2
     const conflict = dayNumber(source.dates.endDate) >= dayNumber(target.dates.startDate)
-    const bend = rightApproach ? Math.max(x1, x2) + 12 : x1 + (x2 - x1) / 2
+    const bend = rightApproach ? Math.max(x1, x2, ...obstacles.map(box => box.right)) + DEPENDENCY_CLEARANCE : middle
     return [{ id: relation.id, source: source.element.name, target: target.element.name, conflict,
       path: `M ${x1} ${y1} H ${bend} V ${y2} H ${x2}` }]
   })

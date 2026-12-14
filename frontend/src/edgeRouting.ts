@@ -25,7 +25,8 @@ type Segment = { horizontal: boolean; axis: number; low: number; high: number }
 type Diagonal = readonly [RoutePoint, RoutePoint]
 type Candidate = { points: RoutePoint[]; hits: number; joins: number; spacing: number; crossings: number; score: number }
 
-const CLEARANCE = 10
+// Leave room for the arrowhead before an elbow, and for reading a line beside a shape.
+export const ROUTE_SHAPE_CLEARANCE = 26
 const LANE_GAP = 22
 const ANCHOR_GAP = 7
 const noRoute: Candidate = { points: [], hits: Infinity, joins: Infinity, spacing: Infinity, crossings: Infinity, score: Infinity }
@@ -42,12 +43,12 @@ function segments(points: RoutePoint[]): Segment[] {
   })
 }
 
-function entersBox(segment: Segment, { x, y, w, h }: RouteRect, padding = 0) {
+function entersBox(segment: Segment, { x, y, w, h }: RouteRect) {
   const { horizontal, axis, low, high } = segment
   const perpendicular = horizontal ? y : x
   const along = horizontal ? x : y
-  return axis > perpendicular - padding && axis < perpendicular + (horizontal ? h : w) + padding
-    && low < along + (horizontal ? w : h) + padding && high > along - padding
+  return axis > perpendicular && axis < perpendicular + (horizontal ? h : w)
+    && low < along + (horizontal ? w : h) && high > along
 }
 
 function followsBorder(segment: Segment, { x, y, w, h }: RouteRect) {
@@ -58,6 +59,17 @@ function followsBorder(segment: Segment, { x, y, w, h }: RouteRect) {
   const end = start + (horizontal ? w : h)
   return (Math.abs(axis - border) < 0.1 || Math.abs(axis - border - depth) < 0.1)
     && Math.min(high, end) - Math.max(low, start) > 0.1
+}
+
+function proximityCost({ horizontal, axis, low, high }: Segment, { x, y, w, h }: RouteRect) {
+  const start = horizontal ? y : x
+  const end = start + (horizontal ? h : w)
+  const gap = Math.max(start - axis, axis - end)
+  if (gap < 0 || gap >= ROUTE_SHAPE_CLEARANCE - 0.001) return 0
+  const along = horizontal ? x : y
+  const overlap = Math.min(high, along + (horizontal ? w : h)) - Math.max(low, along)
+  if (overlap <= 0) return 0
+  return (ROUTE_SHAPE_CLEARANCE - gap) * Math.min(overlap, 90) / 18
 }
 
 /** Distinguish a shared segment or apparent junction from a crossing through both lines. */
@@ -131,6 +143,25 @@ function lead({ node: { rect }, side, offset }: End, distance: number): [RoutePo
     case 'top': return [{ x: x + offset, y }, { x: x + offset, y: y - distance }]
     case 'bottom': return [{ x: x + offset, y: y + h }, { x: x + offset, y: y + h + distance }]
   }
+}
+
+function bendLead(end: End, boxes: RouteRect[]) {
+  const [anchor] = lead(end, 0)
+  const across = end.side === 'left' || end.side === 'right'
+  const along = across ? anchor.y : anchor.x
+  const origin = across ? anchor.x : anchor.y
+  const forward = end.side === 'right' || end.side === 'bottom'
+  // Use the center of a narrow passage if the perpendicular lead faces another shape.
+  let distance = ROUTE_SHAPE_CLEARANCE
+  for (const { x, y, w, h } of boxes) {
+    const start = across ? y : x
+    const span = across ? h : w
+    if (along <= start || along >= start + span) continue
+    const edge = across ? x : y
+    const gap = forward ? edge - origin : origin - edge - (across ? w : h)
+    if (gap >= 0) distance = Math.min(distance, Math.max(0.5, gap / 2))
+  }
+  return lead(end, distance)
 }
 
 function sideSpan({ w, h }: RouteRect, side: Side) {
@@ -212,15 +243,16 @@ function better(a: Candidate, b: Candidate) {
 
 function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[], diagonals: Diagonal[], laneLimit: number, elbowLimit: number,
   spacing: number, sideCost: number, alignBranches = false): Candidate {
-  const distance = from.node === to.node ? CLEARANCE * 2 : CLEARANCE
-  const [start, a] = lead(from, distance)
-  const [end, b] = lead(to, distance)
   if (!sideExposed(from.node, from.side) || !sideExposed(to.node, to.side)) {
     return noRoute
   }
-  const headsOut = (anchor: RoutePoint, outside: RoutePoint, next: RoutePoint) => outside.x !== anchor.x
-    ? next.y === anchor.y && (next.x - anchor.x) * (outside.x - anchor.x) > 0
-    : next.x === anchor.x && (next.y - anchor.y) * (outside.y - anchor.y) > 0
+  const [start, a] = bendLead(from, boxes)
+  const [end, b] = bendLead(to, boxes)
+  const clearsLead = (anchor: RoutePoint, outside: RoutePoint, next: RoutePoint) => {
+    const axis = outside.x === anchor.x ? 'y' : 'x'
+    const cross = axis === 'x' ? 'y' : 'x'
+    return next[cross] === anchor[cross] && (next[axis] - outside[axis]) * Math.sign(outside[axis] - anchor[axis]) >= -0.001
+  }
   let best = noRoute
   const endpointBoxes = new Set([from.node.footprint ?? from.node.rect, to.node.footprint ?? to.node.rect])
   const verticalPair = (from.side === 'bottom' && to.side === 'top') || (from.side === 'top' && to.side === 'bottom')
@@ -229,7 +261,7 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
   const midY = (a.y + b.y) / 2
   const test = (middle: RoutePoint[]) => {
     const route = simplifyRoute([start, a, ...middle, b, end], 0)
-    if (route.length < 2 || !headsOut(start, a, route[1]) || !headsOut(end, b, route[route.length - 2])) return
+    if (route.length < 2 || !clearsLead(start, a, route[1]) || !clearsLead(end, b, route[route.length - 2])) return
     const legs = segments(route)
     const candidate = { points: route, hits: 0, joins: 0, spacing, crossings: 0, score: (legs.length - 1) * 11 + sideCost }
     for (const leg of legs) {
@@ -239,7 +271,7 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
       for (const box of boxes) {
         if (entersBox(leg, box)) candidate.hits += endpointBoxes.has(box) ? 2 : 1
         else if (followsBorder(leg, box)) candidate.joins += 1
-        else if (!endpointBoxes.has(box) && entersBox(leg, box, 4)) candidate.score += 45
+        else candidate.score += proximityCost(leg, box)
       }
       for (const used of occupied) {
         const interaction = contact(leg, used)
@@ -248,7 +280,7 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
         else if (leg.horizontal === used.horizontal) {
           const gap = Math.abs(leg.axis - used.axis)
           const overlap = Math.min(leg.high, used.high) - Math.max(leg.low, used.low)
-          if (gap < LANE_GAP && overlap > CLEARANCE) candidate.score += (LANE_GAP - gap) * Math.min(overlap, 180) / 40
+          if (gap < LANE_GAP && overlap > 10) candidate.score += (LANE_GAP - gap) * Math.min(overlap, 180) / 40
         }
       }
       for (const diagonal of diagonals) {
@@ -264,13 +296,14 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
   test([{ x: b.x, y: a.y }])
   if (best.hits === 0 && best.joins === 0 && best.crossings === 0 && best.score <= Math.abs(start.x - end.x) + Math.abs(start.y - end.y) + 11 + sideCost) return best
 
-  const xLanes = new Set([a.x, b.x, midX, Math.min(a.x, b.x) - CLEARANCE, Math.max(a.x, b.x) + CLEARANCE])
-  const yLanes = new Set([a.y, b.y, midY, Math.min(a.y, b.y) - CLEARANCE, Math.max(a.y, b.y) + CLEARANCE])
+  const clearance = ROUTE_SHAPE_CLEARANCE
+  const xLanes = new Set([a.x, b.x, midX, Math.min(a.x, b.x) - clearance, Math.max(a.x, b.x) + clearance])
+  const yLanes = new Set([a.y, b.y, midY, Math.min(a.y, b.y) - clearance, Math.max(a.y, b.y) + clearance])
   for (const rect of boxes) {
-    xLanes.add(rect.x - CLEARANCE)
-    xLanes.add(rect.x + rect.w + CLEARANCE)
-    yLanes.add(rect.y - CLEARANCE)
-    yLanes.add(rect.y + rect.h + CLEARANCE)
+    xLanes.add(rect.x - clearance)
+    xLanes.add(rect.x + rect.w + clearance)
+    yLanes.add(rect.y - clearance)
+    yLanes.add(rect.y + rect.h + clearance)
   }
   for (const leg of occupied) {
     const lanes = leg.horizontal ? yLanes : xLanes
@@ -279,15 +312,28 @@ function routeBetween(from: End, to: End, boxes: RouteRect[], occupied: Segment[
   }
   const nearest = (values: Set<number>, center: number) => [...values]
     .sort((a, b) => Math.abs(a - center) - Math.abs(b - center) || a - b).slice(0, laneLimit)
-  const xs = nearest(xLanes, midX)
-  const ys = nearest(yLanes, midY)
-  for (const x of new Set([...xs, Math.min(...xLanes), Math.max(...xLanes)])) test([{ x, y: a.y }, { x, y: b.y }])
-  for (const y of new Set([...ys, Math.min(...yLanes), Math.max(...yLanes)])) test([{ x: a.x, y }, { x: b.x, y }])
-  if (best.hits > 0 || best.joins > 0) {
-    for (const x of xs.slice(0, elbowLimit)) for (const y of ys.slice(0, elbowLimit)) {
-      test([{ x, y: a.y }, { x, y }, { x: b.x, y }])
-      test([{ x: a.x, y }, { x, y }, { x, y: b.y }])
+  const tryLanes = (xs: number[], ys: number[]) => {
+    for (const x of xs) test([{ x, y: a.y }, { x, y: b.y }])
+    for (const y of ys) test([{ x: a.x, y }, { x: b.x, y }])
+    if (best.hits > 0 || best.joins > 0) {
+      for (const x of xs.slice(0, elbowLimit)) for (const y of ys.slice(0, elbowLimit)) {
+        test([{ x, y: a.y }, { x, y }, { x: b.x, y }])
+        test([{ x: a.x, y }, { x, y }, { x, y: b.y }])
+      }
     }
+  }
+  tryLanes([...new Set([...nearest(xLanes, midX), Math.min(...xLanes), Math.max(...xLanes)])],
+    [...new Set([...nearest(yLanes, midY), Math.min(...yLanes), Math.max(...yLanes)])])
+  if (best.hits > 0) {
+    // Narrow channels can disappear once both borders reserve their full clearance.
+    const gaps = (axis: 'x' | 'y', span: 'w' | 'h', center: number) => {
+      const borders = [...new Set(boxes.flatMap(box => [box[axis], box[axis] + box[span]]))].sort((a, b) => a - b)
+      return nearest(new Set(borders.slice(1).flatMap((end, index) => {
+        const start = borders[index]
+        return end - start < 2 * clearance ? [(start + end) / 2] : []
+      })), center)
+    }
+    tryLanes([...gaps('x', 'w', midX), ...nearest(xLanes, midX)], [...gaps('y', 'h', midY), ...nearest(yLanes, midY)])
   }
   return best
 }
@@ -525,7 +571,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
     if (cached && !from.anchor && !to.anchor && clearsBoxes(cached, from.node, to.node, boxes)
       && anchorSpacing(cached[0], sourceAnchors) === ANCHOR_GAP
       && anchorSpacing(cached[cached.length - 1], targetAnchors) === ANCHOR_GAP
-      && segments(cached).every((leg) => boxes.every(box => !followsBorder(leg, box))
+      && segments(cached).every((leg) => boxes.every(box => proximityCost(leg, box) === 0)
         && occupied.every(used => !contact(leg, used)) && diagonals.every(diagonal => !diagonalContact(leg, diagonal)))) {
       record(id, from.node, to.node, cached)
       continue
