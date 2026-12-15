@@ -85,6 +85,7 @@ public enum ElementType {
     PORT("Port", "端口", "port"),
     FLOW_PORT("FlowPort", "流端口", "flowPort"),
     CONNECTOR("Connector", "连接器", "connector"),
+    CONNECTOR_END("ConnectorEnd", "连接器端", "", Tier.ADVANCED),
     CONSTRAINT_PROPERTY("ConstraintProperty", "约束属性", "constraintProperty"),
     CONSTRAINT_PARAMETER("ConstraintParameter", "约束参数", "constraintParameter"),
     VALUE_PROPERTY("ValueProperty", "值属性", "valueProperty"),

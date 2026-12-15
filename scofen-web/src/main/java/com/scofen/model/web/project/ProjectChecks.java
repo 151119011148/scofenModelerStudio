@@ -45,10 +45,13 @@ final class ProjectChecks {
     void removeRule(String project, String id) { records.delete(project, RULE, ProjectWorkflow.uuid(id)); }
     Report check(String project, ModelSnapshot model) { return check(project, model, rules(project), true); }
     Report check(String project, ModelSnapshot model, List<Rule> rules, boolean suppressed) {
+        return check(model,rules,suppressed?records.list(project,SUPPRESSION,Suppression.class):List.of());
+    }
+    Report check(ModelSnapshot model,List<Rule> rules,List<Suppression> suppressions) {
         var query = new ModelQuery(model);
         Map<String, ModelElement> byId = new HashMap<>(); model.elements().forEach(e -> byId.put(e.id(), e));
         Map<String, Suppression> ignores = new HashMap<>();
-        if (suppressed) records.list(project, SUPPRESSION, Suppression.class).forEach(item -> ignores.put(key(item.ruleId(), item.elementId()), item));
+        suppressions.forEach(item -> ignores.put(key(item.ruleId(), item.elementId()), item));
         List<Finding> findings = new ArrayList<>();
         for (var rule : rules) if (rule.enabled()) {
             ModelQuery.validateExpression(rule.assertion(), 0);

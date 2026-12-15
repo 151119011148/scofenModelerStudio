@@ -301,7 +301,7 @@ public final class ProjectWorkflowController {
         var context = context(request);
         require(context.grant().canManage());
         boolean eligible = access.members(context.project()).stream().anyMatch(member ->
-                member.username().equalsIgnoreCase(assignment.username()) && !"viewer".equals(member.role()));
+                member.username().equalsIgnoreCase(assignment.username()) && Set.of("owner","editor","reviewer").contains(member.role()));
         if (!eligible) throw new ValidationException("请选择有评审权限的项目成员");
         var result = workflow.assign(context.project(), id, context.principal(), assignment.username());
         sockets.projectRecordsChanged(context.project());
@@ -365,8 +365,8 @@ public final class ProjectWorkflowController {
         var baseline = workflow.baseline(context.project(), id);
         String requestId = ProjectWorkflow.uuid(input.requestId());
         CommandExecutor executor = projects.resolve(context.project());
-        long revision = executor.restoreSnapshot(context.session(), input.revision(), "baseline-" + requestId,
-                baseline.snapshot()).revision();
+        long revision = LibraryProtection.changing("*",() -> executor.restoreSnapshot(context.session(), input.revision(), "baseline-" + requestId,
+                baseline.snapshot())).revision();
         workflow.recordRestoration(context.project(), requestId, id, input.revision(), revision, context.principal());
         sockets.projectRecordsChanged(context.project());
         return Map.of("revision", revision);

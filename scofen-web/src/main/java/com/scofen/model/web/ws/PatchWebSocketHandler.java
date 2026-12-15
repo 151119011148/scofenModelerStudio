@@ -27,6 +27,10 @@ public class PatchWebSocketHandler extends TextWebSocketHandler {
     /** 单元测试可直接 new 无参版本（不做鉴权）；Spring 装配时注入 AuthService。 */
     private final AuthService auth;
     private final ProjectAccess access;
+    private com.scofen.model.web.auth.ProjectServiceTokens serviceTokens;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setServiceTokens(com.scofen.model.web.auth.ProjectServiceTokens tokens){serviceTokens=tokens;}
+    private AuthService.Principal authenticate(String project,String token){return serviceTokens!=null&&token!=null&&token.startsWith(com.scofen.model.web.auth.ProjectServiceTokens.PREFIX)?serviceTokens.authenticate(project,token):auth.parseOrNull(token);}
 
     public PatchWebSocketHandler() {
         this(null, null);
@@ -41,7 +45,7 @@ public class PatchWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         String project = ProjectAccess.projectId(queryParam(session.getUri(), "project"));
         String token = queryParam(session.getUri(), "token");
-        if (auth != null && !access.grant(project, auth.parseOrNull(token)).canView()) {
+        if (auth != null && !access.grant(project, authenticate(project,token)).canView()) {
             session.close(new CloseStatus(1008, "unauthorized"));
             return;
         }
@@ -86,7 +90,7 @@ public class PatchWebSocketHandler extends TextWebSocketHandler {
                 continue;
             }
             try {
-                if (auth != null && !access.grant(project, auth.parseOrNull(subscription.token())).canView()) {
+                if (auth != null && !access.grant(project, authenticate(project,subscription.token())).canView()) {
                     sessions.remove(session.getId());
                     session.close(new CloseStatus(1008, "project access revoked"));
                 } else {

@@ -1,0 +1,74 @@
+{
+  "at": "2026-12-15T06:28:01.565Z",
+  "commit": "e8554b973a678fa9cc8d9e0ae835e2669241154a",
+  "dirty": true,
+  "environment": {
+    "os": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "logicalCpus": 18,
+    "memoryGiB": 23,
+    "network": "localhost HTTP; no artificial latency",
+    "persistence": "in-memory; excludes MySQL durability cost",
+    "browser": "headless Chrome 1550x1080",
+    "heapMaxBytes": 6299844608
+  },
+  "workload": {
+    "authoredElements": 10000,
+    "additionalSystemElements": 489,
+    "diagrams": 313,
+    "populatedBenchmarkDiagrams": 300,
+    "relationships": 3000,
+    "sessions": 20,
+    "concurrentEdits": 100,
+    "casConflicts": 573
+  },
+  "timing": {
+    "modelSnapshot": {
+      "count": 12,
+      "p50ms": 58.41,
+      "p95ms": 83.24,
+      "maxMs": 83.24
+    },
+    "query": {
+      "count": 30,
+      "p50ms": 8.25,
+      "p95ms": 14.16,
+      "maxMs": 28.63
+    },
+    "browserOpen": {
+      "count": 5,
+      "p50ms": 1828.65,
+      "p95ms": 1828.91,
+      "maxMs": 1828.91
+    },
+    "browserLayout33": {
+      "count": 5,
+      "p50ms": 267.09,
+      "p95ms": 5764.59,
+      "maxMs": 5764.59
+    },
+    "singleEdit": {
+      "count": 20,
+      "p50ms": 36.97,
+      "p95ms": 44.34,
+      "maxMs": 45.01
+    },
+    "concurrentEdit": {
+      "count": 100,
+      "p50ms": 276.81,
+      "p95ms": 2023.12,
+      "maxMs": 3663.34
+    }
+  },
+  "peakObservedHeapBytes": 402835544,
+  "correctness": {
+    "allEditsRetained": true,
+    "allRevisionIncrements": true,
+    "browserRuntimeExceptions": 0
+  },
+  "limits": [
+    "Local repeatable fixture, not a production SLA.",
+    "Five browser-open/layout samples are exploratory, not statistically stable P95.",
+    "Database, slower network, large single diagrams and delivery export are separate measurements."
+  ]
+}

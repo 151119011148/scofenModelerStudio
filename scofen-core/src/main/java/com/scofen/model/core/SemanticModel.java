@@ -54,7 +54,20 @@ public final class SemanticModel {
             if (type instanceof String id && !id.isBlank()) {
                 var target = elements.get(id);
                 if (!is(target,UmlMetaclass.TYPE)) error(issues,"INVALID_TYPE",element,"类型必须指向类型或分类器："+id);
+                else if(is(element,UmlMetaclass.PORT)&&!is(target,UmlMetaclass.CLASSIFIER))error(issues,"PORT_TYPE",element,"端口类型必须为分类器："+id);
             }
+            if(is(element,UmlMetaclass.INSTANCE_SPECIFICATION))for(String classifier:refs(element.property("classifier")))if(!is(elements.get(classifier),UmlMetaclass.CLASSIFIER))error(issues,"INSTANCE_CLASSIFIER",element,"实例的分类器引用无效："+classifier);
+            if(is(element,UmlMetaclass.SLOT)&&reference(element,"definingFeature")!=null){
+                String feature=reference(element,"definingFeature");var owner=elements.get(element.ownerId());
+                if(!is(owner,UmlMetaclass.INSTANCE_SPECIFICATION))error(issues,"SLOT_OWNER",element,"槽必须属于实例规格");
+                else {Set<String> features=new HashSet<>();for(String classifier:refs(owner.property("classifier")))if(elements.containsKey(classifier))members(classifier).forEach(m -> features.add(m.element().id()));if(!features.contains(feature)||!is(elements.get(feature),UmlMetaclass.STRUCTURAL_FEATURE))error(issues,"SLOT_FEATURE",element,"槽的定义特征不属于实例的分类器："+feature);}
+            }
+            if(is(element,UmlMetaclass.CONNECTOR_END)){
+                String role=reference(element,"role"),part=reference(element,"partWithPort");var endpoint=elements.get(role);
+                if(role!=null&&!is(endpoint,UmlMetaclass.CONNECTABLE_ELEMENT))error(issues,"CONNECTOR_ROLE",element,"连接器端的角色必须为可连接特征："+role);
+                if(part!=null){var property=elements.get(part);String classifier=property==null?null:reference(property,"type");if(!is(property,UmlMetaclass.PROPERTY)||!is(elements.get(classifier),UmlMetaclass.CLASSIFIER)||endpoint==null||endpoint.ownerId()==null||!(Objects.equals(endpoint.ownerId(),classifier)||ancestors(Objects.toString(classifier,"")).contains(endpoint.ownerId())))error(issues,"CONNECTOR_PART_CONTEXT",element,"带端口部件的类型不拥有此端口或继承特征："+part);}
+            }
+            if(is(element,UmlMetaclass.BEHAVIOR)&&reference(element,"specification")!=null){var specification=elements.get(reference(element,"specification"));if(!is(specification,UmlMetaclass.BEHAVIORAL_FEATURE)||!(Objects.equals(element.ownerId(),specification.ownerId())||ancestors(Objects.toString(element.ownerId(),"")).contains(specification.ownerId())))error(issues,"BEHAVIOR_CONTEXT",element,"行为规格必须属于当前分类器或祖先分类器");}
             for (String key : List.of("provided","required")) for (String id : refs(element.property(key)))
                 if (!is(elements.get(id),UmlMetaclass.INTERFACE)) error(issues,"INVALID_INTERFACE",element,key+" 必须引用接口："+id);
             for (String key : List.of("redefinedProperty","subsettedProperty","redefinedOperation","redefinedConnector")) for (String id : refs(element.property(key))) {
@@ -112,8 +125,9 @@ public final class SemanticModel {
     private static void relError(List<ValidationIssue> issues,String code,Relationship r,String message) { issues.add(ValidationIssue.error(code,message,"relationship",r.id(),r.displayName())); }
     /** Existing imported errors can be repaired incrementally; a write may never introduce a new one. */
     public static void assertTransition(ModelSnapshot before, ModelSnapshot after) {
-        Set<ValidationIssue> previous = new HashSet<>(new SemanticModel(before).issues());
-        var added = new SemanticModel(after).issues().stream().filter(issue -> !previous.contains(issue)).toList();
+        Set<String> previous = new HashSet<>(new SemanticModel(before).issues().stream().map(SemanticModel::identity).toList());
+        var added = new SemanticModel(after).issues().stream().filter(issue -> !previous.contains(identity(issue))).toList();
         if (!added.isEmpty()) throw new ValidationException(added.get(0).code()+": "+added.get(0).message());
     }
+    private static String identity(ValidationIssue issue){return issue.code()+"\u0000"+issue.targetType()+"\u0000"+issue.targetId()+"\u0000"+issue.message();}
 }

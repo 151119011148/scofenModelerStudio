@@ -13,6 +13,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CommandExecutorTest {
+    @org.junit.jupiter.api.Test void canceledBatchNeverCommitsAnyOfItsOperations(){
+        var executor=new CommandExecutor(new InMemoryModelRepository(),new ValidationEngine(),p -> {});
+        try{Thread.currentThread().interrupt();org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.executeBatch("test",0,"cancelled",java.util.List.of(Command.of("CREATE_ELEMENT",0,"one",java.util.Map.of("id","root","type","Package","name","Root"))))).isInstanceOf(ValidationException.class).hasMessageContaining("没有提交");org.assertj.core.api.Assertions.assertThat(executor.revision()).isZero();org.assertj.core.api.Assertions.assertThat(executor.snapshot().elements()).isEmpty();}finally{Thread.interrupted();}
+    }
 
     private static final String SESSION = "test-session";
 

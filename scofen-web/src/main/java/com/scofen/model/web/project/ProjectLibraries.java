@@ -182,6 +182,6 @@ final class ProjectLibraries {
     }
 
     private static boolean isPackage(ModelElement item) {
-        return ElementType.fromAny(item.type()).orElse(null) == ElementType.PACKAGE && !item.id().startsWith("ext-");
+        return ElementType.fromAny(item.type()).map(type -> Set.of(ElementType.PACKAGE,ElementType.PROFILE,ElementType.MODEL_LIBRARY).contains(type)).orElse(false) && !item.id().startsWith("ext-")&&!item.id().startsWith("lib-");
     }
 }

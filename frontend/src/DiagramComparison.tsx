@@ -139,7 +139,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   return { nodes, lines, counts, frame }
 }
 
-function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'routes'>) {
+function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'routes' | 'relations' | 'diagram'>) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   const point = (x: number, y: number) => {
     left = Math.min(left, x)
@@ -152,6 +152,7 @@ function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'r
     point(x + w, y + h)
   }
   scene.routes.forEach(path => path.forEach(({ x, y }) => point(x, y)))
+  for (const relation of scene.relations) { const route = scene.routes.get(relation.id); if (!route?.length) continue; const mid = routeMidpoint(route), style = relationStyleOf(relation, scene.diagram?.id ?? ''); const x = mid.x + numberValue(style, 'labelOffsetX', 0), y = mid.y + numberValue(style, 'labelOffsetY', 0); point(x - 90, y - 30); point(x + 90, y + 20) }
   const sequence = scene.sequence
   if (sequence) {
     point(sequence.box.left, sequence.box.top)
@@ -177,7 +178,8 @@ function Stroke({ relation, path, diagramId, diagramKind, change, message }: {
   const ends = associationEnds(relation)
   const arrowStyle = messageStyle?.arrow ?? (ends.length ? 'none' : spec.arrow)
   const points = path.map(({ x, y }) => `${x},${y}`).join(' ')
-  const mid = routeMidpoint(path)
+  const center = routeMidpoint(path)
+  const mid = { x: center.x + numberValue(style, 'labelOffsetX', 0), y: center.y + numberValue(style, 'labelOffsetY', 0) }
   const size = numberValue(style, 'labelFontSize', 10.5)
   const label = wrapLabel(message ? `${message.seqNo}: ${message.label}`
     : relationshipCaption(relation.type, relation.name, diagramKind ?? ''), 164, size, 1)[0]

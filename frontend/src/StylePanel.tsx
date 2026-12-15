@@ -296,6 +296,7 @@ export function StylePanel(props: StylePanelProps) {
         <p className="sp-note">{scope === 'line' ? t('选中一条连线后可调整颜色、粗细与线型。') : t('选中图形后可调整字号与颜色。')}</p>
       )}
       {note && !scopeDisabled(scope) && <p className="sp-note">{t(note)}</p>}
+      {scope === 'line' && <button type="button" disabled={scopeDisabled(scope)} onClick={() => schedule('line', { labelOffsetX: '', labelOffsetY: '' })}>标签位置复位</button>}
       <div className="sp-presets">
         {presets.map((preset) => (
           <button

@@ -4,6 +4,12 @@ import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 class AuditRecordTest {
+    @Test void durableReceiptPreventsDuplicateWritesAfterRuntimeRestart() {
+        class Store implements PersistenceService {ModelSnapshot snapshot;AuditRecord record;public boolean isEnabled(){return true;}public String projectId(){return "p";}public Optional<ModelSnapshot> loadLatest(){return Optional.ofNullable(snapshot);}public void save(ModelSnapshot model){snapshot=model;}public void save(ModelSnapshot model,AuditRecord audit){snapshot=model;record=audit;}public Optional<AuditRecord> commandRecord(String session,String id){return record!=null&&record.session().equals(session)&&record.requestId().equals(id)?Optional.of(record):Optional.empty();}}
+        var store=new Store();var first=new CommandExecutor(new InMemoryModelRepository(),new ValidationEngine(),patch -> {});first.repository().load(seed());first.setPersistence(store);first.execute("alice/session",command(0,"retry","Updated"));
+        var restarted=new CommandExecutor(new InMemoryModelRepository(),new ValidationEngine(),patch -> {});restarted.repository().load(store.loadLatest().orElseThrow());restarted.setPersistence(store);
+        var replay=restarted.execute("alice/session",command(0,"retry","Updated"));assertThat(replay.revision()).isEqualTo(1);assertThat(restarted.revision()).isEqualTo(1);assertThat(restarted.receipt("alice/session","retry").getAsLong()).isEqualTo(1);assertThat(restarted.receipt("other/session","retry")).isEmpty();
+    }
     private ModelSnapshot seed(){return new ModelSnapshot(0,List.of(ModelElement.of("root","Package","Project",null),ModelElement.of("r","Requirement","Safety","root"),ModelElement.of("b","Block","Controller","root")),List.of(Relationship.of("s","satisfy","b","r")),List.of(),List.of());}
     private Command command(long revision,String id,String text){return Command.of("UPDATE_DOCUMENTATION",revision,id,Map.of("id","r","documentation",text));}
     @Test void auditAndSuspectLinksFollowIdempotencyUndoAndDeletedRelations() {

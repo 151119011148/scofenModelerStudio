@@ -42,6 +42,8 @@ public final class NotationStyle {
     public static final Map<String, double[]> NUMBER_KEYS = Map.of(
             "fontSize", new double[]{8, 48},
             "labelFontSize", new double[]{8, 24},
+            "labelOffsetX", new double[]{-5000, 5000},
+            "labelOffsetY", new double[]{-5000, 5000},
             "fillOpacity", new double[]{0, 1},
             "strokeWidth", new double[]{0.5, 8},
             "lineWidth", new double[]{0.5, 8},

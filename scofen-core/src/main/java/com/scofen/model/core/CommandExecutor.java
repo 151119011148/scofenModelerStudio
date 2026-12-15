@@ -26,6 +26,7 @@ public final class CommandExecutor {
     private java.util.function.BiFunction<ModelSnapshot,Command,Command> preparation;
     public synchronized void setPreparation(java.util.function.BiFunction<ModelSnapshot,Command,Command> preparation) { this.preparation=preparation; }
     private Command prepare(ModelSnapshot model,Command command) {return preparation==null?command:preparation.apply(model,command);}
+    private boolean preparesCreation(Command command){return preparation!=null&&(command.type().equals("CREATE_ELEMENT")||command.type().equals("CREATE_ELEMENTS"));}
 
     @FunctionalInterface
     public interface WriteGuard {
@@ -35,7 +36,12 @@ public final class CommandExecutor {
     public synchronized void setWriteGuard(WriteGuard guard) {
         writeGuard = guard;
     }
-    private final Map<String, Patch> idempotency = new ConcurrentHashMap<>();
+    private final Map<String, Patch> idempotency = new java.util.LinkedHashMap<>();
+    private Patch cached(String session,String id,long baseRevision){
+        var patch=idempotency.get(session+":"+id);if(patch!=null)return patch;
+        if(persistence.isEnabled()&&baseRevision<repository.revision())return persistence.commandRecord(session,id).map(a -> new Patch(a.revision(),a.revision(),a.affectedIds(),a.changes(),null,"replayed",a.requestId())).orElse(null);
+        return null;
+    }
 
     public CommandExecutor(InMemoryModelRepository repository, ValidationEngine validation, PatchSink sink) {
         this(repository, validation, sink, new UndoStack(), new NoopPersistenceService());
@@ -68,24 +74,32 @@ public final class CommandExecutor {
 
     public synchronized Patch execute(String sessionId, Command cmd) {
         if (APPLY_SNAPSHOT.equals(cmd.type())) throw new ValidationException("内部命令");
-        var cached = idempotency.get(sessionId + ":" + idempotencyKey(cmd));
-        return cached != null ? cached : executeInternal(sessionId, prepare(repository.snapshot(),cmd), true);
+        var cached = cached(sessionId,idempotencyKey(cmd),cmd.baseRevision());
+        if(cached!=null)return cached;
+        if(cmd.baseRevision()!=repository.revision())throw new RevisionConflictException(cmd.baseRevision(),repository.revision());
+        return executeInternal(sessionId, preparesCreation(cmd)?prepare(repository.snapshot(),cmd):cmd, true);
     }
 
     /** Validate every operation against a disposable repository before committing one revision. */
     public synchronized Patch executeBatch(String sessionId, long baseRevision, String id, List<Command> operations) {
-        Patch cached = idempotency.get(sessionId + ":" + id);
+        return executeBatch(sessionId,baseRevision,id,operations,"");
+    }
+    public synchronized Patch executeBatch(String sessionId,long baseRevision,String id,List<Command> operations,String reason) {
+        Patch cached = cached(sessionId,id,baseRevision);
         if (cached != null) return cached;
         ModelSnapshot before = snapshotAt(baseRevision);
         InMemoryModelRepository staged = new InMemoryModelRepository();
         staged.load(before);
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
         for (Command operation : operations) {
+            checkBatchBudget(deadline);
             if (APPLY_SNAPSHOT.equals(operation.type())) throw new ValidationException("内部命令");
-            operation=prepare(staged.snapshot(),operation);
+            if(preparesCreation(operation))operation=prepare(staged.snapshot(),operation);
             validation.validate(operation, staged);
             staged.apply(operation);
         }
-        return commitSnapshot(sessionId, id, before, staged.snapshot());
+        checkBatchBudget(deadline);
+        return commitSnapshot(sessionId, id, before, staged.snapshot(),reason);
     }
 
     /** Same validation and edit policies as a real batch, without persistence, history or notifications. */
@@ -94,20 +108,24 @@ public final class CommandExecutor {
         InMemoryModelRepository staged = new InMemoryModelRepository();
         staged.load(before);
         var changes = new java.util.ArrayList<Change>();
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
         for (Command operation : operations) {
+            checkBatchBudget(deadline);
             if (APPLY_SNAPSHOT.equals(operation.type())) throw new ValidationException("内部命令");
-            operation=prepare(staged.snapshot(),operation);
+            if(preparesCreation(operation))operation=prepare(staged.snapshot(),operation);
             validation.validate(operation, staged);
             changes.addAll(staged.apply(operation).changes());
         }
+        checkBatchBudget(deadline);
         var after = staged.snapshot();
         SemanticModel.assertTransition(before, after);
         if (writeGuard != null) writeGuard.check(sessionId, before, after, changes);
         return after;
     }
+    private static void checkBatchBudget(long deadline){if(Thread.currentThread().isInterrupted()||System.nanoTime()-deadline>=0)throw new ValidationException("批量事务已取消或超过10秒准备时间；没有提交任何修改，请缩小范围后重试");}
 
     public synchronized Patch restoreSnapshot(String sessionId, long baseRevision, String id, ModelSnapshot snapshot) {
-        Patch cached = idempotency.get(sessionId + ":" + id);
+        Patch cached = cached(sessionId,id,baseRevision);
         return cached != null ? cached : commitSnapshot(sessionId, id, snapshotAt(baseRevision), snapshot);
     }
 
@@ -121,7 +139,7 @@ public final class CommandExecutor {
     }
 
     public synchronized Patch transformSnapshot(String session, long revision, String id, java.util.function.UnaryOperator<ModelSnapshot> transform) {
-        var cached = idempotency.get(session + ":" + id);
+        var cached = cached(session,id,revision);
         if (cached != null) return cached;
         var before = snapshotAt(revision);
         return commitSnapshot(session, id, before, transform.apply(before));
@@ -134,7 +152,11 @@ public final class CommandExecutor {
     }
 
     private Patch commitSnapshot(String sessionId, String id, ModelSnapshot before, ModelSnapshot after) {
-        return executeInternal(sessionId, snapshotCommand(before.revision(), id, before, after), true);
+        return commitSnapshot(sessionId,id,before,after,"");
+    }
+    private Patch commitSnapshot(String sessionId,String id,ModelSnapshot before,ModelSnapshot after,String reason) {
+        var payload=new java.util.LinkedHashMap<String,Object>(snapshotCommand(before.revision(),id,before,after).payload());payload.put("reason",java.util.Objects.toString(reason,""));
+        return executeInternal(sessionId,Command.of(APPLY_SNAPSHOT,before.revision(),id,payload),true);
     }
 
     static Command snapshotCommand(long revision, String id, ModelSnapshot before, ModelSnapshot after) {
@@ -166,7 +188,7 @@ public final class CommandExecutor {
     private Patch executeInternal(String sessionId, Command cmd, boolean recordUndo) {
         // 幂等键先于 CAS：网络重试会带着同一个 baseRevision 重发，命中即返回原 Patch。
         String key = sessionId + ":" + idempotencyKey(cmd);
-        Patch cached = idempotency.get(key);
+        Patch cached = cached(sessionId,idempotencyKey(cmd),cmd.baseRevision());
         if (cached != null) {
             return cached;
         }
@@ -199,6 +221,7 @@ public final class CommandExecutor {
                 raw.inverse(), delta, cmd.clientCmdId());
 
         idempotency.put(key, patch);
+        while(idempotency.size()>2048)idempotency.remove(idempotency.keySet().iterator().next());
         if (recordUndo && patch.inverse() != null) {
             undoStack.push(sessionId, cmd, patch.inverse());
         }
@@ -221,6 +244,11 @@ public final class CommandExecutor {
         return journal.stream().filter(e -> e.revision()<beforeRevision&&(objectId==null||objectId.isBlank()||e.affectedIds().contains(objectId))).limit(limit).toList();
     }
     public synchronized List<SuspectLink> suspects() {return persistence.isEnabled()?persistence.suspects():List.copyOf(suspects.values());}
+    public synchronized java.util.OptionalLong receipt(String session,String requestId){
+        var cached=idempotency.get(session+":"+requestId);if(cached!=null)return java.util.OptionalLong.of(cached.revision());
+        var record=persistence.isEnabled()?persistence.commandRecord(session,requestId):journal.stream().filter(a -> a.session().equals(session)&&java.util.Objects.equals(a.requestId(),requestId)).findFirst();
+        return record.isPresent()?java.util.OptionalLong.of(record.get().revision()):java.util.OptionalLong.empty();
+    }
 
     public synchronized ModelSnapshot snapshot() {
         return repository.snapshot();

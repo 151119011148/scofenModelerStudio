@@ -122,7 +122,8 @@ public final class ContainmentRules {
         allow(CONSTRAINT_PROPERTY, CONSTRAINT_PARAMETER, COMMENT);
         allow(CONSTRAINT_PARAMETER, COMMENT);
         allow(PART, PART, PORT, FLOW_PORT, COMMENT);
-        allow(CONNECTOR, COMMENT);
+        allow(CONNECTOR, CONNECTOR_END, COMMENT);
+        allow(CONNECTOR_END, COMMENT);
         allow(PORT, COMMENT);
         allow(FLOW_PORT, COMMENT);
         allow(VALUE_PROPERTY, COMMENT);

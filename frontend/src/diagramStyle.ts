@@ -98,6 +98,8 @@ export const LINE_STYLE_GROUPS: Array<{ label: string; fields: StyleField[] }> =
       { key: 'lineWidth', label: '连线粗细', kind: 'number', min: 0.5, max: 8, step: 0.5, fallback: 1.4 },
       { key: 'lineDash', label: '连线线型', kind: 'enum', options: DASH_OPTIONS },
       { key: 'labelFontSize', label: '标签字号', kind: 'number', min: 8, max: 24, step: 0.5, fallback: 10.5 },
+      { key: 'labelOffsetX', label: '标签水平偏移', kind: 'number', min: -5000, max: 5000, step: 1, fallback: 0 },
+      { key: 'labelOffsetY', label: '标签垂直偏移', kind: 'number', min: -5000, max: 5000, step: 1, fallback: 0 },
     ],
   },
 ]

@@ -33,6 +33,7 @@ public interface PersistenceService {
     default void save(ModelSnapshot snapshot,AuditRecord audit) {save(snapshot);}
     default java.util.List<AuditRecord> history(String objectId,long beforeRevision,int limit) {return java.util.List.of();}
     default java.util.List<SuspectLink> suspects() {return java.util.List.of();}
+    default Optional<AuditRecord> commandRecord(String session,String requestId) {return Optional.empty();}
 
     /** 供 /api/health 展示当前持久化模式。 */
     default String describe() {

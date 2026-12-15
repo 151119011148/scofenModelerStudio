@@ -26,6 +26,8 @@ import {
   postCommand,
   projectApi,
   engineeringApi,
+  ApiError,
+  getCommandSession,
   redo,
   setProjectId,
   setUnauthorizedHandler,
@@ -33,6 +35,7 @@ import {
 } from './api'
 import type {
   ContainmentSpec,
+  CommandRequest,
   CustomizationCatalog,
   CustomDiagramType,
   Diagram,
@@ -97,6 +100,7 @@ import { ProjectPanel, type ProjectSection } from './ProjectPanel'
 import { EMPTY_STYLES, stylePreview, type ResolvedStyles } from './projectStyles'
 import { DEFAULT_AUTHORING, type AuthoringCatalog, type AuthoringOptions } from './authoring'
 import { CollectionsNav } from './CollectionsNav'
+import { saveCommandDraft } from './commandDrafts'
 import type { QueryCatalog, QueryResult } from './engineering'
 import { RequirementImportPanel } from './RequirementImportPanel'
 import { LibraryTraceOverlay, layoutLibraryTraceTargets } from './LibraryTraceOverlay'
@@ -1154,6 +1158,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [commonDocumentation, setCommonDocumentation] = useState('')
   const [relatedDialog, setRelatedDialog] = useState<{ id: string; type: string; direction: 'out' | 'in' | 'both'; depth: number; local: boolean } | null>(null)
   const [layoutDialog, setLayoutDialog] = useState<LayoutScope | null>(null)
+  const [outputDialog, setOutputDialog] = useState(false)
+  const [outputScope, setOutputScope] = useState('diagram')
+  const [outputFormat, setOutputFormat] = useState('png')
+  const [outputDpi, setOutputDpi] = useState(192)
   const [layoutStrategy, setLayoutStrategy] = useState<LayoutChoice>('auto')
   // 华望「类图布局」的方向与名称次序选项；auto/none 保持原有打分选向与重心排序。
   const [layoutDirection, setLayoutDirection] = useState<LayoutDirection>('auto')
@@ -3586,6 +3594,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** F2、右键重命名与画布双击都使用名称属性编辑器。 */
   const openNameDialog = (element?: ModelElement) => {
+    if ((element?.id ?? propTargetId).startsWith('lib-')) { say('固定共享库的名称只读，请切换共享版本'); return }
     setPropsTab('attrs')
     const entry = element ? propCatalog?.types[codeOf(element.type)] : propEntry
     const spec = entry?.properties.find((item) => item.key === 'name')
@@ -3758,8 +3767,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return null
     }
     // 派生属性本就只读；无编辑权限时全部属性降级为只读。
-    const readOnly = !spec.editable || !canEdit
-    const readOnlyNote = !spec.editable ? t(' · 只读') : (canEdit ? '' : t(' · 当前角色只读'))
+    const libraryReadOnly = propTargetId.startsWith('lib-')
+    const readOnly = !spec.editable || !canEdit || libraryReadOnly
+    const readOnlyNote = libraryReadOnly ? ' · 固定共享库只读' : !spec.editable ? t(' · 只读') : (canEdit ? '' : t(' · 当前角色只读'))
     const title = t('{metaclass} · {umlName} · {spec}{readOnly}', {
       metaclass: pick(spec.metaclassLabel, spec.metaclassLabelEn),
       umlName: spec.umlName, spec: spec.spec, readOnly: readOnlyNote,
@@ -4008,9 +4018,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const text = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
     return text ? [{ id: relation.id, route, width: textWidth(text, labelSize) + 10, height: labelSize + 4.5 }] : []
   }), [visibleRelations, baseRoutes.routes, activeDiagramId, activeDiagramKind])
-  const labelPositions = useMemo(() => placeRelationshipLabels(edgeLabels,
-    baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes),
-  [edgeLabels, baseRoutingNodes, baseRoutes.routes])
+  const labelPositions = useMemo(() => {
+    const placed = placeRelationshipLabels(edgeLabels, baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes)
+    for (const relation of visibleRelations) { const point = placed.get(relation.id); if (point) { const style = relationStyleOf(relation, activeDiagramId); placed.set(relation.id, { x: point.x + numberValue(style, 'labelOffsetX', 0), y: point.y + numberValue(style, 'labelOffsetY', 0) }) } }
+    return placed
+  }, [edgeLabels, baseRoutingNodes, baseRoutes.routes, visibleRelations, activeDiagramId])
   const interfaceNamePlacements = useMemo(() => interfaceNamePlacementsOf(basePositionById, baseRoutes.routes, visibleRelations),
     [basePositionById, baseRoutes.routes, visibleRelations])
 
@@ -4593,22 +4605,29 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     // 项目切换时被丢弃的命令返回 undefined：视为失败（没写成）。
     const applied = await enqueueWrite(async () => {
+      let attempt: CommandRequest | null = null
       try {
         // baseRevision 必须在出队时取：入队时取的可能是上一条命令落地前的旧版本号。
         const baseRevision = revisionRef.current
-        const patch = await postCommand({
+        attempt = {
           type,
           payload: buildPayload(),
           baseRevision,
           clientCmdId: `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        })
+        }
+        const patch = await postCommand(attempt)
         revisionRef.current = patch.revision
         say('已应用 rev {revision} · {count} 个对象受影响 · 校验：{delta}', { revision: patch.revision, count: patch.affectedIds.length, delta: patch.validationDelta })
         await applyLocalPatch(patch, baseRevision)
         return true
       } catch (error) {
-        say('操作失败：{error}', { error: errorMessage(error) })
-        await refresh()
+        let draft = ''
+        if (attempt && (error instanceof TypeError || error instanceof ApiError && ([401, 403, 409, 423].includes(error.status) || error.status >= 500))) {
+          try { saveCommandDraft(activeProjectId, session.user.username, getCommandSession(), attempt, errorMessage(error)); draft = '；待提交内容已保存在工程工具的草稿中' }
+          catch (storageError) { draft = '；草稿保存失败：' + errorMessage(storageError) }
+        }
+        say('操作失败：{error}', { error: errorMessage(error) + draft })
+        await refresh().catch(() => {})
         return false
       }
     })
@@ -5367,6 +5386,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     void runCommand('SET_NOTATIONS', { items })
   }
 
+  const sizeSelectionToContent = () => {
+    if (!canEditCanvas || busy || !activeDiagramId || activeInstanceId) return
+    const items = notationPositions.filter(item => movableSelection.has(item.element.id) && !positionById.get(item.element.id)?.compartmentRow && !isBackdropShape(shapeOf(item.element.type)) && !controlSizeOf(item.element.type) && !['port', 'flowport', 'actor', 'interface'].includes(shapeOf(item.element.type))).flatMap(item => {
+      const rows = positions.filter(p => p.element.id === item.element.id || p.compartmentRow?.ownerId === item.element.id)
+      const boxes = rows.flatMap(row => [...(svgRef.current?.querySelectorAll<SVGGraphicsElement>(`[data-element-id="${CSS.escape(row.element.id)}"] text`) ?? [])].map(text => text.getBBox())).filter(b => b.width > 0)
+      if (!boxes.length) return []
+      const height = Math.max(...boxes.map(b => b.y + b.height)) - Math.min(...boxes.map(b => b.y))
+      return [{ diagramId: activeDiagramId, elementId: item.element.id, x: item.x, y: item.y, width: Math.min(1800, Math.max(100, Math.ceil(Math.max(...boxes.map(b => b.width)) + 36))), height: Math.min(1800, Math.max(60, Math.ceil(height + 36))) }]
+    })
+    if (items.length) void runCommand('SET_NOTATIONS', { items })
+  }
+
   /** 当前选中的可编辑图形数（排除垫底形状）：对齐菜单与浮动工具条的启用依据。 */
   const alignableCount = useMemo(
     () => positions.filter((item) =>
@@ -5809,6 +5840,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       say('已打开图「{name}」', { name: issue.targetName })
       return
     }
+    if (issue.targetType === 'relationship') { selectTreeRelation(issue.targetId); revealInTree(issue.targetId, 'relation'); return }
     focusElementInDiagram(issue.targetId)
     say('已定位到「{name}」', { name: issue.targetName })
   }
@@ -5848,7 +5880,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * （节点文字 / 连线标签的字体与颜色来自 styles.css，脱离页面会丢样式），
    * 并剔除选择圈 / 拖拽手柄 / 框选等纯交互图元（data-export="omit"）。
    */
-  const buildExportSvg = (): SVGSVGElement | null => {
+  const buildExportSvg = (selectionOnly = false): SVGSVGElement | null => {
     const svg = svgRef.current
     if (!svg) {
       return null
@@ -5862,7 +5894,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const omitted = Array.from(svg.querySelectorAll('[data-export="omit"]')) as SVGElement[]
     const savedDisplay = omitted.map((node) => node.style.display)
     omitted.forEach((node) => { node.style.display = 'none' })
-    const liveBox = svg.getBBox()
+    const selectedGroups = [...svg.querySelectorAll<SVGGraphicsElement>('[data-canvas-selected="true"]')]
+    const boxes = selectionOnly ? selectedGroups.map(node => node.getBBox()).filter(box => box.width > 0 || box.height > 0) : []
+    if (selectionOnly && !boxes.length) { omitted.forEach((node, index) => { node.style.display = savedDisplay[index] }); say('请先在画布中选中要导出的图形或连线'); return null }
+    const liveBox = selectionOnly ? { x: Math.min(...boxes.map(b => b.x)), y: Math.min(...boxes.map(b => b.y)), width: Math.max(...boxes.map(b => b.x + b.width)) - Math.min(...boxes.map(b => b.x)), height: Math.max(...boxes.map(b => b.y + b.height)) - Math.min(...boxes.map(b => b.y)) } : svg.getBBox()
     omitted.forEach((node, index) => { node.style.display = savedDisplay[index] })
     const box = liveBox.width > 0 && liveBox.height > 0
       ? {
@@ -5907,6 +5942,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     }
     inlineStyles(svg, clone)
+    if (selectionOnly) {
+      const prune = (node: Element, inside = false) => {
+        const selected = inside || node.getAttribute('data-canvas-selected') === 'true'
+        for (const child of [...node.children]) {
+          if (child.tagName.toLowerCase() === 'defs') continue
+          if (!selected && child.getAttribute('data-canvas-selected') !== 'true' && !child.querySelector('[data-canvas-selected="true"]')) child.remove()
+          else prune(child, selected)
+        }
+      }
+      prune(clone)
+    }
     // 背景在样式内联之后插入，保持原图和克隆节点的索引一致。
     clone.insertBefore(rect, clone.firstChild)
     return clone
@@ -5928,6 +5974,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const source = new XMLSerializer().serializeToString(clone)
     downloadBlob(new Blob([source], { type: 'image/svg+xml' }), `${activeDiagramObj?.name ?? 'diagram'}.svg`)
+  }
+
+  const exportConfigured = async () => {
+    const clone = buildExportSvg(outputScope === 'selection'); if (!clone) return
+    try {
+      const { rasterizeSvg, downloadDelivery } = await import('./diagramDelivery')
+      const source = new XMLSerializer().serializeToString(clone), filename = `${activeDiagramObj?.name ?? 'diagram'}${outputScope === 'selection' ? '-选区' : ''}`
+      const blob = outputFormat === 'svg' ? new Blob([source], { type: 'image/svg+xml' }) : await rasterizeSvg(source, Number(clone.getAttribute('width')), Number(clone.getAttribute('height')), outputDpi)
+      downloadDelivery(blob, filename + '.' + outputFormat); setOutputDialog(false); say('图形已按所选范围和输出精度导出')
+    } catch (error) { say('导出失败：{error}', { error: errorMessage(error) }) }
   }
 
   /** PNG 导出：独立 SVG 栅格化到 2× 画布。 */
@@ -7877,7 +7933,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const labelText = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
     const labelWidth = textWidth(labelText, labelSize) + 10
     const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
-    const mid = labelPosition ?? routeMidpoint(route)
+    const center = routeMidpoint(route)
+    const mid = labelPosition ?? { x: center.x + numberValue(lineStyle, 'labelOffsetX', 0), y: center.y + numberValue(lineStyle, 'labelOffsetY', 0) }
     const midX = mid.x
     const midY = mid.y
     const routePoints = path.map((point) => `${point.x},${point.y}`).join(' ')
@@ -8182,7 +8239,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           />
         )}
         {lines.length > 0 && (
-          <>
+          <g transform={`translate(${numberValue(lineStyle, 'labelOffsetX', 0)} ${numberValue(lineStyle, 'labelOffsetY', 0)})`}>
             <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill={CANVAS_PAPER} opacity={0.92} />
             {lines.map((line) => (
               <text
@@ -8196,7 +8253,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 {line.text}
               </text>
             ))}
-          </>
+          </g>
         )}
         {message.self ? (
           <polyline
@@ -8619,6 +8676,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         'separator',
         { label: '导出当前图为 SVG', run: exportSvg, disabled: !canExport || !activeDiagramObj },
         { label: '导出当前图为 PNG', run: () => void exportPng(), disabled: !canExport || !activeDiagramObj },
+        { label: '选区与高清导出…', run: () => setOutputDialog(true), disabled: !canExport || !activeDiagramObj },
         'separator',
         { label: '生成模型报告…', run: () => void openReport() },
         'separator',
@@ -8670,6 +8728,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         { label: '同宽', run: () => matchSelectionSize('width'), disabled: !canEditCanvas || busy || alignableCount < 2 },
         { label: '同高', run: () => matchSelectionSize('height'), disabled: !canEditCanvas || busy || alignableCount < 2 },
         { label: '同尺寸', run: () => matchSelectionSize('both'), disabled: !canEditCanvas || busy || alignableCount < 2 },
+        { label: '按内容调整尺寸', run: sizeSelectionToContent, disabled: !canEditCanvas || busy || !selectionSet.size || !!activeInstanceId },
       ],
     },
     {
@@ -11580,6 +11639,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           </div>
         </div>
       </div>}
+      {outputDialog && <div className="modal-overlay" onPointerDown={() => setOutputDialog(false)}><div className="modal" onPointerDown={event => event.stopPropagation()}><h2 className="modal-title">选区与高清导出</h2>
+        <label className="field">范围<select aria-label="图形导出范围" value={outputScope} onChange={e => setOutputScope(e.target.value)}><option value="diagram">完整图表</option><option value="selection" disabled={!activePicks.length}>仅选中的图形与连线</option></select></label>
+        <label className="field">格式<select aria-label="图形导出格式" value={outputFormat} onChange={e => setOutputFormat(e.target.value)}><option value="png">PNG 图片</option><option value="svg">SVG 矢量图</option></select></label>
+        <label className="field">输出精度<select aria-label="图形导出DPI" disabled={outputFormat === 'svg'} value={outputDpi} onChange={e => setOutputDpi(Number(e.target.value))}>{[96, 144, 192, 300, 600].map(dpi => <option key={dpi} value={dpi}>{dpi} DPI</option>)}</select></label>
+        <p>SVG 可无损缩放。PNG 按精度转换，单边最多4000像素、总量最多1600万像素；超出时等比缩小。选区导出会移除其他图形及操作手柄。</p>
+        <div className="modal-actions"><button type="button" onClick={() => setOutputDialog(false)}>取消</button><button type="button" disabled={!canExport} onClick={() => void exportConfigured()}>导出所选范围</button></div></div></div>}
       {layoutDialog && (
         <div className="modal-overlay" onPointerDown={() => setLayoutDialog(null)}>
           <div className="modal" onPointerDown={(event) => event.stopPropagation()}>

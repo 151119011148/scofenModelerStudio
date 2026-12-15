@@ -64,8 +64,10 @@ public class ProjectRegistry {
 
     private void addWriteGuard(String project, CommandExecutor executor) {
         if(authoring!=null)executor.setPreparation((model,command) -> authoring.prepare(project,model,command));
-        if (packageEditing != null) executor.setWriteGuard(
-                (session, before, after, changes) -> packageEditing.validate(project, session, before, after, changes));
+        executor.setWriteGuard((session,before,after,changes) -> {
+            LibraryProtection.validate(changes);
+            if(packageEditing!=null)packageEditing.validate(project,session,before,after,changes);
+        });
     }
 
     public CommandExecutor resolve(String projectId) {

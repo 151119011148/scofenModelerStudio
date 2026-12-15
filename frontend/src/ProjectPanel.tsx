@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { TraceGraph } from './TraceGraph'
 import { LibraryPanel } from './LibraryPanel'
+import { SemanticLibraryPanel } from './SemanticLibraryPanel'
+const ReportDeliveryPanel = lazy(() => import('./ReportDeliveryPanel').then(value => ({ default: value.ReportDeliveryPanel })))
 import { projectApi } from './api'
 import { projectLink } from './projectWorkflow'
 import type { Baseline, Difference, ObjectLink, ObjectTarget, ProjectOverview, Review, TraceResult, RuleSettings, RequirementImpact, BranchPlan } from './projectWorkflow'
@@ -246,7 +248,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
         {error && <p className="project-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {!overview && <p className="project-muted">正在读取项目工作区，或当前账号无访问权限。</p>}
-        {section === 'engineering' && <EngineeringPanel project={project} model={model} canEdit={!!grant?.canEdit} canManage={!!grant?.canManage} canReview={!!grant?.canReview} metadataToken={overview}
+        {section === 'engineering' && <EngineeringPanel project={project} model={model} user={currentUser} canEdit={!!grant?.canEdit} canManage={!!grant?.canManage} canReview={!!grant?.canReview} metadataToken={overview}
           baselines={overview?.baselines ?? []} onLocate={onLocate} onRefresh={onRefresh} />}
         {section === 'review' && <>
           {target ? describe(model, target) : <p className="project-muted">选中元素、关系或图表，可查看详情及复制链接。</p>}
@@ -335,7 +337,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
               await api.changeMember(item.username, null); await onRefresh()
             })}>撤销权限</button>}</td></tr>)}</tbody></table>
         </>}
-        {section === 'libraries' && <LibraryPanel key={project} project={project} canEdit={Boolean(grant?.canEdit)} elements={model.elements} />}
+        {section === 'libraries' && <><SemanticLibraryPanel key={project + '-semantic'} project={project} model={model} canEdit={Boolean(grant?.canEdit)} onRefresh={onRefresh} /><details><summary>跨项目追溯和浏览引用</summary><LibraryPanel key={project} project={project} canEdit={Boolean(grant?.canEdit)} elements={model.elements} /></details></>}
         {section === 'rules' && <>
           {!rules && <button type="button" disabled={busy} onClick={() => void run(async () => setRules(await api.rules()))}>加载项目规则</button>}
           {rules && <div className="project-fields">
@@ -361,7 +363,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
           <button type="button" disabled={busy} onClick={() => void run(async () => setRuleResult(await api.checkRules(ruleScope)))}>执行校验套件</button></div>
           {ruleResult && <><p role="status">rev {ruleResult.revision} · {ruleResult.issues.length} 项问题</p>
             <ul>{ruleResult.issues.map((issue, index) => <li key={index}>
-              <button type="button" onClick={() => locate({ type: issue.targetType === 'diagram' ? 'diagram' : 'element', id: issue.targetId })}>
+              <button type="button" onClick={() => locate({ type: issue.targetType, id: issue.targetId })}>
                 {issue.targetName}</button> · {issue.severity} · {issue.message}
               {issue.code === 'UNTYPED_PORT' && grant?.canEdit && onRepairPort && <button type="button"
                 disabled={ruleResult.revision !== model.revision}
@@ -425,6 +427,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
               }}>生成基线报告</button>}
               {grant?.canManage && grant.canEdit && <button type="button" disabled={busy} onClick={() => setRestore(!restore)}>恢复此基线</button>}</>}
           </div>
+          <Suspense fallback={<p>正在加载 Office 交付与图册工具…</p>}><ReportDeliveryPanel project={project} model={model} baseline={baseline} context={diagramContext} canManage={Boolean(grant?.canManage)} canExport={Boolean(grant?.canExport)} /></Suspense>
           {grant?.canManage && <>
             <h3>模型分支</h3>
             {baseline && <div className="project-fields">

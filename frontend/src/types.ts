@@ -347,7 +347,7 @@ export interface ValidationIssue {
   code: string
   message: string
   /** 定位目标种类：element → 选中并定位；diagram → 打开图。 */
-  targetType: 'element' | 'diagram'
+  targetType: 'element' | 'diagram' | 'relationship'
   targetId: string
   targetName: string
 }

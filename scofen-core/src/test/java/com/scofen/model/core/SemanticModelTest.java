@@ -4,6 +4,15 @@ import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 class SemanticModelTest {
+    @Test void instanceSlotsAndPortUsagesAreCheckedAgainstTheDefiningClassifier(){
+        var block=ModelElement.of("b","Block","B",null);var other=ModelElement.of("c","Block","C",null);var feature=ModelElement.of("f","Property","F","b");var port=ModelElement.of("port","Port","Port","b");var part=ModelElement.of("part","Property","Part","c").withProperty("type","b");
+        var instance=ModelElement.of("i","InstanceSpecification","I",null).withProperty("classifier",List.of("b"));var slot=ModelElement.of("s","Slot","Slot","i").withProperty("definingFeature","f");var end=ModelElement.of("end","ConnectorEnd","End",null).withProperty("role","port").withProperty("partWithPort","part");
+        var valid=List.of(block,other,feature,port,part,instance,slot,end);assertThat(new SemanticModel(model(valid,List.of())).issues()).isEmpty();
+        var invalid=valid.stream().map(e -> e.id().equals("part")?e.withProperty("type","c"):e.id().equals("i")?e.withProperty("classifier",List.of("c")):e).toList();assertThat(new SemanticModel(model(invalid,List.of())).issues()).extracting(ValidationIssue::code).contains("SLOT_FEATURE","CONNECTOR_PART_CONTEXT");
+    }
+    @Test void anExistingImportedErrorDoesNotTurnIntoANewErrorWhenOnlyItsLabelChanges(){
+        var bad=ModelElement.of("bad","Property","Original",null).withProperty("type","bad");assertThatCode(() -> SemanticModel.assertTransition(model(List.of(bad),List.of()),model(List.of(bad.withName("Renamed")),List.of()))).doesNotThrowAnyException();
+    }
     private ModelSnapshot model(List<ModelElement> elements, List<Relationship> relations) { return new ModelSnapshot(0,elements,relations,List.of(),List.of()); }
     @Test void inheritedMembersAreLiveAndExplicitRedefinitionReplacesOriginal() {
         var base = ModelElement.of("base","Block","Base",null);

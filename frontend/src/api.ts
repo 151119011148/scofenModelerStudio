@@ -18,6 +18,7 @@ import type {
   WorkspaceDirectoryInfo,
 } from './types'
 import { readObjectLink, requestId } from './projectWorkflow'
+import { saveCommandDraft, recoverableEngineeringPath } from './commandDrafts'
 import type { Baseline, BaselineInfo, Difference, Evidence, ImportInput, ImportPreview, MatrixLink, ObjectTarget,
   ProjectOverview, Review, SavedView, TraceResult } from './projectWorkflow'
 
@@ -33,6 +34,8 @@ export const DEFAULT_PROJECT_ID = 'project-vehicle'
 /** 当前打开的项目。所有 /api 请求都带这个头，服务端据此路由到独立模型运行时。 */
 let activeProjectId = readObjectLink()?.project ?? localStorage.getItem(PROJECT_KEY) ?? DEFAULT_PROJECT_ID
 const WEB_SESSION = requestId()
+export const getCommandSession = () => WEB_SESSION
+export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); this.name = 'ApiError' } }
 export const getProjectId = () => activeProjectId
 export function setProjectId(id: string) {
   activeProjectId = id || DEFAULT_PROJECT_ID
@@ -67,7 +70,7 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function authenticatedResponse(path: string, init?: RequestInit): Promise<Response> {
   const token = localStorage.getItem(TOKEN_KEY)
   const response = await fetch(path, {
     ...init,
@@ -87,8 +90,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       onUnauthorized?.()
     }
     // 后端统一错误体含 message；error 作兜底，避免只显示「HTTP 400」让人以为功能无响应。
-    throw new Error(body.message ?? body.error ?? `HTTP ${response.status}`)
+    throw new ApiError(body.message ?? body.error ?? `HTTP ${response.status}`, response.status)
   }
+  return response
+}
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await authenticatedResponse(path, init)
   const text = await response.text()
   return text ? JSON.parse(text) as T : undefined as T
 }
@@ -191,9 +198,27 @@ export function engineeringApi(project: string) {
   })
   return {
     get: <T>(path: string) => call<T>(path),
-    send: <T>(path: string, body: unknown, method = 'POST') => call<T>(path, { method, body: JSON.stringify(body) }),
+    send: async <T>(path: string, body: unknown, method = 'POST') => {
+      const user = loadSession()?.user.username
+      try { return await call<T>(path, { method, body: JSON.stringify(body) }) }
+      catch (error) {
+        const value = body as Record<string, unknown> | null
+        if (user && method === 'POST' && recoverableEngineeringPath(path) && value && value.preview !== true && typeof value.revision === 'number' && typeof value.requestId === 'string' && (error instanceof TypeError || error instanceof ApiError && ([401, 403, 409, 423].includes(error.status) || error.status >= 500))) {
+          saveCommandDraft(project, user, WEB_SESSION, { type: 'ENGINEERING_REQUEST', baseRevision: value.revision, clientCmdId: value.requestId, payload: { path, body: value } }, String(error))
+          throw new Error(String(error) + '；待提交修改已保存到本地草稿。')
+        }
+        throw error
+      }
+    },
     remove: (path: string) => call<void>(path, { method: 'DELETE' }),
+    blob: async (path: string, body: unknown) => (await authenticatedResponse(`${BASE}api/project/engineering/${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'X-Scofen-Project': project } })).blob(),
   }
+}
+export function publicModelApi(project: string) {
+  const call = <T>(path: string, body?: unknown) => request<T>(`${BASE}api/v1/${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Scofen-Project': project }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  return { model: () => call<ModelSnapshot>('model'), receipt: (session: string, id: string) => call<{ committed: boolean; revision?: number }>('receipts?' + new URLSearchParams({ session, requestId: id })),
+    specification: () => call<unknown>('openapi.json'),
+    preview: (body: unknown) => call<{ revision: number; changes: Difference[] }>('transactions/preview', body), commit: (body: unknown) => call<Patch>('transactions', body) }
 }
 export const createProject = (payload: { spaceCode: string; name: string; description: string }) =>
   request<{ id: string; name: string; spaceCode: string }>(`${BASE}api/workspaces/projects`, {

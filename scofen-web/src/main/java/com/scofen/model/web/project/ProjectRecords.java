@@ -25,7 +25,7 @@ public final class ProjectRecords {
         jdbc = templates.getIfAvailable();
     }
 
-    public <T> Optional<T> find(String project, String kind, String id, Class<T> type) {
+    public synchronized <T> Optional<T> find(String project, String kind, String id, Class<T> type) {
         if (jdbc == null) {
             return Optional.ofNullable(memory.get(new Key(project, kind, id))).map(value -> decode(value, type));
         }
@@ -34,7 +34,7 @@ public final class ProjectRecords {
                 (row, index) -> decode(row.getString(1), type), project, kind, id).stream().findFirst();
     }
 
-    public <T> List<T> list(String project, String kind, Class<T> type) {
+    public synchronized <T> List<T> list(String project, String kind, Class<T> type) {
         if (jdbc == null) {
             return memory.entrySet().stream()
                     .filter(entry -> entry.getKey().project().equals(project) && entry.getKey().kind().equals(kind))
@@ -45,7 +45,7 @@ public final class ProjectRecords {
                 (row, index) -> decode(row.getString(1), type), project, kind);
     }
 
-    public void save(String project, String kind, String id, Object value) {
+    public synchronized void save(String project, String kind, String id, Object value) {
         String payload;
         try {
             payload = json.writeValueAsString(value);
@@ -62,7 +62,7 @@ public final class ProjectRecords {
                 project, kind, id, payload);
     }
 
-    public void delete(String project, String kind, String id) {
+    public synchronized void delete(String project, String kind, String id) {
         if (jdbc == null) {
             memory.remove(new Key(project, kind, id));
             return;
@@ -71,8 +71,12 @@ public final class ProjectRecords {
         jdbc.update("DELETE FROM scofen_project_record WHERE project_id=? AND kind=? AND record_id=?", project, kind, id);
     }
 
-    public void forget(String project) {
+    public synchronized void forget(String project) {
         memory.keySet().removeIf(key -> key.project().equals(project));
+    }
+    public synchronized <T> T atomic(java.util.function.Supplier<T> action) {
+        if(jdbc!=null)return new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.support.JdbcTransactionManager(jdbc.getDataSource())).execute(status -> action.get());
+        var previous=new java.util.HashMap<>(memory);try{return action.get();}catch(RuntimeException ex){memory.clear();memory.putAll(previous);throw ex;}
     }
 
     private <T> T decode(String value, Class<T> type) {

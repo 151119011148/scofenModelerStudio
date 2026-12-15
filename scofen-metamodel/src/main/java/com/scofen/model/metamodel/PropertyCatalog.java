@@ -1052,6 +1052,7 @@ public final class PropertyCatalog {
         roots(ElementType.PORT, UmlMetaclass.PORT);
         roots(ElementType.FLOW_PORT, UmlMetaclass.SYSML_FLOW_PORT);
         roots(ElementType.CONNECTOR, UmlMetaclass.CONNECTOR);
+        roots(ElementType.CONNECTOR_END, UmlMetaclass.CONNECTOR_END);
         roots(ElementType.CONSTRAINT_BLOCK, UmlMetaclass.SYSML_CONSTRAINT_BLOCK);
         roots(ElementType.CONSTRAINT_PROPERTY, UmlMetaclass.SYSML_CONSTRAINT_PROPERTY);
         roots(ElementType.CONSTRAINT_PARAMETER, UmlMetaclass.SYSML_CONSTRAINT_PARAMETER);

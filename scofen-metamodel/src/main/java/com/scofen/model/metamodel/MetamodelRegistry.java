@@ -138,7 +138,7 @@ public final class MetamodelRegistry {
         // ── 内部块图：部件 / 端口 / 连接器 / 值属性 / 流属性 ──
         register(DiagramKind.IBD,
                 types(ElementType.PART, ElementType.PORT, ElementType.FLOW_PORT,
-                        ElementType.CONNECTOR, ElementType.VALUE_PROPERTY, ElementType.REFERENCE_PROPERTY,
+                        ElementType.CONNECTOR, ElementType.CONNECTOR_END, ElementType.VALUE_PROPERTY, ElementType.REFERENCE_PROPERTY,
                         ElementType.FLOW_PROPERTY, ElementType.CONSTRAINT_PROPERTY,
                         ElementType.INFORMATION_ITEM, ElementType.COMMENT),
                 rel("connector", "itemFlow", "binding", "delegation", "informationFlow"),
@@ -278,7 +278,7 @@ public final class MetamodelRegistry {
                 ElementType.TEMPLATE_BINDING, ElementType.TEMPLATE_PARAMETER_SUBSTITUTION);
 
         primary(DiagramKind.IBD,
-                ElementType.PART, ElementType.PORT, ElementType.FLOW_PORT, ElementType.CONNECTOR,
+                ElementType.PART, ElementType.PORT, ElementType.FLOW_PORT, ElementType.CONNECTOR, ElementType.CONNECTOR_END,
                 ElementType.VALUE_PROPERTY, ElementType.REFERENCE_PROPERTY, ElementType.FLOW_PROPERTY);
 
         primary(DiagramKind.PAR,

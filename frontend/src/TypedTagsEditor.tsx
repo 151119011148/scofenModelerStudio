@@ -53,6 +53,7 @@ export function resolveTypedTagFields(
   for (const element of elements) {
     if (isStereotype(element)) {
       byName.set(element.name, element)
+      byName.set(element.id, element)
     }
   }
   const tags = elements.filter(isTagDefinition)

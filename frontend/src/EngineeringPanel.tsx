@@ -12,14 +12,16 @@ import { StructurePanel } from './StructurePanel'
 import { AuthoringPanel } from './AuthoringPanel'
 import { MetricTrend } from './MetricTrend'
 import { ChangeReviewPanel } from './ChangeReviewPanel'
+import { AutomationPanel } from './AutomationPanel'
 
 const newRule = (): UserRule => ({ id: '', name: '', scope: structuredClone(EMPTY_QUERY), assertion: { op: 'exists', field: 'name' }, severity: 'warning', message: '', enabled: true })
 const newMetric = (): ModelMetric => ({ id: '', name: '', scope: structuredClone(EMPTY_QUERY), operation: 'count', field: '', minimum: null, maximum: null })
 
-export function EngineeringPanel({ project, model, canEdit, canManage, canReview, baselines, onLocate, onRefresh, metadataToken }: {
+export function EngineeringPanel({ project, model, canEdit, canManage, canReview, baselines, onLocate, onRefresh, metadataToken, user }: {
   project: string; model: ModelSnapshot; canEdit: boolean; canManage: boolean; canReview: boolean; baselines: { id: string; name: string }[]
   onLocate: (target: ObjectTarget) => void; onRefresh: (model?: boolean) => Promise<unknown>
   metadataToken?: unknown
+  user: string
 }) {
   const api = useMemo(() => engineeringApi(project), [project])
   const [tab, setTab] = useState('queries')
@@ -58,7 +60,7 @@ export function EngineeringPanel({ project, model, canEdit, canManage, canReview
   const builder = (spec: QuerySpec, update: (value: QuerySpec) => void, disabled = false) =>
     <QueryBuilder value={spec} onChange={update} elements={model.elements} definitions={catalog.queries} disabled={busy || disabled} />
   return <div className="engineering-workbench">
-    <nav className="engineering-tabs" aria-label="工程工具栏目">{[['queries', '查询与智能包'], ['rules', '自定义规则'], ['metrics', '指标与基线趋势'], ['styles', '共享样式与图例'], ['structure', '结构与受控重构'], ['authoring', '画布、编号与默认值'], ['history', '变更、复核与待办']].map(([id, label]) =>
+    <nav className="engineering-tabs" aria-label="工程工具栏目">{[['queries', '查询与智能包'], ['rules', '自定义规则'], ['metrics', '指标与基线趋势'], ['styles', '共享样式与图例'], ['structure', '结构与受控重构'], ['authoring', '画布、编号与默认值'], ['history', '变更、复核与待办'], ['automation', '自动化与草稿恢复']].map(([id, label]) =>
       <button key={id} type="button" aria-pressed={tab === id} onClick={() => { setTab(id); setError('') }}>{label}</button>)}</nav>
     {error && <p role="alert" className="project-error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
@@ -66,6 +68,7 @@ export function EngineeringPanel({ project, model, canEdit, canManage, canReview
     {tab === 'structure' && <StructurePanel project={project} model={model} canEdit={canEdit} onRefresh={onRefresh} onLocate={onLocate} />}
     {tab === 'authoring' && <AuthoringPanel project={project} model={model} canEdit={canEdit} canManage={canManage} onRefresh={onRefresh} />}
     {tab === 'history' && <ChangeReviewPanel project={project} model={model} canReview={canReview} canManage={canManage} onLocate={onLocate} onRefresh={onRefresh} metadataToken={metadataToken} />}
+    {tab === 'automation' && <AutomationPanel project={project} model={model} user={user} canEdit={canEdit} canManage={canManage} onRefresh={onRefresh} />}
     {tab === 'queries' && <>
       <div className="project-fields"><label>保存的查询<select aria-label="保存的查询" value={query.id} onChange={event => {
         const definition = catalog.queries.find(item => item.id === event.target.value)

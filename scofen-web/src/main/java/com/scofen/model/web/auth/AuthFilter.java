@@ -20,6 +20,9 @@ import java.nio.charset.StandardCharsets;
 public class AuthFilter extends OncePerRequestFilter {
 
     private final AuthService authService;
+    private ProjectServiceTokens serviceTokens;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setServiceTokens(ProjectServiceTokens tokens){this.serviceTokens=tokens;}
 
     public AuthFilter(AuthService authService) {
         this.authService = authService;
@@ -35,9 +38,9 @@ public class AuthFilter extends OncePerRequestFilter {
         }
 
         String raw = request.getHeader("Authorization");
-        AuthService.Principal principal = raw != null && raw.startsWith("Bearer ")
-                ? authService.parseOrNull(raw.substring(7).trim())
-                : null;
+        String token=raw!=null&&raw.startsWith("Bearer ")?raw.substring(7).trim():null;
+        AuthService.Principal principal=token!=null&&token.startsWith(ProjectServiceTokens.PREFIX)&&serviceTokens!=null
+                ?serviceTokens.authenticate(com.scofen.model.web.project.ProjectAccess.projectId(request.getHeader("X-Scofen-Project")),token):authService.parseOrNull(token);
         if (principal == null) {
             if (path.equals("/api/health")) {
                 chain.doFilter(request, response);

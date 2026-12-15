@@ -58,8 +58,8 @@ final class ProjectBranches {
         var branch = new Branch(entry.id(), name, baseline.info().id());
         try {
             var runtime = projects.resolve(entry.id());
-            runtime.restoreSnapshot(ProjectAccess.session(actor, "branch-create"), runtime.revision(),
-                    UUID.randomUUID().toString(), baseline.snapshot());
+            LibraryProtection.changing("*",() -> runtime.restoreSnapshot(ProjectAccess.session(actor, "branch-create"), runtime.revision(),
+                    UUID.randomUUID().toString(), baseline.snapshot()));
             records.save(project, KIND, entry.id(), branch);
         } catch (RuntimeException ex) {
             directory.removeProject(entry.id());

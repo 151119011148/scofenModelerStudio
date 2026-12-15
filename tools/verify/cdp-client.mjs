@@ -33,9 +33,9 @@ export async function connect() {
   const send = (method, params = {}, sessionId) =>
     new Promise((resolve, reject) => {
       const id = ++seq
-      pending.set(id, { resolve, reject })
+      const timer = setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('CDP timeout: ' + method)) } }, 30000)
+      pending.set(id, { resolve, reject, timer })
       ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
-      setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('CDP timeout: ' + method)) } }, 30000)
     })
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })

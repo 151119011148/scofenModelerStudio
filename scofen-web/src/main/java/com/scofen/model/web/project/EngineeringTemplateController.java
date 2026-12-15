@@ -20,7 +20,7 @@ public final class EngineeringTemplateController {
     public Object create(HttpServletRequest request,@PathVariable String id,@RequestBody Create input){
         var c=requests.open(request);var template=templates.get(c.project(),id);
         var project=directory.addProject(WorkspaceDirectory.PERSONAL,input.name(),"模板："+template.name()+" v"+template.version(),c.actor().username());
-        try {var runtime=projects.resolve(project.id());synchronized(runtime){templates.copyConfiguration(project.id(),template);runtime.restoreSnapshot(c.session(),runtime.revision(),UUID.randomUUID().toString(),ProjectTemplates.instantiate(template,project.name(),runtime.revision()));}return Map.of("id",project.id(),"name",project.name(),"templateId",template.id(),"version",template.version());}
+        try {var runtime=projects.resolve(project.id());synchronized(runtime){templates.copyConfiguration(project.id(),template);LibraryProtection.changing("*",() -> runtime.restoreSnapshot(c.session(),runtime.revision(),UUID.randomUUID().toString(),ProjectTemplates.instantiate(template,project.name(),runtime.revision())));}return Map.of("id",project.id(),"name",project.name(),"templateId",template.id(),"version",template.version());}
         catch(RuntimeException ex){projects.remove(project.id());directory.removeProject(project.id());records.forget(project.id());throw ex;}
     }
 }

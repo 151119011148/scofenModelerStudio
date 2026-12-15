@@ -90,6 +90,7 @@ public class MysqlPersistenceService implements PersistenceService {
         String entry=String.format(java.util.Locale.ROOT,"%020d",audit.revision());
         transaction.executeWithoutResult(status -> {
             writeSnapshot(snapshot,json);jdbc.update("INSERT INTO scofen_project_record(project_id,kind,record_id,payload) VALUES (?,'model-audit',?,?)",projectId,entry,payload);
+            if(audit.requestId()!=null&&!audit.requestId().isBlank())jdbc.update("INSERT INTO scofen_project_record(project_id,kind,record_id,payload) VALUES (?,'command-receipt',?,?)",projectId,receiptKey(audit.session(),audit.requestId()),"{\"revision\":"+audit.revision()+"}");
             for(var link:audit.suspects())try{jdbc.update("INSERT INTO scofen_project_record(project_id,kind,record_id,payload) VALUES (?,'model-suspect',?,?) AS incoming ON DUPLICATE KEY UPDATE payload=incoming.payload",projectId,link.id(),JSON.writeValueAsString(link));}catch(java.io.IOException ex){throw new IllegalStateException("复核记录序列化失败",ex);}
         });
     }
@@ -99,6 +100,11 @@ public class MysqlPersistenceService implements PersistenceService {
                 (row,index) -> {try{return JSON.readValue(row.getString(1),AuditRecord.class);}catch(java.io.IOException ex){throw new IllegalStateException("审计读取失败",ex);}},projectId,String.format(java.util.Locale.ROOT,"%020d",beforeRevision),id,id,limit);
     }
     @Override public List<SuspectLink> suspects(){ensureSchema();return jdbc.query("SELECT payload FROM scofen_project_record WHERE project_id=? AND kind='model-suspect'",(row,index) -> {try{return JSON.readValue(row.getString(1),SuspectLink.class);}catch(java.io.IOException ex){throw new IllegalStateException("复核记录读取失败",ex);}},projectId);}
+    private static String receiptKey(String session,String request){try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest((session+"\u0000"+request).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}}
+    @Override public Optional<AuditRecord> commandRecord(String session,String requestId){
+        ensureSchema();var revisions=jdbc.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.revision')) FROM scofen_project_record WHERE project_id=? AND kind='command-receipt' AND record_id=?",(row,index) -> row.getLong(1),projectId,receiptKey(session,requestId));
+        if(revisions.isEmpty())return Optional.empty();var rows=jdbc.query("SELECT payload FROM scofen_project_record WHERE project_id=? AND kind='model-audit' AND record_id=?",(row,index) -> {try{return JSON.readValue(row.getString(1),AuditRecord.class);}catch(java.io.IOException ex){throw new IllegalStateException("命令回执读取失败",ex);}},projectId,String.format(java.util.Locale.ROOT,"%020d",revisions.get(0)));return rows.stream().findFirst();
+    }
 
     private void writeSnapshot(ModelSnapshot snapshot, String json) {
         // 项目行可能尚未建立（目录尚未落库），用 GREATEST 保证 revision 单调不回退。

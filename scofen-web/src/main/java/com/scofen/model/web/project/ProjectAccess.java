@@ -50,11 +50,12 @@ public final class ProjectAccess {
                 : records.find(project, MEMBER, username, Member.class).map(Member::role)
                 .orElse("");
         boolean view = !role.isEmpty();
-        boolean write = role.equals("owner") || role.equals("editor");
+        boolean service=principal.roles().contains("service");
+        boolean write = role.equals("owner") || role.equals("editor") || service&&role.equals("service-editor");
         return new Grant(role, view, write && principal.hasPermission(Permission.MODEL_EDIT.code()),
                 write && principal.hasPermission(Permission.MODEL_IMPORT.code()),
                 view && principal.hasPermission(Permission.MODEL_EXPORT.code()),
-                write || role.equals("reviewer"), role.equals("owner"));
+                !service&&(write || role.equals("reviewer")), !service&&role.equals("owner"));
     }
 
     public List<Member> members(String project) {
