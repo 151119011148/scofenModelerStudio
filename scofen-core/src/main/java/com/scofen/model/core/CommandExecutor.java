@@ -19,7 +19,13 @@ public final class CommandExecutor {
     private final PatchSink sink;
     private final UndoStack undoStack;
     private PersistenceService persistence;
+    private final java.util.ArrayDeque<AuditRecord> journal = new java.util.ArrayDeque<>();
+    private int journalChanges;
+    private final Map<String,SuspectLink> suspects=new java.util.LinkedHashMap<>();
     private WriteGuard writeGuard;
+    private java.util.function.BiFunction<ModelSnapshot,Command,Command> preparation;
+    public synchronized void setPreparation(java.util.function.BiFunction<ModelSnapshot,Command,Command> preparation) { this.preparation=preparation; }
+    private Command prepare(ModelSnapshot model,Command command) {return preparation==null?command:preparation.apply(model,command);}
 
     @FunctionalInterface
     public interface WriteGuard {
@@ -62,7 +68,8 @@ public final class CommandExecutor {
 
     public synchronized Patch execute(String sessionId, Command cmd) {
         if (APPLY_SNAPSHOT.equals(cmd.type())) throw new ValidationException("内部命令");
-        return executeInternal(sessionId, cmd, true);
+        var cached = idempotency.get(sessionId + ":" + idempotencyKey(cmd));
+        return cached != null ? cached : executeInternal(sessionId, prepare(repository.snapshot(),cmd), true);
     }
 
     /** Validate every operation against a disposable repository before committing one revision. */
@@ -74,6 +81,7 @@ public final class CommandExecutor {
         staged.load(before);
         for (Command operation : operations) {
             if (APPLY_SNAPSHOT.equals(operation.type())) throw new ValidationException("内部命令");
+            operation=prepare(staged.snapshot(),operation);
             validation.validate(operation, staged);
             staged.apply(operation);
         }
@@ -88,10 +96,12 @@ public final class CommandExecutor {
         var changes = new java.util.ArrayList<Change>();
         for (Command operation : operations) {
             if (APPLY_SNAPSHOT.equals(operation.type())) throw new ValidationException("内部命令");
+            operation=prepare(staged.snapshot(),operation);
             validation.validate(operation, staged);
             changes.addAll(staged.apply(operation).changes());
         }
         var after = staged.snapshot();
+        SemanticModel.assertTransition(before, after);
         if (writeGuard != null) writeGuard.check(sessionId, before, after, changes);
         return after;
     }
@@ -99,6 +109,22 @@ public final class CommandExecutor {
     public synchronized Patch restoreSnapshot(String sessionId, long baseRevision, String id, ModelSnapshot snapshot) {
         Patch cached = idempotency.get(sessionId + ":" + id);
         return cached != null ? cached : commitSnapshot(sessionId, id, snapshotAt(baseRevision), snapshot);
+    }
+
+    public synchronized ModelSnapshot previewSnapshot(String session, long revision, ModelSnapshot proposed) {
+        var before = snapshotAt(revision);
+        SemanticModel.assertTransition(before, proposed);
+        var staged = new InMemoryModelRepository(); staged.load(before);
+        var patch = staged.apply(snapshotCommand(revision, "preview", before, proposed));
+        if (writeGuard != null) writeGuard.check(session, before, proposed, patch.changes());
+        return proposed;
+    }
+
+    public synchronized Patch transformSnapshot(String session, long revision, String id, java.util.function.UnaryOperator<ModelSnapshot> transform) {
+        var cached = idempotency.get(session + ":" + id);
+        if (cached != null) return cached;
+        var before = snapshotAt(revision);
+        return commitSnapshot(session, id, before, transform.apply(before));
     }
 
     private ModelSnapshot snapshotAt(long revision) {
@@ -150,15 +176,21 @@ public final class CommandExecutor {
         }
 
         if (!APPLY_SNAPSHOT.equals(cmd.type())) validation.validate(cmd, repository);
-        ModelSnapshot previous = persistence.isEnabled() || writeGuard != null ? repository.snapshot() : null;
+        ModelSnapshot previous = repository.snapshot();
         Patch raw;
         String delta;
         try {
             raw = repository.apply(cmd);
             ModelSnapshot snapshot = repository.snapshot();
+            SemanticModel.assertTransition(previous, snapshot);
             if (writeGuard != null) writeGuard.check(sessionId, previous, snapshot, raw.changes());
             delta = validation.validateIncremental(snapshot, raw.affectedIds());
-            if (persistence.isEnabled()) persistence.save(snapshot);
+            String actor=sessionId.contains("/")?sessionId.substring(0,sessionId.indexOf('/')):sessionId;
+            String reason=java.util.Objects.toString(cmd.payload().get("reason"),"");if(reason.length()>2000)throw new ValidationException("变更原因过长");
+            var changedLinks=SuspectLink.detect(previous,snapshot);var affected=new java.util.LinkedHashSet<>(raw.affectedIds());changedLinks.forEach(link -> affected.add(link.relationId()));
+            var audit=new AuditRecord(snapshot.revision(),previous.revision(),actor,sessionId,java.time.Instant.now().toString(),cmd.type(),cmd.clientCmdId(),reason,List.copyOf(affected),List.copyOf(raw.changes()),changedLinks);
+            if (persistence.isEnabled()) persistence.save(snapshot,audit);
+            else {journal.addFirst(audit);journalChanges+=audit.changes().size();while(journal.size()>1&&(journal.size()>2000||journalChanges>50000))journalChanges-=journal.removeLast().changes().size();changedLinks.forEach(link -> suspects.put(link.id(),link));}
         } catch (RuntimeException ex) {
             if (previous != null) repository.load(previous);
             throw ex;
@@ -183,6 +215,12 @@ public final class CommandExecutor {
     public synchronized long revision() {
         return repository.revision();
     }
+    public synchronized List<AuditRecord> history(String objectId,long beforeRevision,int limit) {
+        if(limit<1||limit>100)throw new ValidationException("历史每页须为1–100项");
+        if(persistence.isEnabled())return persistence.history(objectId,beforeRevision,limit);
+        return journal.stream().filter(e -> e.revision()<beforeRevision&&(objectId==null||objectId.isBlank()||e.affectedIds().contains(objectId))).limit(limit).toList();
+    }
+    public synchronized List<SuspectLink> suspects() {return persistence.isEnabled()?persistence.suspects():List.copyOf(suspects.values());}
 
     public synchronized ModelSnapshot snapshot() {
         return repository.snapshot();

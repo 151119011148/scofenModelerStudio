@@ -37,6 +37,7 @@ public enum RelationshipType {
     USAGE("usage", "使用", "Usage", "structure"),
     INFORMATION_FLOW("informationFlow", "信息流", "Information Flow", "structure"),
     MANIFESTATION("manifestation", "体现", "Manifestation", "structure"),
+    DEPLOYMENT("deployment", "部署", "Deployment", "structure"),
 
     // 需求追溯
     SATISFY("satisfy", "满足", "Satisfy", "requirement"),
@@ -88,6 +89,7 @@ public enum RelationshipType {
             EnumSet.noneOf(RelationshipType.class);
 
     static {
+        metaclass(DEPLOYMENT, UmlMetaclass.DEPLOYMENT);
         // ── UML 元类关系：规范里本身就是元类 ──
         metaclass(CONTAINMENT, UmlMetaclass.ELEMENT);
         metaclass(IMPORT, UmlMetaclass.PACKAGE_IMPORT);

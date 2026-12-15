@@ -2,6 +2,7 @@ package com.scofen.model.web.auth;
 
 import com.scofen.model.web.rbac.NoopUserDirectory;
 import com.scofen.model.web.rbac.Permission;
+import com.scofen.model.web.rbac.UserDirectory;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -12,6 +13,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** 超管账号清单、口令校验与 JWT 登录态。 */
 class AuthServiceTest {
+    @Test void existingTokensImmediatelyReflectRoleRevocationAndAccountDisabling() {
+        var directory=org.mockito.Mockito.mock(UserDirectory.class);
+        org.mockito.Mockito.when(directory.enabled()).thenReturn(true);
+        org.mockito.Mockito.when(directory.find("member")).thenReturn(java.util.Optional.of(new UserDirectory.UserRecord("member","Member",AuthService.DEFAULT_PASSWORD_HASH,true,false)));
+        org.mockito.Mockito.when(directory.rolesOf("member")).thenReturn(java.util.List.of("admin"));
+        org.mockito.Mockito.when(directory.permissionsOf("member")).thenReturn(java.util.Set.of("model.view","model.edit"));
+        var auth=new AuthService("scofen", "",AuthService.DEFAULT_PASSWORD_HASH,"unit-test-secret",3600,directory);
+        String token=auth.login("member",DEFAULT_PASSWORD).token();assertThat(auth.parseOrNull(token).admin()).isTrue();
+        org.mockito.Mockito.when(directory.rolesOf("member")).thenReturn(java.util.List.of("viewer"));
+        org.mockito.Mockito.when(directory.permissionsOf("member")).thenReturn(java.util.Set.of("model.view"));
+        assertThat(auth.parseOrNull(token).admin()).isFalse();assertThat(auth.parseOrNull(token).permissions()).doesNotContain("model.edit");
+        org.mockito.Mockito.when(directory.find("member")).thenReturn(java.util.Optional.of(new UserDirectory.UserRecord("member","Member",AuthService.DEFAULT_PASSWORD_HASH,false,false)));
+        assertThat(auth.parseOrNull(token)).isNull();
+    }
 
     /** 初始默认口令，编码存放以免明文进入 Git 历史；部署时应通过环境变量替换。 */
     private static final String DEFAULT_PASSWORD = new String(

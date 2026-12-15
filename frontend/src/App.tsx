@@ -25,6 +25,7 @@ import {
   patchSocketUrl,
   postCommand,
   projectApi,
+  engineeringApi,
   redo,
   setProjectId,
   setUnauthorizedHandler,
@@ -93,6 +94,10 @@ import TableView from './TableView'
 import { TABLE_VIEWS, tableViewIcon, tableViewLabel } from './TableView'
 import type { TableViewId } from './TableView'
 import { ProjectPanel, type ProjectSection } from './ProjectPanel'
+import { EMPTY_STYLES, stylePreview, type ResolvedStyles } from './projectStyles'
+import { DEFAULT_AUTHORING, type AuthoringCatalog, type AuthoringOptions } from './authoring'
+import { CollectionsNav } from './CollectionsNav'
+import type { QueryCatalog, QueryResult } from './engineering'
 import { RequirementImportPanel } from './RequirementImportPanel'
 import { LibraryTraceOverlay, layoutLibraryTraceTargets } from './LibraryTraceOverlay'
 import { readObjectLink, requestId } from './projectWorkflow'
@@ -1259,6 +1264,27 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [requirementImportOpen, setRequirementImportOpen] = useState(false)
   const [projectOverview, setProjectOverview] = useState<{ project: string; value: ProjectOverview } | null>(null)
   const overview = projectOverview?.project === activeProjectId ? projectOverview.value : null
+  const [sharedStyleState, setSharedStyleState] = useState<{ project: string; value: ResolvedStyles } | null>(null)
+  const [sharedStyleError, setSharedStyleError] = useState('')
+  const [authoringState, setAuthoringState] = useState<{ project: string; options: AuthoringOptions } | null>(null)
+  const authoring = authoringState?.project === activeProjectId ? authoringState.options : DEFAULT_AUTHORING
+  useEffect(() => {
+    if (!activeProjectId || !overview?.grant.canView) return
+    let active = true
+    void engineeringApi(activeProjectId).get<AuthoringCatalog>('authoring').then(value => { if (active) setAuthoringState({ project: activeProjectId, options: value.options }) })
+      .catch(reason => { if (active) setSharedStyleError(String(reason)) })
+    return () => { active = false }
+  }, [activeProjectId, overview])
+  const projectStyles = sharedStyleState?.project === activeProjectId && sharedStyleState.value.revision === model.revision
+    ? sharedStyleState.value : EMPTY_STYLES
+  useEffect(() => {
+    if (!activeProjectId || !overview?.grant.canView) return
+    let active = true
+    void engineeringApi(activeProjectId).get<ResolvedStyles>('styles/resolved').then(value => {
+      if (active) { setSharedStyleState({ project: activeProjectId, value }); setSharedStyleError('') }
+    }).catch(reason => { if (active) { setSharedStyleState(null); setSharedStyleError(String(reason)) } })
+    return () => { active = false }
+  }, [activeProjectId, model.revision, overview])
   const [showLibraryTraces, setShowLibraryTraces] = useState(false)
   const [libraryTraces, setLibraryTraces] = useState<{ project: string; entries: LibraryElementTrace[] } | null>(null)
   const [libraryTraceError, setLibraryTraceError] = useState(false)
@@ -1368,6 +1394,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [searchQuery, setSearchQuery] = useState('')
   const [searchNeedle, setSearchNeedle] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
+  const [queryCatalog, setQueryCatalog] = useState<QueryCatalog>({ queries: [], collections: [] })
+  const [searchScope, setSearchScope] = useState('')
+  const [searchScopeResult, setSearchScopeResult] = useState<QueryResult | null>(null)
+  const [searchScopeError, setSearchScopeError] = useState('')
+  useEffect(() => { let active = true
+    setQueryCatalog({ queries: [], collections: [] })
+    if (activeProjectId && overview?.grant.canView) void engineeringApi(activeProjectId).get<QueryCatalog>('queries').then(value => { if (active) setQueryCatalog(value) }).catch(reason => { if (active) setSearchScopeError(String(reason)) })
+    return () => { active = false }
+  }, [activeProjectId, overview])
+  useEffect(() => { let active = true; setSearchScopeResult(null); setSearchScopeError('')
+    if (searchOpen && searchScope) {
+      const api = engineeringApi(activeProjectId)
+      const [kind, id] = searchScope.split(':')
+      const result = kind === 'q' ? api.get<QueryResult>('queries/' + id + '/result?limit=20000')
+        : api.get<{ result: QueryResult }>('collections/' + id + '/members?limit=20000').then(value => value.result)
+      void result.then(value => { if (active) setSearchScopeResult(value) }).catch(reason => { if (active) setSearchScopeError(String(reason)) })
+    }
+    return () => { active = false }
+  }, [activeProjectId, searchOpen, searchScope, model.revision, queryCatalog])
   /** 小地图开关：默认打开，偏好落 localStorage。 */
   const [minimapOpen, setMinimapOpen] = useState(() => {
     try {
@@ -2064,7 +2109,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const toolboxDiagramKindLabel = activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')
   /** 图框按每张图单独开关：服务端 Diagram.style.frame 优先，未设置时走本地默认。 */
   const frameEnabled = frameEnabledOf(activeDiagramObj, frameDefaultOpen)
-  const frameStyle = frameStyleOf(activeDiagramObj)
+  const frameStyle = useMemo(() => ({ ...projectStyles.frames[activeDiagramId], ...frameStyleOf(activeDiagramObj) }), [projectStyles, activeDiagramId, activeDiagramObj])
 
   const workspaceReady = !noAccessibleProjects && model !== EMPTY_MODEL && modelProjectRef.current === activeProjectId
   useLayoutEffect(() => {
@@ -3765,7 +3810,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [model.elements, activeDiagramObj])
 
   const legendEntries = useMemo(() => {
-    const entries = new Map<string, { label: string; type?: string; ids: string[] }>()
+    const entries = new Map<string, { label: string; type?: string; ids: string[]; color?: string }>()
     const add = (key: string, label: string, id: string, type?: string) => {
       const entry = entries.get(key)
       if (entry) entry.ids.push(id)
@@ -3778,19 +3823,27 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         add('stereotype:' + stereotype, `«${elementById.get(stereotype)?.name ?? stereotype}»`, element.id)
       }
     }
+    const visibleIds = new Set(visibleElements.map(element => element.id))
+    for (const legend of projectStyles.legends ?? []) {
+      const ids = legend.members.filter(id => visibleIds.has(id))
+      if (ids.length) entries.set('style:' + legend.id, { label: '规则 · ' + legend.name, ids, color: legend.style.fill ?? legend.style.fontColor })
+    }
     return entries
-  }, [visibleElements, codeOf, typeLabel, elementById, locale])
+  }, [visibleElements, codeOf, typeLabel, elementById, locale, projectStyles])
   const legendMatches = useMemo(() => legendKey ? new Set(legendEntries.get(legendKey)?.ids ?? []) : null, [legendKey, legendEntries])
   const passesLegend = (id: string) => !legendMatches || legendMatches.has(id)
   const legendAllowsRelation = ({ sourceId, targetId }: Relationship) => passesLegend(sourceId) && passesLegend(targetId)
 
   const baseNotationPositions = useMemo(() => diagramPositions(visibleElements, model.notations, activeDiagramId, nodeSize),
     [visibleElements, model.notations, activeDiagramId, nodeSize])
+  const styledPositions = useCallback((values: CanvasPosition[]) => values.map(position => projectStyles.nodes[position.element.id]
+    ? { ...position, style: { ...projectStyles.nodes[position.element.id], ...position.style } } : position), [projectStyles])
+  const styledBasePositions = useMemo(() => styledPositions(baseNotationPositions), [styledPositions, baseNotationPositions])
   const notationInstances = useMemo(() => diagramNotationInstances(visibleElements, model.notations, activeDiagramId),
     [visibleElements, model.notations, activeDiagramId])
-  const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, baseNotationPositions.filter(position =>
-    !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, baseNotationPositions])
-  const basePositions = useMemo(() => compactBddFields(baseNotationPositions, fieldGroups), [baseNotationPositions, fieldGroups])
+  const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, styledBasePositions.filter(position =>
+    !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, styledBasePositions])
+  const basePositions = useMemo(() => compactBddFields(styledBasePositions, fieldGroups), [styledBasePositions, fieldGroups])
   const diagramFrozen = activeDiagramObj?.style?.frozen === 'on'
   const canEditCanvas = canEdit && !diagramFrozen
   const positionLocked = useMemo(() => {
@@ -3865,8 +3918,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ? position : { ...position, x, y, w, h }
     })
   }, [baseNotationPositions, moving, resizing, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
-  const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions : compactBddFields(notationPositions, fieldGroups),
-    [notationPositions, baseNotationPositions, basePositions, fieldGroups])
+  const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions : compactBddFields(styledPositions(notationPositions), fieldGroups),
+    [notationPositions, baseNotationPositions, basePositions, fieldGroups, styledPositions])
 
   const currentDiagramRelationships = useMemo(() => model.relationships.filter(relation =>
     diagramShowsRelationship(activeDiagramId, relation.id)),
@@ -3951,7 +4004,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const edgeLabels = useMemo(() => visibleRelations.flatMap((relation) => {
     const route = baseRoutes.routes.get(relation.id)
     if (!route?.length) return []
-    const labelSize = numberValue(relationStyleOf(relation, activeDiagramId), 'labelFontSize', 10.5)
+    const labelSize = numberValue({ ...projectStyles.edges[relation.id], ...relationStyleOf(relation, activeDiagramId) }, 'labelFontSize', 10.5)
     const text = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
     return text ? [{ id: relation.id, route, width: textWidth(text, labelSize) + 10, height: labelSize + 4.5 }] : []
   }), [visibleRelations, baseRoutes.routes, activeDiagramId, activeDiagramKind])
@@ -4235,7 +4288,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           const id = element.id
           const notation = notationBy.get(`${diagram.id}|${id}`)
           const size = input.sizeOf?.(id) ?? sizeOf(id)
-          const style = notation?.style ?? {}
+          const style = { ...projectStyles.nodes[id], ...notation?.style }
           const childCount = childrenByOwner.get(id)?.length ?? 0
           const fontSize = numberValue(style, 'fontSize', 12)
           const height = shapeOf(element.type) === 'block' && childCount && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
@@ -5304,6 +5357,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     say('已对齐 {count} 个图形', { count: items.length })
   }
 
+  const matchSelectionSize = (mode: 'width' | 'height' | 'both') => {
+    if (!canEditCanvas || busy || !activeDiagramId) return
+    const shapes = notationPositions.filter(item => movableSelection.has(item.element.id) && !positionById.get(item.element.id)?.compartmentRow)
+    const anchor = shapes.find(item => item.element.id === selectedId) ?? shapes[0]
+    if (!anchor || shapes.length < 2) return
+    const items = shapes.map(item => ({ diagramId: activeDiagramId, elementId: item.element.id, x: item.x, y: item.y,
+      width: mode === 'height' ? item.w : anchor.w, height: mode === 'width' ? item.h : anchor.h }))
+    void runCommand('SET_NOTATIONS', { items })
+  }
+
   /** 当前选中的可编辑图形数（排除垫底形状）：对齐菜单与浮动工具条的启用依据。 */
   const alignableCount = useMemo(
     () => positions.filter((item) =>
@@ -5423,7 +5486,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             return
           }
           event.preventDefault()
-          const step = event.shiftKey ? 10 : 1
+          const step = event.shiftKey ? authoring.nudgeFast : authoring.nudge
           const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
           const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
           setNudge((previous) => ({ dx: (previous?.dx ?? 0) + dx, dy: (previous?.dy ?? 0) + dy }))
@@ -5467,7 +5530,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [handleHistory, relationTool, busy, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
     marquee, shapeResize, edgeDrag, drag, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
-    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
+    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel, authoring])
 
   const addToCurrentDiagram = async (elementId: string) => {
     if (!activeDiagramId) {
@@ -5926,7 +5989,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     try {
       const html = buildModelReportHtml({
         projectName: workspace?.currentProjectName ?? projectRoot?.name ?? t('未命名项目'),
-        model: modelRef.current,
+        model: stylePreview(modelRef.current, projectStyles),
         elements: projectElements,
         validation,
         labels: { type: typeLabel, diagram: diagramLabel, relation: relationLabel },
@@ -6357,10 +6420,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (Math.hypot(raw.x, raw.y) <= pixelsToUnits(2)) {
       return { ...gesture, x: gesture.originX, y: gesture.originY, moved: false, guides: undefined }
     }
-    const snapped = gesture.alignment && alignDrag(gesture.alignment.bounds, gesture.alignment.references, raw, min, max, pixelsToUnits(6))
-    const offset = snapped?.delta ?? { x: clamp(Math.round(raw.x), min.x, max.x), y: clamp(Math.round(raw.y), min.y, max.y) }
+    const snapped = authoring.showGuides && gesture.alignment ? alignDrag(gesture.alignment.bounds, gesture.alignment.references, raw, min, max, pixelsToUnits(6)) : undefined
+    const offset = authoring.snapToGrid ? { x: clamp(Math.round((gesture.originX + raw.x) / authoring.gridSize) * authoring.gridSize - gesture.originX, min.x, max.x),
+      y: clamp(Math.round((gesture.originY + raw.y) / authoring.gridSize) * authoring.gridSize - gesture.originY, min.y, max.y) }
+      : snapped?.delta ?? { x: clamp(Math.round(raw.x), min.x, max.x), y: clamp(Math.round(raw.y), min.y, max.y) }
     return { ...gesture, x: gesture.originX + offset.x, y: gesture.originY + offset.y,
-      moved: offset.x !== 0 || offset.y !== 0, guides: snapped?.guides }
+      moved: offset.x !== 0 || offset.y !== 0, guides: !authoring.snapToGrid && snapped ? snapped.guides : undefined }
   }
 
   const startShapeResize = (event: ReactPointerEvent<SVGRectElement>, elementId: string, handle: ResizeHandle) => {
@@ -7435,6 +7500,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    */
   const searchResults = useMemo<SearchResult[]>(() => {
     const needle = searchNeedle
+    if (searchScope) {
+      const byId = new Map(projectElements.map(element => [element.id, element]))
+      return (searchScopeResult?.ids ?? []).flatMap((id): SearchResult[] => { const element = byId.get(id); return element && (!needle || normalizeName(element.name).includes(normalizeName(needle)))
+        ? [{ kind: 'element', id, name: element.name, sub: typeLabel(element.type), score: 0 }] : [] }).slice(0, SEARCH_MAX_RESULTS)
+    }
     if (!needle) {
       return model.diagrams.slice(0, 12).map((diagram) => ({
         kind: 'diagram' as const,
@@ -7495,7 +7565,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     results.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
     return results.slice(0, SEARCH_MAX_RESULTS)
-  }, [searchNeedle, projectElements, hiddenPresetTreeIds, model.diagrams, model.relationships, elementById, typeLabel, diagramLabel, relationLabel])
+  }, [searchNeedle, projectElements, hiddenPresetTreeIds, model.diagrams, model.relationships, elementById, typeLabel, diagramLabel, relationLabel, searchScope, searchScopeResult])
 
   // 结果集变化时把高亮行收回到第一条，避免停留在越界下标。
   useEffect(() => {
@@ -7767,12 +7837,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const canSetColumn = selectedLane && activityLanes.some(({ element, style }) => element.id !== selectedLane.element.id
     && style.swimlaneAxis !== 'column' && !activityLanes.some(lane => lane.element.id === element.ownerId))
   const renderNode = useCallback<CanvasNodeRenderer>((position, selected, multiSelected, isLinkSource, dragging, namePlacement) =>
-    renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, swimlaneLayout: laneLayout }, namePlacement, {
+    renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, swimlaneLayout: laneLayout, sharedStyles: projectStyles.nodes }, namePlacement, {
       selected, multiSelected, isLinkSource, dragging,
       onDown: (event, element, x, y) => nodeActions.current.handlePointerDown(event, element, x, y),
       onMenu: (event, id) => nodeActions.current.openMenu(event, { kind: 'element', id }),
     }),
-  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale, laneLayout])
+  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale, laneLayout, projectStyles])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
@@ -7799,7 +7869,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const arrowStyle = navigable('target') ? 'open' : style.arrow
     const sourceArrow = navigable('source') ? arrowGeometry(path[1].x, path[1].y, sEdge.x, sEdge.y) : null
     // 用户连线样式按图挂在关系 properties 上，覆盖规范默认线型。
-    const lineStyle = relationStyleOf(relation, activeDiagramId)
+    const lineStyle = { ...projectStyles.edges[relation.id], ...relationStyleOf(relation, activeDiagramId) }
     const lineColor = colorOr(lineStyle, 'lineColor', style.color)
     const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
     const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
@@ -7986,7 +8056,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
       </g>
     )
-  }, [activeDiagramId, activeDiagramKind, canEdit, canEditCanvas, locale, relationLabel, relationTool, zoom])
+  }, [activeDiagramId, activeDiagramKind, canEdit, canEditCanvas, locale, relationLabel, relationTool, zoom, projectStyles])
 
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
@@ -7995,7 +8065,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const isSelected = (pick.kind === 'relation' ? relationSelectionSet : selectionSet).has(pick.id)
       || seqDrag?.relationId === message.relation.id
     // 序列消息与通用连线共用同一份「按图的连线样式」。
-    const lineStyle = relationStyleOf(message.relation, activeDiagramId)
+    const lineStyle = { ...projectStyles.edges[message.relation.id], ...relationStyleOf(message.relation, activeDiagramId) }
     const lineColor = colorOr(lineStyle, 'lineColor', notation.color)
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
@@ -8597,6 +8667,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         { label: '底对齐', run: () => alignSelection('bottom'), disabled: !canEdit || busy || alignableCount < 2 },
         { label: '横向等间距', run: () => alignSelection('distH'), disabled: !canEdit || busy || alignableCount < 3 },
         { label: '纵向等间距', run: () => alignSelection('distV'), disabled: !canEdit || busy || alignableCount < 3 },
+        { label: '同宽', run: () => matchSelectionSize('width'), disabled: !canEditCanvas || busy || alignableCount < 2 },
+        { label: '同高', run: () => matchSelectionSize('height'), disabled: !canEditCanvas || busy || alignableCount < 2 },
+        { label: '同尺寸', run: () => matchSelectionSize('both'), disabled: !canEditCanvas || busy || alignableCount < 2 },
       ],
     },
     {
@@ -8751,7 +8824,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   ]
 
   return (
-    <div className={`app${presentation ? ' presenting' : ''}`}>
+    <div className={`app${presentation ? ' presenting' : ''}`} data-model-revision={model.revision}>
       {adminOpen && (
         <AdminPanel
           onClose={() => setAdminOpen(false)}
@@ -8942,7 +9015,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
 
         <div className="top-actions">
-          <span className="pill">{t('SysML 1.6 · 十图')}</span>
+          <span className="pill">SysML 1.6 · UML 2.5.1</span>
           <span className="pill rev">{t('rev {revision}', { revision: health?.revision ?? model.revision })}</span>
         </div>
         </div>
@@ -9183,6 +9256,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               {t('通用扩展包 · 元类 / 构造型 / 关系')}
             </div>
           )}
+          {leftTab === 'project' && <CollectionsNav key={activeProjectId} project={activeProjectId} revision={model.revision} catalog={queryCatalog} elements={projectElements} onSelect={id => selectOnTree({ kind: 'element', id })} />}
           <div
             className={`browser${treeVirtual ? ' virtualized' : ''}`}
             ref={browserRef}
@@ -10247,6 +10321,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               canExport={canExport}
               canDelete={canEdit && permissions.has('model.delete')}
               typeInfo={typeInfo}
+              sharedStyles={projectStyles.nodes}
               savedViews={overview?.views ?? []}
               onSaveView={async view => { const saved = await projectApi(activeProjectId).saveView(view); await refreshProjectOverview(); return saved }}
               onDeleteView={async id => { await projectApi(activeProjectId).deleteView(id); await refreshProjectOverview() }}
@@ -10361,7 +10436,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             </div>
             {legendKey && <p role="status">{t('筛选中 · 画布只读')}</p>}
             {[...legendEntries].map(([key, entry]) => <div key={key} className="diagram-legend-item">
-              <span>{entry.type && <TypeIcon code={entry.type} size={14} />}{entry.label} <small>{entry.ids.length}</small></span>
+              <span>{entry.type && <TypeIcon code={entry.type} size={14} />}{entry.color && <i title="规则匹配颜色；局部样式可覆盖" style={{ display: 'inline-block', width: 14, height: 14, background: entry.color, border: '1px solid currentColor', marginRight: 6 }} />}{entry.label} <small>{entry.ids.length}</small></span>
               <button type="button" aria-pressed={legendKey === key} onClick={() => {
                 setRelationTool(null)
                 setRelationSource(null)
@@ -10406,6 +10481,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             onDrop={handleCanvasDrop}
           >
             <defs>
+              <pattern id="authoring-grid" width={authoring.gridSize} height={authoring.gridSize} patternUnits="userSpaceOnUse" data-export="omit">
+                <path d={`M ${authoring.gridSize} 0 H 0 V ${authoring.gridSize}`} fill="none" stroke="#8495a9" strokeOpacity=".3" strokeWidth=".5" />
+              </pattern>
               {CANVAS_GRADIENTS.map((g) => (
                 <linearGradient key={g.id} id={g.id}
                   x1="0" y1="0" x2={g.vertical ? '0' : '1'} y2={g.vertical ? '1' : '0'}>
@@ -10414,6 +10492,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 </linearGradient>
               ))}
             </defs>
+            {authoring.gridVisible && <rect x={0} y={0} width={canvas.maxX} height={canvas.maxY} fill="url(#authoring-grid)" pointerEvents="none" data-authoring-grid="true" data-export="omit" />}
             {diagramFrame ? (
               <g
                 className={`diagram-frame${toolboxTab === 'styles' && !selectedId && !selectedRelationId ? ' frame-focused' : ''}`}
@@ -10499,7 +10578,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 canMove={canEditCanvas && !busy && position.style.positionLocked !== 'on'}
                 bounds={canvas} toPoint={toSvgPoint} onSelect={() => selectInstance(id, position.element.id)}
                 onCommit={({ x, y, w, h }) => void saveCanvasMove('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h }, {})}
-                render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById },
+                render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, sharedStyles: projectStyles.nodes },
                   interfaceNamePlacements.get(shape.element.id) ?? 'below', { selected })} />)}
             {!!libraryTraceTargets.length && <LibraryTraceOverlay
               targets={libraryTraceTargets.filter(item => passesLegend(item.trace.localElementId))}
@@ -10642,6 +10721,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   <span className="multi-sep" aria-hidden="true" />
                   <button type="button" disabled={busy || alignableCount < 3} title={t('横向等间距（至少 3 个）')} onClick={() => alignSelection('distH')}>{t('横等距')}</button>
                   <button type="button" disabled={busy || alignableCount < 3} title={t('纵向等间距（至少 3 个）')} onClick={() => alignSelection('distV')}>{t('纵等距')}</button>
+                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('width')}>同宽</button>
+                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('height')}>同高</button>
+                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('both')}>同尺寸</button>
                   <span className="multi-sep" aria-hidden="true" />
                 </>
               )}
@@ -10876,6 +10958,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       )}
 
       <footer className="statusbar">
+        {sharedStyleError && <span role="alert" title={sharedStyleError}>共享样式加载失败</span>}
         <div className="sb-group sb-left">
           <span className="sb-item sb-selected">
             <span className="sb-dot" data-kind={selectedDiagram ? 'diagram' : selectedRelation ? 'relation' : selected ? 'element' : 'none'} aria-hidden="true" />
@@ -11250,6 +11333,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               />
               <kbd className="search-esc">Esc</kbd>
             </div>
+            <label className="search-scope">查询范围<select aria-label="全局搜索查询范围" value={searchScope} onChange={event => setSearchScope(event.target.value)}>
+              <option value="">全项目名称搜索</option>{queryCatalog.queries.map(q => <option key={q.id} value={'q:' + q.id}>{q.name}</option>)}{queryCatalog.collections.map(c => <option key={c.id} value={'c:' + c.id}>智能包 · {c.name}</option>)}
+            </select></label>
+            {searchScopeError && <p role="alert">{searchScopeError}</p>}
+            {searchScopeResult && <p>查询返回 {searchScopeResult.total} 项 · rev {searchScopeResult.revision} · 列表显示前 {SEARCH_MAX_RESULTS} 项</p>}
             <div className="search-results" role="listbox" aria-label={t('搜索结果')}>
               {searchResults.map((result, index) => (
                 <button
@@ -11323,7 +11411,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         runCommand('UPDATE_PROPERTY', { id, key: 'type', value: type })} currentUser={session.user.username} key={`${activeProjectId}/${projectPanel.link?.baseline ?? ''}`}
         project={activeProjectId} name={selectedProject?.name ?? projectRoot?.name ?? ''} model={model}
         target={projectPanel.link?.target ?? selectedProjectTarget} link={projectPanel.link} section={projectPanel.section}
-        diagramContext={{ codeOf, typeInfo, nodeSize, frameDefaultOpen }}
+        diagramContext={{ codeOf, typeInfo, nodeSize, frameDefaultOpen, projectStyles }}
         overview={overview} validation={validationReport} onRefresh={refreshProjectWorkflow}
         onClose={() => setProjectPanel(null)} onLocate={target => { locateProjectObject(target); setProjectPanel(null) }} />}
       {requirementImportOpen && canImport && projectRootId && <RequirementImportPanel key={activeProjectId}

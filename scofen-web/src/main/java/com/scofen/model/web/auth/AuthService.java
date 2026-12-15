@@ -157,22 +157,16 @@ public class AuthService {
             if (subject == null) {
                 return null;
             }
-            boolean admin = Boolean.TRUE.equals(claims.get("admin", Boolean.class));
-            // 配置超管即使不在库里也要能继续用；库里用户则必须仍然存在且启用。
-            if (!admin && !usernames.contains(subject)) {
-                if (userDirectory == null || !userDirectory.enabled()) {
-                    return null;
-                }
-                Optional<UserDirectory.UserRecord> record = userDirectory.find(subject);
-                if (record.isEmpty() || !record.get().enabled()) {
-                    return null;
-                }
-            }
-            Set<String> roles = new LinkedHashSet<>(stringList(claims.get("roles")));
-            Set<String> permissions = new LinkedHashSet<>(stringList(claims.get("perms")));
-            return new Principal(subject,
-                    claims.get("dn", String.class) == null ? subject : claims.get("dn", String.class),
-                    admin, roles, permissions);
+            // Only explicitly configured administrators have the documented recovery-account behavior.
+            // Database roles and permissions are resolved on every request, including formerly admin tokens.
+            if (usernames.contains(subject)) return new Principal(subject,
+                    claims.get("dn", String.class)==null?subject:claims.get("dn", String.class),true,Set.of(BuiltinRoles.ADMIN),
+                    Arrays.stream(Permission.values()).map(Permission::code).collect(java.util.stream.Collectors.toSet()));
+            if(userDirectory==null||!userDirectory.enabled())return null;
+            var record=userDirectory.find(subject);if(record.isEmpty()||!record.get().enabled())return null;
+            Set<String> roles=new LinkedHashSet<>(userDirectory.rolesOf(subject));
+            Set<String> permissions=new LinkedHashSet<>(userDirectory.permissionsOf(subject));
+            return new Principal(subject,record.get().displayName()==null?subject:record.get().displayName(),roles.contains(BuiltinRoles.ADMIN),roles,permissions);
         } catch (JwtException | IllegalArgumentException ex) {
             return null;
         }

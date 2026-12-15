@@ -1,0 +1,42 @@
+package com.scofen.model.core;
+import com.scofen.model.metamodel.*;
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.assertj.core.api.Assertions.*;
+class SemanticModelTest {
+    private ModelSnapshot model(List<ModelElement> elements, List<Relationship> relations) { return new ModelSnapshot(0,elements,relations,List.of(),List.of()); }
+    @Test void inheritedMembersAreLiveAndExplicitRedefinitionReplacesOriginal() {
+        var base = ModelElement.of("base","Block","Base",null);
+        var child = ModelElement.of("child","Block","Child",null);
+        var member = ModelElement.of("p","Property","value","base");
+        var redefine = ModelElement.of("q","Property","new value","child").withProperty("redefinedProperty",List.of("p"));
+        var relations = List.of(Relationship.of("g","generalization","child","base"));
+        assertThat(new SemanticModel(model(List.of(base,child,member),relations)).members("child")).extracting(m -> m.element().name()).containsExactly("value");
+        var effective = new SemanticModel(model(List.of(base,child,member,redefine),relations));
+        assertThat(effective.members("child")).extracting(m -> m.element().id()).containsExactly("q");
+        assertThat(effective.issues()).isEmpty();
+    }
+    @Test void typeMustBeATypeAndInvalidWriteRollsBackEvenWithoutPersistence() {
+        var executor = new CommandExecutor(new InMemoryModelRepository(),new ValidationEngine(), p -> {});
+        executor.repository().load(model(List.of(ModelElement.of("b","Block","B",null),ModelElement.of("p","Property","p","b")),List.of()));
+        assertThatThrownBy(() -> executor.execute("test",Command.of("UPDATE_PROPERTY",0,"bad",Map.of("id","p","key","type","value","p"))))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("INVALID_TYPE");
+        assertThat(executor.revision()).isZero(); assertThat(executor.snapshot().elements().get(1).property("type")).isNull();
+    }
+    @Test void portContractsAndBindingTypesAreValidated() {
+        var a=ModelElement.of("a","Port","A",null).withProperty("required",List.of("i"));
+        var b=ModelElement.of("b","Port","B",null);
+        var i=ModelElement.of("i","Interface","I",null);
+        var r=List.of(Relationship.of("c","connector","a","b"));
+        assertThat(new SemanticModel(model(List.of(a,b,i),r)).issues()).extracting(ValidationIssue::code).contains("PORT_CONTRACT");
+        assertThat(new SemanticModel(model(List.of(a,b.withProperty("provided",List.of("i")),i),r)).issues()).isEmpty();
+    }
+    @Test void redefinitionCannotRelaxMultiplicityOrChangeToAnUnrelatedType() {
+        var base=ModelElement.of("b","Block","B",null); var child=ModelElement.of("c","Block","C",null);
+        var a=ModelElement.of("a","Property","A","b").withProperty("type","b");
+        var d=ModelElement.of("d","Property","D","c").withProperty("type","i").withProperty("upper","*").withProperty("redefinedProperty",List.of("a"));
+        var i=ModelElement.of("i","Interface","I",null);
+        assertThat(new SemanticModel(model(List.of(base,child,a,d,i),List.of(Relationship.of("g","generalization","c","b")))).issues())
+                .extracting(ValidationIssue::code).contains("REDEFINITION_TYPE","REDEFINITION_MULTIPLICITY");
+    }
+}

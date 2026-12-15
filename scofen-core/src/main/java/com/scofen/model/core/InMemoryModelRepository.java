@@ -152,7 +152,7 @@ public final class InMemoryModelRepository {
                     }
                     ModelElement element = new ModelElement(id, cmd.str("type"), cmd.str("name"),
                             cmd.strList("stereotypes"), blankToNull(cmd.str("ownerId")),
-                            orEmpty(cmd.str("documentation")), Map.of(), blankToNull(cmd.str("xmiId")),
+                            orEmpty(cmd.str("documentation")), strMap(cmd.payload(), "taggedValues"), blankToNull(cmd.str("xmiId")),
                             objectMap(cmd.payload(), "properties"));                    elements.put(id, element);
                     changes.add(new Change("add", "element", id, null, element));
                     affected.add(id);

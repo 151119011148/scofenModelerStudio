@@ -142,6 +142,9 @@ const DIAGRAM_SVG: Record<string, string> = {
   stm: 'SysMLStateMachineDiagram',
   uc: 'SysMLUseCaseDiagram',
   profile: 'ProfileDiagram',
+  class: 'SysMLBlockDefinitionDiagram',
+  component: 'Component',
+  deployment: 'Node',
 }
 
 /** 关系 key（normalizeRelKey 后）→ 关系符号 SVG 文件名。 */

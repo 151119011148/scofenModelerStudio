@@ -17,8 +17,10 @@ import { CANVAS_GRADIENTS } from './shapeStyle'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { routeDiagramEdges } from './edgeRouting'
 import { t } from './i18n'
+import type { ResolvedStyles } from './projectStyles'
 
 export interface DiagramViewContext {
+  projectStyles?: ResolvedStyles
   codeOf: (type: string) => string
   typeInfo: ReadonlyMap<string, ElementTypeInfo>
   nodeSize: { width: number; height: number }

@@ -115,8 +115,9 @@ class CommandExecutorTest {
 
     @Test
     void generalizationCycleIsRejected() {
-        cmd("CREATE_ELEMENT", Map.of("id", "e-a", "type", "Package", "name", "A", "ownerId", ""));
-        cmd("CREATE_ELEMENT", Map.of("id", "e-b", "type", "Package", "name", "B", "ownerId", ""));
+        cmd("CREATE_ELEMENT", Map.of("id", "pkg", "type", "Package", "name", "P", "ownerId", ""));
+        cmd("CREATE_ELEMENT", Map.of("id", "e-a", "type", "Class", "name", "A", "ownerId", "pkg"));
+        cmd("CREATE_ELEMENT", Map.of("id", "e-b", "type", "Class", "name", "B", "ownerId", "pkg"));
         cmd("CREATE_RELATIONSHIP",
                 Map.of("id", "r-1", "type", "generalization", "sourceId", "e-a", "targetId", "e-b"));
         assertThatThrownBy(() -> cmd("CREATE_RELATIONSHIP",

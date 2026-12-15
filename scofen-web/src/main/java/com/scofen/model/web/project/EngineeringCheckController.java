@@ -47,10 +47,8 @@ public final class EngineeringCheckController {
             var model = context.runtime().snapshot(); ProjectWorkflow.checkRevision(model, input.revision());
             var commands = checks.repair(context.project(), model, input.ruleId(), input.elementIds());
             if (input.preview()) {
-                var staged = new com.scofen.model.core.InMemoryModelRepository(); staged.load(model);
-                var validator = new com.scofen.model.core.ValidationEngine();
-                for (var command : commands) { validator.validate(command, staged); staged.apply(command); }
-                return Map.of("revision", model.revision(), "changes", ProjectAnalysis.diff(model, staged.snapshot()));
+                var proposed = context.runtime().previewBatch(context.session(), input.revision(), commands);
+                return Map.of("revision", model.revision(), "changes", ProjectAnalysis.diff(model, proposed));
             }
             return Map.of("revision", context.runtime().executeBatch(context.session(), input.revision(), "rule-fix-" + ProjectWorkflow.uuid(input.requestId()), commands).revision());
         }
@@ -70,5 +68,16 @@ public final class EngineeringCheckController {
                     ProjectConfigurationSnapshot.values(version.configuration(), ProjectChecks.METRIC, ProjectChecks.Metric.class)));
         }
         return Map.of("revision", model.revision(), "values", checks.evaluate(model, checks.metrics(context.project())));
+    }
+    @GetMapping("/metrics/trend") public Object trend(HttpServletRequest request) {
+        var context=requests.open(request);var versions=new ArrayList<>(workflow.baselineList(context.project()).stream().limit(50).toList());Collections.reverse(versions);
+        List<Object> result=new ArrayList<>();
+        for(var info:versions){var baseline=workflow.baseline(context.project(),info.id());var coverage=new com.scofen.model.core.ValidationEngine().requirementCoverage(baseline.snapshot());
+            result.add(Map.of("id",info.id(),"name",info.name(),"revision",info.revision(),"at",info.at(),
+                    "values",checks.evaluate(baseline.snapshot(),ProjectConfigurationSnapshot.values(baseline.configuration(),ProjectChecks.METRIC,ProjectChecks.Metric.class)),
+                    "coverage",Map.of("total",coverage.size(),"satisfied",coverage.stream().filter(c -> c.satisfied()).count(),"verified",coverage.stream().filter(c -> c.verified()).count(),"complete",coverage.stream().filter(c -> c.satisfied()&&c.verified()).count()),
+                    "evidence",Map.of("pass",baseline.evidence().stream().filter(e -> "pass".equals(e.result())).count(),"fail",baseline.evidence().stream().filter(e -> "fail".equals(e.result())).count())));
+        }
+        return result;
     }
 }

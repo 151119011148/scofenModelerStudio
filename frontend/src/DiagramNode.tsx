@@ -18,6 +18,7 @@ interface NodeContext {
   elementById: ReadonlyMap<string, ModelElement>
   paint?: (fill: string) => string
   swimlaneLayout?: SwimlaneLayout
+  sharedStyles?: Record<string, Record<string, string>>
 }
 
 interface NodeInteraction {
@@ -32,11 +33,12 @@ interface NodeInteraction {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 export function renderDiagramNode(
-  { element, x, y, w, h, style, compartments, compartmentRow }: CanvasPosition,
-  { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout }: NodeContext,
+  { element, x, y, w, h, style: localStyle, compartments, compartmentRow }: CanvasPosition,
+  { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout, sharedStyles }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
   { selected, multiSelected, isLinkSource, dragging, onDown, onMenu }: NodeInteraction = {},
 ) {
+  const style = { ...sharedStyles?.[element.id], ...localStyle }
   const shape = shapeOf(element.type)
   const code = codeOf(element.type)
   const info = typeInfo.get(code)

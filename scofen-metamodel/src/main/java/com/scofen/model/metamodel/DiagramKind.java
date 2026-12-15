@@ -20,7 +20,10 @@ public enum DiagramKind {
     SEQ("seq", "序列图", "Sequence Diagram"),
     STM("stm", "状态机图", "State Machine Diagram"),
     UC("uc", "用例图", "Use Case Diagram"),
-    PROFILE("profile", "扩展图", "Profile Diagram");
+    PROFILE("profile", "扩展图", "Profile Diagram"),
+    CLASS("class", "UML 类图", "UML Class Diagram"),
+    COMPONENT("component", "UML 组件图", "UML Component Diagram"),
+    DEPLOYMENT("deployment", "UML 部署图", "UML Deployment Diagram");
 
     private final String code;
     private final String label;

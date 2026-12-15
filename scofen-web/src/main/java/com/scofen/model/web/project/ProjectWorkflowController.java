@@ -46,9 +46,10 @@ public final class ProjectWorkflowController {
     private final ProjectRuleSuite rules;
     private final ProjectBranches branches;
     private final ProjectLibraries libraries;
+    private final ProjectStyles styles;
 
     public ProjectWorkflowController(ProjectAccess access, ProjectRegistry projects, ProjectWorkflow workflow,
-            RequirementImport imports, PatchWebSocketHandler sockets, PackageEditing packageEditing, ProjectRuleSuite rules, ProjectBranches branches, ProjectLibraries libraries) {
+            RequirementImport imports, PatchWebSocketHandler sockets, PackageEditing packageEditing, ProjectRuleSuite rules, ProjectBranches branches, ProjectLibraries libraries, ProjectStyles styles) {
         this.access = access;
         this.projects = projects;
         this.workflow = workflow;
@@ -58,6 +59,7 @@ public final class ProjectWorkflowController {
         this.rules = rules;
         this.branches = branches;
         this.libraries = libraries;
+        this.styles = styles;
     }
 
     @GetMapping("/overview")
@@ -310,9 +312,11 @@ public final class ProjectWorkflowController {
     public ProjectWorkflow.Review reply(HttpServletRequest request, @PathVariable String id, @RequestBody ReplyRequest input) {
         var context = context(request);
         require(context.grant().canReview());
-        var review = workflow.updateReview(context.project(), id, context.principal(), input.operation(), input.text());
-        sockets.projectRecordsChanged(context.project());
-        return review;
+        var runtime=projects.resolve(context.project());
+        synchronized(runtime){
+            var review = workflow.updateReview(context.project(), id, context.principal(), input.operation(), input.text(),runtime.revision(),null);
+            sockets.projectRecordsChanged(context.project());return review;
+        }
     }
 
     @PutMapping("/evidence")
@@ -344,7 +348,8 @@ public final class ProjectWorkflowController {
                 workflow.baseline(context.project(), info.comparedTo()).snapshot(), baseline.snapshot());
         return Map.of("info", info, "snapshot", baseline.snapshot(), "reviews", baseline.reviews(),
                 "evidence", baseline.evidence(), "validation", ProjectAnalysis.coverage(baseline.snapshot(), baseline.evidence()),
-                "changes", changes, "configuration", baseline.configuration());
+                "changes", changes, "configuration", baseline.configuration(),
+                "styles", styles.resolve(baseline.snapshot(), ProjectConfigurationSnapshot.values(baseline.configuration(), ProjectStyles.KIND, ProjectStyles.Definition.class)));
     }
 
     @GetMapping("/baselines/{id}/diff")

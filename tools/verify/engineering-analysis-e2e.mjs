@@ -29,6 +29,7 @@ const click = async label => {
   await sleep(100)
 }
 const fill = async (selector, value) => {
+  assert(await waitFor(page, '!!document.querySelector(' + JSON.stringify(selector) + ') && !document.querySelector(' + JSON.stringify(selector) + ').disabled'))
   assert(await run(({ selector, value }) => {
     const field = document.querySelector(selector)
     if (!field) return false
@@ -119,6 +120,14 @@ try {
   await click('计算指标')
   assert(await waitFor(page, "document.querySelector('.engineering-workbench tbody')?.innerText.includes('块数量')"))
   check('Metric editor calculates from the shared query engine', (await api('project/engineering/metrics/result')).values.find(item => item.name === '块数量').value === 1)
+  await click('共享样式与图例')
+  await fill('[aria-label="共享样式名称"]', '系统浅蓝')
+  await fill('[aria-label="查询元素类型"]', 'Block')
+  await run(() => document.querySelector('[aria-label="启用填充色"]').click())
+  await fill('[aria-label="填充色"]', '#abcdee')
+  await click('保存共享样式')
+  assert(await waitFor(page, "document.querySelector('.engineering-workbench')?.innerText.includes('共享样式已保存')"))
+  check('Conditional shared style is editable through the product UI', (await api('project/engineering/styles/resolved')).nodes['eng-block'].fill === '#abcdee')
   const baseline = await api('project/baselines', { name: '工程基线', notes: '', revision })
   check('Baseline freezes query, rule and metric definitions', (await api('project/baselines/' + baseline.id)).configuration['engineering-rule'].length === 1)
 
@@ -129,6 +138,7 @@ try {
   await fill('[aria-label="共用模型查询"]', 'q:' + query.id)
   assert(await waitFor(page, "document.querySelectorAll('[data-table-view=generic] tbody [data-element-id]').length===1"))
   check('Generic table reuses the exact saved query result', await run(() => document.querySelector('[data-table-view=generic] tbody [data-element-id]')?.dataset.elementId === 'eng-block'))
+  check('The same conditional style applies to property sheet rows', await run(() => getComputedStyle(document.querySelector('.property-sheet [data-element-id="eng-block"]')).backgroundColor === 'rgb(171, 205, 238)'))
 
   await cmd('CREATE_ELEMENT', { id: 'eng-block-2', type: 'Block', ownerId: root, name: '第二系统' })
   assert(await waitFor(page, "document.querySelectorAll('.property-sheet tbody [data-element-id]').length===2"))
@@ -169,6 +179,7 @@ try {
   for (let i = 0; i < 80 && (await api('model')).revision === afterPaste.revision; i++) await sleep(100)
   const undone = await api('model')
   check('One undo restores the complete pasted rectangle', rowIds.every(id => undone.elements.find(item => item.id === id).name === beforePaste.elements.find(item => item.id === id).name))
+  assert(await waitFor(page, "!document.querySelector('[data-query-pending]') && document.querySelector('.property-sheet tbody')?.innerText.includes('受检系统')"))
   await run(() => {
     document.querySelector('.property-sheet-columns').parentElement.open = true
     const label = [...document.querySelectorAll('.property-sheet-columns label')].find(label => label.textContent.includes('元素类型'))
@@ -207,6 +218,16 @@ try {
   assert(await waitFor(page, "document.querySelector('[aria-label=\"保存的查询\"]')?.innerText.includes('可复用的块查询')"))
   await page.screenshot('engineering-analysis')
   check('Engineering definitions survive refresh', true)
+  const diagram = model.diagrams.find(item => item.kind === 'bdd')
+  await cmd('ADD_TO_DIAGRAM', { diagramId: diagram.id, elementId: 'eng-block', x: 160, y: 180 })
+  await page.goto(APP + '?project=' + project + '&kind=diagram&object=' + diagram.id)
+  assert(await waitFor(page, '!!document.querySelector(\'svg [data-element-id="eng-block"]\')'))
+  check('Shared defaults appear on canvas without being materialized', await run(() => [...document.querySelectorAll('svg [data-element-id="eng-block"] [fill]')].some(node => node.getAttribute('fill') === '#abcdee'))
+    && !(await api('model')).notations.find(item => item.elementId === 'eng-block').style.fill)
+  await cmd('SET_NOTATION_STYLE', { items: [{ notationId: (await api('model')).notations.find(item => item.elementId === 'eng-block').id, style: { fill: '#ccddaa' } }] })
+  assert(await waitFor(page, '[...document.querySelectorAll(\'svg [data-element-id="eng-block"] [fill]\')].some(node=>node.getAttribute("fill")==="#ccddaa")'))
+  check('Local notation overrides win over shared styles', true)
+  check('Baseline preview keeps its frozen style definitions', (await api('project/baselines/' + baseline.id)).styles.nodes['eng-block'].fill === '#abcdee')
   check('No runtime exceptions', page.events.filter(item => item.startsWith('exception:')).length === 0)
 } catch (error) {
   await page.screenshot('engineering-analysis-failed').catch(() => {})

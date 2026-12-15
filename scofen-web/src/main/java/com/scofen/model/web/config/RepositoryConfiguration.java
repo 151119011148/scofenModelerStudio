@@ -174,6 +174,26 @@ public class RepositoryConfiguration {
             message(executor, "msg-destroy-session", "结束并销毁会话", "life-pile", "life-session", 7, "deleteMessage");
 
             Map<String, List<String>> refsByKind = new LinkedHashMap<>();
+            element(executor,"uml-order","Class","订单","pkg-ctrl");
+            element(executor,"uml-item","Class","订单项","pkg-ctrl");
+            element(executor,"uml-id","Property","编号","uml-order");
+            element(executor,"uml-submit","Operation","提交","uml-order");
+            element(executor,"uml-amount","Parameter","数量","uml-submit");
+            element(executor,"uml-ui","Component","订单前端","pkg-ctrl");
+            element(executor,"uml-service","Component","订单服务","pkg-ctrl");
+            element(executor,"uml-interface","Interface","订单接口","pkg-ctrl");
+            element(executor,"uml-port","Port","订单入口","uml-service");
+            element(executor,"uml-server","Device","应用服务器","pkg-ctrl");
+            element(executor,"uml-jvm","ExecutionEnvironment","Java 运行环境","uml-server");
+            element(executor,"uml-artifact","Artifact","订单服务.jar","pkg-ctrl");
+            run(executor,"UPDATE_PROPERTY",Map.of("id","uml-port","key","provided","value",List.of("uml-interface")));
+            run(executor,"CREATE_RELATIONSHIP",Map.of("id","uml-order-item","type","association","sourceId","uml-order","targetId","uml-item"));
+            run(executor,"CREATE_RELATIONSHIP",Map.of("id","uml-ui-service","type","dependency","sourceId","uml-ui","targetId","uml-service"));
+            run(executor,"CREATE_RELATIONSHIP",Map.of("id","uml-realization","type","interfaceRealization","sourceId","uml-service","targetId","uml-interface"));
+            run(executor,"CREATE_RELATIONSHIP",Map.of("id","uml-deployment","type","deployment","sourceId","uml-artifact","targetId","uml-jvm"));
+            refsByKind.put("class",List.of("uml-order","uml-item","uml-id","uml-submit"));
+            refsByKind.put("component",List.of("uml-ui","uml-service","uml-interface","uml-port"));
+            refsByKind.put("deployment",List.of("uml-server","uml-jvm","uml-artifact"));
             refsByKind.put("pkg", List.of("pkg-1", "pkg-ctrl", "pkg-req"));
             refsByKind.put("req", List.of("r-range", "r-charge", "tc-range"));
             refsByKind.put("bdd", List.of("e-vcu", "e-bat", "e-motor"));

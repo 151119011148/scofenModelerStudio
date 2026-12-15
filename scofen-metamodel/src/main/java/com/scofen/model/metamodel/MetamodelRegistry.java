@@ -65,6 +65,20 @@ public final class MetamodelRegistry {
     }
 
     static {
+        register(DiagramKind.CLASS,
+                types(ElementType.CLASS, ElementType.INTERFACE, ElementType.DATA_TYPE, ElementType.PRIMITIVE_TYPE,
+                        ElementType.ENUMERATION, ElementType.ENUMERATION_LITERAL, ElementType.ASSOCIATION_CLASS,
+                        ElementType.PROPERTY, ElementType.OPERATION, ElementType.PARAMETER, ElementType.SIGNAL,
+                        ElementType.PACKAGE, ElementType.INSTANCE_SPECIFICATION, ElementType.COMMENT),
+                rel("generalization", "association", "dependency", "interfaceRealization", "realization", "usage", "containment"), LAYOUT_ELK, "uml-class");
+        register(DiagramKind.COMPONENT,
+                types(ElementType.COMPONENT, ElementType.INTERFACE, ElementType.PORT, ElementType.PART,
+                        ElementType.ARTIFACT, ElementType.PACKAGE, ElementType.CLASS, ElementType.COMMENT),
+                rel("dependency", "usage", "interfaceRealization", "realization", "connector", "delegation", "manifestation", "association"), LAYOUT_ELK, "uml-component");
+        register(DiagramKind.DEPLOYMENT,
+                types(ElementType.NODE, ElementType.DEVICE, ElementType.EXECUTION_ENVIRONMENT, ElementType.ARTIFACT,
+                        ElementType.DEPLOYMENT_SPECIFICATION, ElementType.COMPONENT, ElementType.INSTANCE_SPECIFICATION, ElementType.COMMENT),
+                rel("deployment", "manifestation", "dependency", "association", "usage", "containment"), LAYOUT_ELK, "uml-deployment");
         // ── 包图：命名空间与可打包分类器，剖面应用 / 包合并也在这张图上画 ──
         register(DiagramKind.PKG,
                 types(                        ElementType.PACKAGE, ElementType.MODEL, ElementType.MODEL_LIBRARY,

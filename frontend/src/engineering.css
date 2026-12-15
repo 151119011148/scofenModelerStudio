@@ -14,5 +14,9 @@
 .property-sheet td.sheet-readonly { color: var(--text-3); }
 .property-sheet-columns { display: flex; flex-wrap: wrap; gap: 10px; max-height: 280px; max-width: 900px; overflow: auto; padding: 12px; background: var(--surface); border: 1px solid var(--line-2); }
 .property-sheet-editor { display: flex; gap: 6px; }
+.smart-packages { padding: 6px 12px; border-bottom: 1px solid var(--line-2); max-height: 35%; overflow: auto; font-size: var(--workbench-font,14px); }
+.smart-packages ul { list-style: none; padding: 0; }
+.smart-packages li button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-scope { display: flex; gap: 12px; align-items: center; padding: 10px; font-size: var(--workbench-font,14px); }
 .property-sheet-editor input, .property-sheet-editor select { width: 200px; }
 .property-sheet-preview { margin: 14px; padding: 14px; border: 1px solid var(--line-2); background: var(--surface); }

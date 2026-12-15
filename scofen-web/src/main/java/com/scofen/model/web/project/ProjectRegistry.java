@@ -43,6 +43,7 @@ public class ProjectRegistry {
     private final WorkspaceDirectory directory;
     private final PersistenceServiceFactory factory;
     private PackageEditing packageEditing;
+    private ProjectAuthoring authoring;
     private final Map<String, CommandExecutor> runtimes = new ConcurrentHashMap<>();
 
     public ProjectRegistry(CommandExecutor primary, PatchBroker broker, WorkspaceDirectory directory,
@@ -58,8 +59,11 @@ public class ProjectRegistry {
         packageEditing = editing;
         addWriteGuard(WorkspaceDirectory.CURRENT_PROJECT_ID, primary);
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAuthoring(ProjectAuthoring authoring) {this.authoring=authoring;primary.setPreparation((model,command) -> authoring.prepare(WorkspaceDirectory.CURRENT_PROJECT_ID,model,command));}
 
     private void addWriteGuard(String project, CommandExecutor executor) {
+        if(authoring!=null)executor.setPreparation((model,command) -> authoring.prepare(project,model,command));
         if (packageEditing != null) executor.setWriteGuard(
                 (session, before, after, changes) -> packageEditing.validate(project, session, before, after, changes));
     }

@@ -31,10 +31,11 @@ class NotationStyleCommandTest {
         cmd("CREATE_ELEMENT", Map.of("id", "pkg", "type", "Package", "name", "系统", "ownerId", ""));
         cmd("CREATE_ELEMENT", Map.of("id", "blk", "type", "Block", "name", "控制器", "ownerId", "pkg"));
         cmd("CREATE_ELEMENT", Map.of("id", "part", "type", "PartProperty", "name", "主控", "ownerId", "blk"));
+        cmd("CREATE_ELEMENT", Map.of("id", "peer", "type", "PartProperty", "name", "从控", "ownerId", "blk"));
         cmd("CREATE_DIAGRAM", Map.of("id", "d-ibd", "kind", "ibd", "name", "内部块图",
                 "elementIds", List.of("part")));
         cmd("CREATE_RELATIONSHIP", Map.of("id", "rel", "type", "connector",
-                "sourceId", "part", "targetId", "blk"));
+                "sourceId", "part", "targetId", "peer"));
     }
 
     private Patch cmd(String type, Map<String, Object> payload) {

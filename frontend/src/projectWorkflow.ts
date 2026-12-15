@@ -53,6 +53,11 @@ export interface Review {
   updatedAt: string
   assignee?: string
   decision?: string
+  phase?: string
+  dueDate?: string
+  priority?: string
+  version?: number
+  events?: { actor: string; at: string; operation: string; phase: string; modelRevision: number }[]
 }
 
 export interface Evidence {
@@ -86,6 +91,7 @@ export interface Difference {
 }
 
 export interface Baseline {
+  styles?: import('./projectStyles').ResolvedStyles
   info: BaselineInfo
   snapshot: ModelSnapshot
   validation: ValidationReport

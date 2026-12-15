@@ -7,13 +7,19 @@ import type { QueryCatalog, QueryDefinition, QueryResult, QuerySpec, SmartCollec
 import { EMPTY_QUERY } from './engineering'
 import { ExpressionEditor, QueryBuilder } from './QueryBuilder'
 import './engineering.css'
+import { SharedStylesPanel } from './SharedStylesPanel'
+import { StructurePanel } from './StructurePanel'
+import { AuthoringPanel } from './AuthoringPanel'
+import { MetricTrend } from './MetricTrend'
+import { ChangeReviewPanel } from './ChangeReviewPanel'
 
 const newRule = (): UserRule => ({ id: '', name: '', scope: structuredClone(EMPTY_QUERY), assertion: { op: 'exists', field: 'name' }, severity: 'warning', message: '', enabled: true })
 const newMetric = (): ModelMetric => ({ id: '', name: '', scope: structuredClone(EMPTY_QUERY), operation: 'count', field: '', minimum: null, maximum: null })
 
-export function EngineeringPanel({ project, model, canEdit, canManage, baselines, onLocate, onRefresh }: {
-  project: string; model: ModelSnapshot; canEdit: boolean; canManage: boolean; baselines: { id: string; name: string }[]
+export function EngineeringPanel({ project, model, canEdit, canManage, canReview, baselines, onLocate, onRefresh, metadataToken }: {
+  project: string; model: ModelSnapshot; canEdit: boolean; canManage: boolean; canReview: boolean; baselines: { id: string; name: string }[]
   onLocate: (target: ObjectTarget) => void; onRefresh: (model?: boolean) => Promise<unknown>
+  metadataToken?: unknown
 }) {
   const api = useMemo(() => engineeringApi(project), [project])
   const [tab, setTab] = useState('queries')
@@ -43,7 +49,7 @@ export function EngineeringPanel({ project, model, canEdit, canManage, baselines
       if (active) { setCatalog(queries); setChecks(definitions) }
     }).catch(reason => { if (active) setError(String(reason)) })
     return () => { active = false }
-  }, [api])
+  }, [api, metadataToken])
   const run = async (action: () => Promise<void>) => {
     if (busy) return
     setBusy(true); setError(''); setNotice('')
@@ -52,10 +58,14 @@ export function EngineeringPanel({ project, model, canEdit, canManage, baselines
   const builder = (spec: QuerySpec, update: (value: QuerySpec) => void, disabled = false) =>
     <QueryBuilder value={spec} onChange={update} elements={model.elements} definitions={catalog.queries} disabled={busy || disabled} />
   return <div className="engineering-workbench">
-    <nav className="engineering-tabs" aria-label="工程工具栏目">{[['queries', '查询与智能包'], ['rules', '自定义规则'], ['metrics', '指标与基线趋势']].map(([id, label]) =>
+    <nav className="engineering-tabs" aria-label="工程工具栏目">{[['queries', '查询与智能包'], ['rules', '自定义规则'], ['metrics', '指标与基线趋势'], ['styles', '共享样式与图例'], ['structure', '结构与受控重构'], ['authoring', '画布、编号与默认值'], ['history', '变更、复核与待办']].map(([id, label]) =>
       <button key={id} type="button" aria-pressed={tab === id} onClick={() => { setTab(id); setError('') }}>{label}</button>)}</nav>
     {error && <p role="alert" className="project-error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
+    {tab === 'styles' && <SharedStylesPanel project={project} model={model} canManage={canManage} />}
+    {tab === 'structure' && <StructurePanel project={project} model={model} canEdit={canEdit} onRefresh={onRefresh} onLocate={onLocate} />}
+    {tab === 'authoring' && <AuthoringPanel project={project} model={model} canEdit={canEdit} canManage={canManage} onRefresh={onRefresh} />}
+    {tab === 'history' && <ChangeReviewPanel project={project} model={model} canReview={canReview} canManage={canManage} onLocate={onLocate} onRefresh={onRefresh} metadataToken={metadataToken} />}
     {tab === 'queries' && <>
       <div className="project-fields"><label>保存的查询<select aria-label="保存的查询" value={query.id} onChange={event => {
         const definition = catalog.queries.find(item => item.id === event.target.value)
@@ -150,6 +160,7 @@ export function EngineeringPanel({ project, model, canEdit, canManage, baselines
         })}>应用修复（可撤销）</button></section>}
     </>}
     {tab === 'metrics' && <>
+      <MetricTrend project={project} />
       <div className="project-fields"><label>指标<select value={metric.id} onChange={event => setMetric(structuredClone(checks.metrics.find(item => item.id === event.target.value) ?? newMetric()))}>
         <option value="">新建指标</option>{checks.metrics.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>指标名称<input disabled={!canEdit} value={metric.name} onChange={event => setMetric({ ...metric, name: event.target.value })} /></label></div>

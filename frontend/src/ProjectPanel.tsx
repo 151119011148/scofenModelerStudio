@@ -10,6 +10,7 @@ import { isExtensionId } from './extensionIds'
 import { DiagramComparison, type DiagramViewContext } from './DiagramComparison'
 import { t } from './i18n'
 import { EngineeringPanel } from './EngineeringPanel'
+import { stylePreview } from './projectStyles'
 
 export type ProjectSection = 'review' | 'trace' | 'baseline' | 'members' | 'rules' | 'libraries' | 'engineering'
 const SECTIONS: [ProjectSection, string][] = [['review', '对象与评审'], ['trace', '需求追溯'], ['baseline', '基线与报告'], ['members', '项目成员'], ['rules', '校验套件'], ['libraries', '共享模型库'], ['engineering', '工程工具']]
@@ -98,11 +99,11 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
   }, [api, comparisonId])
 
   const matchedBaseline = comparisonId && comparisonBaseline?.info.id === comparisonId ? comparisonBaseline : null
-  const before = diagramComparison === 'live' && baseline ? { label: baseline.info.name, snapshot: baseline.snapshot }
-    : matchedBaseline ? { label: matchedBaseline.info.name, snapshot: matchedBaseline.snapshot } : undefined
+  const before = diagramComparison === 'live' && baseline ? { label: baseline.info.name, snapshot: stylePreview(baseline.snapshot, baseline.styles) }
+    : matchedBaseline ? { label: matchedBaseline.info.name, snapshot: stylePreview(matchedBaseline.snapshot, matchedBaseline.styles) } : undefined
   const after = baseline && (diagramComparison === 'live'
-    ? { label: t('当前模型 · rev {revision}', { revision: model.revision }), snapshot: model }
-    : { label: baseline.info.name, snapshot: baseline.snapshot })
+    ? { label: t('当前模型 · rev {revision}', { revision: model.revision }), snapshot: stylePreview(model, diagramContext.projectStyles) }
+    : { label: baseline.info.name, snapshot: stylePreview(baseline.snapshot, baseline.styles) })
   const diagrams = new Map([
     ...(before?.snapshot.diagrams ?? []).map(item => [item.id, item] as const),
     ...(after?.snapshot.diagrams ?? []).map(item => [item.id, item] as const),
@@ -245,7 +246,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
         {error && <p className="project-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {!overview && <p className="project-muted">正在读取项目工作区，或当前账号无访问权限。</p>}
-        {section === 'engineering' && <EngineeringPanel project={project} model={model} canEdit={!!grant?.canEdit} canManage={!!grant?.canManage}
+        {section === 'engineering' && <EngineeringPanel project={project} model={model} canEdit={!!grant?.canEdit} canManage={!!grant?.canManage} canReview={!!grant?.canReview} metadataToken={overview}
           baselines={overview?.baselines ?? []} onLocate={onLocate} onRefresh={onRefresh} />}
         {section === 'review' && <>
           {target ? describe(model, target) : <p className="project-muted">选中元素、关系或图表，可查看详情及复制链接。</p>}
@@ -415,7 +416,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
               if (id) void run(async () => { setDifferences(await api.diff(baseline.info.id, id)) })
             }}><option value="">发布时的对比基线</option>{overview?.baselines.filter(item => item.id !== baseline.info.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
               {grant?.canExport && <button type="button" disabled={busy} onClick={() => {
-                const snapshot = baseline.snapshot
+                const snapshot = stylePreview(baseline.snapshot, baseline.styles)
                 const baselineName = snapshot.elements.find(item => !item.ownerId)?.name ?? name
                 setReport(buildModelReportHtml({ projectName: baselineName, model: snapshot, validation: baseline.validation, template: reportTemplate,
                   elements: snapshot.elements.filter(item => !isExtensionId(item.id)), generatedAt: new Date(baseline.info.at),

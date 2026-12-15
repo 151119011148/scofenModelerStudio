@@ -52,12 +52,12 @@ export function bddFieldText(element: ModelElement, elements: ReadonlyMap<string
 }
 
 export function isBddFieldOwner(type: string): boolean {
-  return ['block', 'constraintblock', 'class', 'datatype', 'associationclass'].includes(normalizeTypeKey(type))
+  return ['block', 'constraintblock', 'class', 'datatype', 'associationclass', 'component', 'interface'].includes(normalizeTypeKey(type))
 }
 
 /** BDD 中紧贴分类器且等宽排列的属性记法，按一个带字段的图形处理。 */
 export function fieldStacks(kind: string, positions: PositionedElement[]): FieldStack[] {
-  if (kind !== 'bdd') return []
+  if (!['bdd', 'class', 'component'].includes(kind)) return []
   const fieldsByOwner = new Map<string, PositionedElement[]>()
   for (const position of positions) {
     const { type, ownerId } = position.element

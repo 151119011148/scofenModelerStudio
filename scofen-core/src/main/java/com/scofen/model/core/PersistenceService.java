@@ -29,6 +29,10 @@ public interface PersistenceService {
 
     /** 写穿一份完整快照（含最新 revision）。实现需保证幂等（同 revision 覆盖或忽略）。 */
     void save(ModelSnapshot snapshot);
+    /** Snapshot and audit must commit in one database transaction. */
+    default void save(ModelSnapshot snapshot,AuditRecord audit) {save(snapshot);}
+    default java.util.List<AuditRecord> history(String objectId,long beforeRevision,int limit) {return java.util.List.of();}
+    default java.util.List<SuspectLink> suspects() {return java.util.List.of();}
 
     /** 供 /api/health 展示当前持久化模式。 */
     default String describe() {

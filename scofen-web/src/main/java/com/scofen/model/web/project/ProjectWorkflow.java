@@ -37,8 +37,13 @@ public final class ProjectWorkflow {
     }
     public record View(String id, String name, String kind, Settings settings) {}
     public record Message(String author, String authorName, String text, String at) {}
+    public record ReviewEvent(String actor,String at,String operation,String phase,long modelRevision) {}
     public record Review(String id, ProjectAnalysis.Target target, long revision, String status,
-                         List<Message> messages, String updatedBy, String updatedAt, String assignee, String decision) {}
+                         List<Message> messages, String updatedBy, String updatedAt, String assignee, String decision,
+                         String phase,String dueDate,String priority,Long version,List<ReviewEvent> events) {
+        public Review {phase=phase==null?("resolved".equals(status)?"approve".equals(decision)?"approved":"reject".equals(decision)?"rejected":"closed":"submitted"):phase;dueDate=Objects.toString(dueDate,"");priority=Objects.toString(priority,"normal");version=version==null?0:version;events=events==null?List.of():List.copyOf(events);}
+        public Review(String id,ProjectAnalysis.Target target,long revision,String status,List<Message> messages,String updatedBy,String updatedAt,String assignee,String decision){this(id,target,revision,status,messages,updatedBy,updatedAt,assignee,decision,null,"","normal",0L,List.of());}
+    }
     public record Evidence(long revision, String requirementId, String testId, String result, String source,
                            String actor, String at) {}
     public record BaselineInfo(String id, String name, long revision, String author, String at,
@@ -98,29 +103,46 @@ public final class ProjectWorkflow {
     }
 
     synchronized Review updateReview(String project, String id, Principal principal, String operation, String text) {
+        return updateReview(project,id,principal,operation,text,-1,null);
+    }
+    synchronized Review updateReview(String project, String id, Principal principal, String operation, String text,long currentRevision,Long expectedVersion) {
         Review previous = records.find(project, REVIEW, uuid(id), Review.class)
                 .orElseThrow(() -> new ValidationException("评审批注不存在"));
+        if(expectedVersion!=null&&!expectedVersion.equals(previous.version()))throw new ValidationException("评审已有更新，请刷新后重试");
         List<Message> messages = new ArrayList<>(previous.messages());
         String status = previous.status();
         String decision = Objects.toString(previous.decision(), "");
+        String phase=previous.phase();long revision=previous.revision();
         switch (Objects.toString(operation, "")) {
             case "reply" -> messages.add(message(principal, text));
-            case "resolve" -> status = "resolved";
+            case "resolve" -> {if(previous.assignee()!=null&&!previous.assignee().isBlank())throw new ValidationException("已指派的评审请由评审人审签");status = "resolved";phase="closed";}
             case "reopen" -> {
                 status = "open";
                 decision = "";
+                phase=previous.assignee()==null||previous.assignee().isBlank()?"submitted":"assigned";
+            }
+            case "startReview", "requestChanges" -> {
+                if(!principal.username().equalsIgnoreCase(previous.assignee())||!status.equals("open"))throw new ValidationException("仅当前评审人可处理此待办");
+                phase=operation.equals("startReview")?"in-review":"changes-requested";decision=operation.equals("requestChanges")?"changes-requested":"";messages.add(message(principal,text));
+            }
+            case "resubmit" -> {
+                if(!principal.admin()&&!principal.username().equalsIgnoreCase(previous.messages().get(0).author()))throw new ValidationException("仅提交人可重新提交评审");
+                if(currentRevision<0)throw new ValidationException("请重新读取模型版本");revision=currentRevision;phase=previous.assignee()==null||previous.assignee().isBlank()?"submitted":"assigned";status="open";decision="";messages.add(message(principal,text));
             }
             case "approve", "reject" -> {
                 if (!principal.username().equalsIgnoreCase(previous.assignee()) || !"open".equals(status)) {
                     throw new ValidationException("只有当前待办的评审人可提交审签结论");
                 }
+                if(currentRevision>=0&&currentRevision!=previous.revision())throw new ValidationException("模型已变化，请提交人按最新版本重新提交评审");
                 messages.add(message(principal, text));
                 decision = operation;
                 status = "resolved";
+                phase=operation.equals("approve")?"approved":"rejected";
             }
             default -> throw new ValidationException("请选择有效的批注操作");
         }
-        Review review = new Review(id, previous.target(), previous.revision(), status, messages, principal.username(), now(), previous.assignee(), decision);
+        String at=now();var events=new ArrayList<>(previous.events());events.add(new ReviewEvent(principal.username(),at,operation,phase,revision));
+        Review review = new Review(id, previous.target(), revision, status, messages, principal.username(), at, previous.assignee(), decision,phase,previous.dueDate(),previous.priority(),previous.version()+1,events);
         records.save(project, REVIEW, id, review);
         return review;
     }
@@ -128,10 +150,19 @@ public final class ProjectWorkflow {
     synchronized Review assign(String project, String id, Principal principal, String username) {
         Review previous = records.find(project, REVIEW, uuid(id), Review.class)
                 .orElseThrow(() -> new ValidationException("评审批注不存在"));
+        var events=new ArrayList<>(previous.events());String at=now();events.add(new ReviewEvent(principal.username(),at,"assign","assigned",previous.revision()));
         var review = new Review(id, previous.target(), previous.revision(), "open", previous.messages(),
-                principal.username(), now(), username, "");
+                principal.username(), at, username, "","assigned",previous.dueDate(),previous.priority(),previous.version()+1,events);
         records.save(project, REVIEW, id, review);
         return review;
+    }
+    synchronized Review schedule(String project,String id,Principal principal,String dueDate,String priority,long version){
+        var previous=records.find(project,REVIEW,uuid(id),Review.class).orElseThrow(() -> new ValidationException("评审不存在"));
+        if(previous.version()!=version)throw new ValidationException("评审已有更新，请刷新");
+        if(dueDate==null||!dueDate.isBlank()&&!dueDate.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")||!Set.of("low","normal","high").contains(priority))throw new ValidationException("评审期限或优先级无效");
+        if(!dueDate.isBlank())try{java.time.LocalDate.parse(dueDate);}catch(java.time.DateTimeException ex){throw new ValidationException("评审期限日期无效");}
+        String at=now();var events=new ArrayList<>(previous.events());events.add(new ReviewEvent(principal.username(),at,"schedule",previous.phase(),previous.revision()));
+        var review=new Review(id,previous.target(),previous.revision(),previous.status(),previous.messages(),principal.username(),at,previous.assignee(),previous.decision(),previous.phase(),dueDate,priority,version+1,events);records.save(project,REVIEW,id,review);return review;
     }
 
     List<Review> reviews(String project) {
@@ -164,6 +195,10 @@ public final class ProjectWorkflow {
         List<BaselineInfo> baselines = baselineList(project);
         if (baselines.stream().anyMatch(item -> item.name().equalsIgnoreCase(baselineName))) {
             throw new ValidationException("基线名称已存在");
+        }
+        if(Boolean.TRUE.equals(records.find(project,"engineering-review-policy","project",Map.class).orElse(Map.of()).get("requireApproval"))){
+            var approvals=reviews(project).stream().filter(r -> r.assignee()!=null&&!r.assignee().isBlank()).toList();
+            if(approvals.isEmpty()||approvals.stream().anyMatch(r -> !"approved".equals(r.phase())||r.revision()!=model.revision()))throw new ValidationException("项目审签策略要求当前模型版本的所有已指派评审通过");
         }
         List<ValidationIssue> errors = new ValidationEngine().validateFull(model).stream()
                 .filter(issue -> issue.severity().equals(ValidationIssue.ERROR)).toList();

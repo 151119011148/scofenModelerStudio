@@ -13,7 +13,7 @@ class MetamodelRegistryTest {
     @Test
     void nineSysmlDiagramsAreAllRegistered() {
         // SysML 九图 + UML 扩展图（Profile Diagram）= 十种规范图。
-        assertThat(MetamodelRegistry.diagramCount()).isEqualTo(10);
+        assertThat(MetamodelRegistry.diagramCount()).isEqualTo(13);
         assertThat(MetamodelRegistry.diagrams()).containsExactlyInAnyOrder(DiagramKind.values());
         assertThat(DiagramKind.fromCode("seq")).isEqualTo(DiagramKind.SEQ);
         assertThat(DiagramKind.fromCode("profile")).isEqualTo(DiagramKind.PROFILE);
@@ -45,7 +45,7 @@ class MetamodelRegistryTest {
             assertThat(spec.relationships()).as("%s relationships", kind).isNotEmpty();
             assertThat(spec.validationGroup()).as("%s validation group", kind).isNotBlank();
         }
-        assertThat(MetamodelRegistry.validationGroups()).hasSize(9);
+        assertThat(MetamodelRegistry.validationGroups()).contains("uml-class", "uml-component", "uml-deployment").hasSize(12);
     }
 
     @Test

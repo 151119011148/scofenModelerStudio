@@ -7,7 +7,7 @@ import java.util.*;
 final class ProjectConfigurationSnapshot {
     static final List<String> KINDS = List.of("view", "validation-suite", ProjectQueries.QUERY, ProjectQueries.COLLECTION,
             ProjectChecks.RULE, ProjectChecks.SUPPRESSION, ProjectChecks.METRIC, "engineering-style", "engineering-options",
-            "engineering-numbering", "engineering-template", "engineering-macro", "engineering-profile");
+            "engineering-numbering", "engineering-default", "engineering-macro", "engineering-profile", "library-reference", "engineering-report", "engineering-review-policy");
     private static final ObjectMapper JSON = new ObjectMapper();
     static Map<String, Object> capture(ProjectRecords records, String project) {
         Map<String, Object> result = new LinkedHashMap<>();

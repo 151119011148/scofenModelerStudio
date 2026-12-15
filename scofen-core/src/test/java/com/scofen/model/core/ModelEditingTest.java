@@ -179,7 +179,7 @@ class ModelEditingTest {
                 .hasMessageContaining("not allowed on");
 
         cmd("CREATE_RELATIONSHIP", Map.of(
-                "id", "r-ok", "type", "generalization", "sourceId", "pkg", "targetId", "blk",
+                "id", "r-ok", "type", "dependency", "sourceId", "pkg", "targetId", "blk",
                 "diagramId", "d-bdd"));
         assertThat(executor.snapshot().relationships()).hasSize(1);
     }

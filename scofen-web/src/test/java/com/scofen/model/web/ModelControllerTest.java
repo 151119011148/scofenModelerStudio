@@ -116,7 +116,7 @@ class ModelControllerTest {
         assertThat(diagrams).extracting(item -> item.get("layout"))
                 .contains(MetamodelRegistry.LAYOUT_SEQUENCE);
         assertThat(diagrams).extracting(item -> item.get("code"))
-                .containsExactlyInAnyOrder("pkg", "req", "bdd", "ibd", "par", "act", "seq", "stm", "uc", "profile");
+                .containsExactlyInAnyOrder("pkg", "req", "bdd", "ibd", "par", "act", "seq", "stm", "uc", "profile", "class", "component", "deployment");
 
         Map<String, Object> req = diagrams.stream()
                 .filter(item -> "req".equals(item.get("code"))).findFirst().orElseThrow();

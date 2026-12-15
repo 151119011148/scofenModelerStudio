@@ -1,6 +1,8 @@
 package com.scofen.model.web.persistence;
 
 import com.scofen.model.core.PersistenceService;
+import com.scofen.model.core.AuditRecord;
+import com.scofen.model.core.SuspectLink;
 import com.scofen.model.core.SnapshotCodec;
 import com.scofen.model.metamodel.ModelSnapshot;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,6 +32,7 @@ public class MysqlPersistenceService implements PersistenceService {
     private final String projectId;
     private final int retention;
     private final TransactionTemplate transaction;
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON=new com.fasterxml.jackson.databind.ObjectMapper();
 
     public MysqlPersistenceService(JdbcTemplate jdbcTemplate, String projectId, int retention) {
         this.jdbc = jdbcTemplate;
@@ -81,6 +84,21 @@ public class MysqlPersistenceService implements PersistenceService {
         String json = SnapshotCodec.toJson(snapshot);
         transaction.executeWithoutResult(status -> writeSnapshot(snapshot, json));
     }
+    @Override public void save(ModelSnapshot snapshot,AuditRecord audit) {
+        ensureSchema();String json=SnapshotCodec.toJson(snapshot);String payload;
+        try{payload=JSON.writeValueAsString(audit);}catch(java.io.IOException ex){throw new IllegalStateException("审计序列化失败",ex);}
+        String entry=String.format(java.util.Locale.ROOT,"%020d",audit.revision());
+        transaction.executeWithoutResult(status -> {
+            writeSnapshot(snapshot,json);jdbc.update("INSERT INTO scofen_project_record(project_id,kind,record_id,payload) VALUES (?,'model-audit',?,?)",projectId,entry,payload);
+            for(var link:audit.suspects())try{jdbc.update("INSERT INTO scofen_project_record(project_id,kind,record_id,payload) VALUES (?,'model-suspect',?,?) AS incoming ON DUPLICATE KEY UPDATE payload=incoming.payload",projectId,link.id(),JSON.writeValueAsString(link));}catch(java.io.IOException ex){throw new IllegalStateException("复核记录序列化失败",ex);}
+        });
+    }
+    @Override public List<AuditRecord> history(String objectId,long beforeRevision,int limit) {
+        ensureSchema();String id=java.util.Objects.toString(objectId,"");
+        return jdbc.query("SELECT payload FROM scofen_project_record WHERE project_id=? AND kind='model-audit' AND record_id<? AND (?='' OR JSON_CONTAINS(JSON_EXTRACT(payload,'$.affectedIds'),JSON_QUOTE(?))) ORDER BY record_id DESC LIMIT ?",
+                (row,index) -> {try{return JSON.readValue(row.getString(1),AuditRecord.class);}catch(java.io.IOException ex){throw new IllegalStateException("审计读取失败",ex);}},projectId,String.format(java.util.Locale.ROOT,"%020d",beforeRevision),id,id,limit);
+    }
+    @Override public List<SuspectLink> suspects(){ensureSchema();return jdbc.query("SELECT payload FROM scofen_project_record WHERE project_id=? AND kind='model-suspect'",(row,index) -> {try{return JSON.readValue(row.getString(1),SuspectLink.class);}catch(java.io.IOException ex){throw new IllegalStateException("复核记录读取失败",ex);}},projectId);}
 
     private void writeSnapshot(ModelSnapshot snapshot, String json) {
         // 项目行可能尚未建立（目录尚未落库），用 GREATEST 保证 revision 单调不回退。

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { ContainmentSpec, ElementTypeInfo, ModelElement, Relationship, RelationshipTypeInfo, ValidationReport } from './types'
+import type { ContainmentSpec, ElementTypeInfo, ModelElement, Relationship, RelationshipTypeInfo, ValidationReport, StyleMap } from './types'
 import type { MatrixLink, SavedView, ViewSettings } from './projectWorkflow'
 import { svgUrl } from './iconAssets'
 import { TypeIcon } from './icons'
@@ -42,6 +42,7 @@ export interface TableViewProps {
   canExport: boolean
   canDelete: boolean
   typeInfo: Map<string, ElementTypeInfo>
+  sharedStyles?: Record<string, StyleMap>
   savedViews: SavedView[]
   revision: number
   onRefresh: () => Promise<unknown>
@@ -113,7 +114,7 @@ function exportCsv(rows: string[][], filename: string) {
 }
 
 export default function TableView(props: TableViewProps) {
-  const { view, elements: sourceElements, relationships, relations, containment, validation, projectRootId, selectedId, busy, canEdit,
+  const { view, elements: sourceElements, relationships, relations, containment, validation, projectRootId, selectedId, busy, canEdit: allowedEdit,
     canExport, canImport, canDelete, typeInfo, savedViews, onSelectElement, onReferenceContextMenu, onRename, onDocumentation,
     onProperty, onOpenCreate, onCreateQuickElement, onMatrix } = props
   const [settings, setSettings] = useState(() => defaultSettings(view))
@@ -126,6 +127,7 @@ export default function TableView(props: TableViewProps) {
   const [matrixPage, setMatrixPage] = useState({ row: 0, column: 0 })
   const [queries, setQueries] = useState<QueryCatalog>({ queries: [], collections: [] })
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null)
+  const [queryResultKey, setQueryResultKey] = useState('')
   const [queryError, setQueryError] = useState('')
   const project = getProjectId()
   const queryApi = useMemo(() => engineeringApi(project), [project])
@@ -133,18 +135,20 @@ export default function TableView(props: TableViewProps) {
     void queryApi.get<QueryCatalog>('queries').then(value => { if (active) setQueries(value) })
       .catch(reason => { if (active) setQueryError(String(reason)) })
     return () => { active = false }
-  }, [queryApi])
-  useEffect(() => { let active = true; setQueryResult(null); setQueryError('')
+  }, [queryApi, savedViews])
+  useEffect(() => { let active = true; setQueryError('')
     if (settings.queryId) {
       const [kind, id] = settings.queryId.split(':')
       const fetchResult = kind === 'c'
         ? queryApi.get<{ result: QueryResult }>(`collections/${encodeURIComponent(id)}/members?limit=20000`).then(value => value.result)
         : queryApi.get<QueryResult>(`queries/${encodeURIComponent(id)}/result?limit=20000`)
-      void fetchResult.then(value => { if (active) setQueryResult(value) }).catch(reason => { if (active) setQueryError(String(reason)) })
+      void fetchResult.then(value => { if (active) { setQueryResult(value); setQueryResultKey(settings.queryId ?? '') } }).catch(reason => { if (active) setQueryError(String(reason)) })
     }
     return () => { active = false }
-  }, [queryApi, settings.queryId, sourceElements, relationships])
-  const queryIds = useMemo(() => new Set(queryResult?.ids ?? []), [queryResult])
+  }, [queryApi, settings.queryId, props.revision, queries])
+  const queryReady = !settings.queryId || queryResultKey === settings.queryId && queryResult?.revision === props.revision && !queryError
+  const canEdit = allowedEdit && queryReady
+  const queryIds = useMemo(() => new Set(queryResultKey === settings.queryId ? queryResult?.ids ?? [] : []), [queryResult, queryResultKey, settings.queryId])
   const elements = settings.queryId ? sourceElements.filter(element => queryIds.has(element.id)) : sourceElements
   const set = (values: Partial<ViewSettings>) => {
     setSettings(previous => ({ ...previous, ...values }))
@@ -223,7 +227,7 @@ export default function TableView(props: TableViewProps) {
       {queries.queries.map(item => <option key={'q:' + item.id} value={'q:' + item.id}>查询 · {item.name}</option>)}
       {queries.collections.map(item => <option key={'c:' + item.id} value={'c:' + item.id}>智能包 · {item.name}</option>)}
     </select>
-    {settings.queryId && !queryResult && !queryError && <span role="status">正在计算模型查询…</span>}
+    {settings.queryId && !queryReady && !queryError && <span role="status" data-query-pending="true">正在计算模型查询…</span>}
     {queryResult?.truncated && <span role="status">查询结果超过返回上限，请缩小范围</span>}
     {queryError && <span role="alert" className="project-error">{queryError}</span>}
     <input className="vt-search" aria-label="筛选模型对象" placeholder={t('搜索名称 / 类型…')} value={query} onChange={event => set({ query: event.target.value })} />
@@ -326,6 +330,7 @@ export default function TableView(props: TableViewProps) {
             element.documentation, String(Object.keys(element.taggedValues ?? {}).length)])], 'generic-table.csv')}>{t('导出 CSV')}</button>}
         <span className="vt-count">{rows.length} 行</span></>)}
       <PropertySheet rows={rows} allElements={sourceElements} revision={props.revision} columns={settings.columns}
+        sharedStyles={props.sharedStyles}
         onColumns={columns => set({ columns })} canEdit={canEdit && !busy} onRefresh={props.onRefresh} />
     </section>
   }

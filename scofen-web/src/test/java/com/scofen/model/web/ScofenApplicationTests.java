@@ -28,7 +28,7 @@ class ScofenApplicationTests {
         ModelSnapshot snapshot = executor.snapshot();
         assertThat(snapshot.diagrams()).hasSize(DiagramKind.values().length);
         // 29 个示例元素（含扩展图的剖面 / 元类 / 构造型 / 标签定义）（含序列图里被创建/销毁的生命线与组合片段示例）+ 通用扩展包（SysML / UML 的元类与构造型）
-        assertThat(snapshot.elements()).hasSize(29 + ExtensionLibrary.size());
+        assertThat(snapshot.elements()).hasSize(41 + ExtensionLibrary.size());
         assertThat(snapshot.elements()).extracting(ModelElement::id)
                 .contains("model-root", "pkg-1", "pkg-ctrl", "e-vcu", "part-vcu", "r-range", "life-user",
                         ExtensionLibrary.SYSML_PROFILE_ID, ExtensionLibrary.UML_PROFILE_ID)

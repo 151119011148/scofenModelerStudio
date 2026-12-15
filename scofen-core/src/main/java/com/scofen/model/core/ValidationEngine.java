@@ -913,7 +913,7 @@ public final class ValidationEngine {
      * 与 TestCase.verifies 两种等价建模，任一成立即视为已覆盖。</p>
      */
     public List<ValidationIssue> validateFull(ModelSnapshot snapshot) {
-        List<ValidationIssue> issues = new ArrayList<>();
+        List<ValidationIssue> issues = new ArrayList<>(new SemanticModel(snapshot).issues());
         Set<String> extensionIds = ExtensionLibrary.subtreeIds(snapshot.elements());
 
         Map<String, ModelElement> elementById = new LinkedHashMap<>();

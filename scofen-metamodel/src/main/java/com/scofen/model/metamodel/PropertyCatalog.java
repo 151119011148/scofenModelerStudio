@@ -1215,6 +1215,7 @@ public final class PropertyCatalog {
         relationChain(RelationshipType.GENERALIZATION, UmlMetaclass.GENERALIZATION, UmlMetaclass.NAMED_ELEMENT);
         relationChain(RelationshipType.ASSOCIATION, UmlMetaclass.ASSOCIATION, UmlMetaclass.NAMED_ELEMENT);
         relationChain(RelationshipType.DEPENDENCY, UmlMetaclass.DEPENDENCY, UmlMetaclass.NAMED_ELEMENT);
+        relationChain(RelationshipType.DEPLOYMENT, UmlMetaclass.DEPLOYMENT, UmlMetaclass.DEPENDENCY, UmlMetaclass.NAMED_ELEMENT);
         relationChain(RelationshipType.SATISFY, UmlMetaclass.DEPENDENCY, UmlMetaclass.NAMED_ELEMENT);
         relationChain(RelationshipType.VERIFY, UmlMetaclass.DEPENDENCY, UmlMetaclass.NAMED_ELEMENT);
         relationChain(RelationshipType.REFINE, UmlMetaclass.DEPENDENCY, UmlMetaclass.NAMED_ELEMENT);

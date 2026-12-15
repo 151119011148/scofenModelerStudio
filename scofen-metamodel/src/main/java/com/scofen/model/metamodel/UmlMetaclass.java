@@ -69,7 +69,7 @@ public enum UmlMetaclass {
     INFORMATION_FLOW("InformationFlow", "信息流", "UML 2.5.1 §9.9",
             DIRECTED_RELATIONSHIP, PACKAGEABLE_ELEMENT),
     COMPONENT("Component", "组件", "UML 2.5.1 §11.6", CLASS),
-    NODE("Node", "节点", "UML 2.5.1 §19.4", CLASS),
+    NODE("Node", "节点", "UML 2.5.1 §19.4", CLASS, DEPLOYMENT_TARGET),
     ARTIFACT("Artifact", "工件", "UML 2.5.1 §19.4", CLASSIFIER, DEPLOYMENT_TARGET),
     PACKAGE("Package", "包", "UML 2.5.1 §12.2", NAMESPACE, PACKAGEABLE_ELEMENT, TEMPLATEABLE_ELEMENT),
     MODEL("Model", "模型", "UML 2.5.1 §12.2", PACKAGE),

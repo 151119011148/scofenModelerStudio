@@ -3,7 +3,7 @@ import type { ClipboardEvent, KeyboardEvent } from 'react'
 import { engineeringApi, getModel, getProjectId, getProperties } from './api'
 import { requestId } from './projectWorkflow'
 import type { Difference } from './projectWorkflow'
-import type { ModelElement, PropertyCatalogInfo } from './types'
+import type { ModelElement, PropertyCatalogInfo, StyleMap } from './types'
 import { formatTsv, parseTsv, propertySpec, rectangleEdits, sheetValue, type PropertyCell, type SheetColumn } from './modelSheet'
 
 type Point = { row: number; column: number }
@@ -12,9 +12,10 @@ const DEFAULT_COLUMNS = ['name', '$type', '$ownerId', 'documentation']
 const text = (value: unknown) => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 const norm = (value: string) => value.replace(/_/g, '').toLowerCase()
 
-export function PropertySheet({ rows, allElements, revision, columns: chosen, onColumns, canEdit, onRefresh }: {
+export function PropertySheet({ rows, allElements, revision, columns: chosen, onColumns, canEdit, onRefresh, sharedStyles }: {
   rows: ModelElement[]; allElements: ModelElement[]; revision: number; columns: string[]; onColumns: (keys: string[]) => void
   canEdit: boolean; onRefresh: () => Promise<unknown>
+  sharedStyles?: Record<string, StyleMap>
 }) {
   const project = getProjectId()
   const api = useMemo(() => engineeringApi(project), [project])
@@ -116,7 +117,8 @@ export function PropertySheet({ rows, allElements, revision, columns: chosen, on
     {error && <p role="alert" className="project-error">{error}</p>}
     <div className="tv-scroll property-sheet" role="grid" aria-label="模型属性表" tabIndex={0} ref={grid} onKeyDown={keyboard} onPaste={paste} onCopy={copy}>
       <table className="v-table"><thead><tr><th>行</th>{columns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead>
-        <tbody>{displayed.map((element, row) => <tr key={element.id} data-element-id={element.id}><th>{currentPage * limit + row + 1}</th>
+        <tbody>{displayed.map((element, row) => <tr key={element.id} data-element-id={element.id}
+          style={{ background: sharedStyles?.[element.id]?.fill, color: sharedStyles?.[element.id]?.fontColor }}><th>{currentPage * limit + row + 1}</th>
           {columns.map((column, c) => {
             const spec = propertySpec(catalog, element, column.key)
             const readonly = column.readonly || !spec?.editable || element.id.startsWith('ext-')
