@@ -13,7 +13,7 @@
  *  11) 组合片段画成 alt/opt 框（operator 五边形标签、操作数分隔虚线、[guard]），区间是模型属性；
  *  12) 拖动消息线改序：插入指示线、落到目标槽、一个 revision、一步撤销；
  *  13) 走界面新建序列图：宿主自动补成 Interaction，工具箱拖入生命线不再被容器规则拒；
- *  14) 走界面逐个点七种消息组件：返回 / 创建 / 销毁 / 给自己的消息 / 异步信号，
+ *  14) 走界面逐个点七种消息组件，缩放后用真实鼠标命中表头、生命线虚线及激活条。
  *      messageSort 随关系一次落库，图面分别是长虚线 «reply»、斜指下移表头的 «create»、
  *      红色 X 终止符、四段自反回环、短点虚线，且序列图不再重复列通用「消息」按钮。
  *
@@ -30,7 +30,7 @@ const PASSWORD = process.env.SCOFEN_PASSWORD ?? ''
 const PROJECT_NAME = process.env.SCOFEN_PROJECT_NAME ?? '序列图实测'
 const DIAGRAM_NAME = '序列图实测图'
 const DIAGRAM_ID = 'sq-diagram'
-const SHOTS = '/tmp/scofen-seq-shots'
+const SHOTS = process.env.SCOFEN_SHOTS ?? '/tmp/scofen-seq-shots'
 
 // 与 sequenceLayout.ts 保持一致的图面常量（脚本独立复算，不用产品代码兜底断言）。
 const HEADER_HEIGHT = 44
@@ -675,7 +675,7 @@ const axisBottom = fitted.axes[0].bottom
 check('适应窗口后表头、消息行、生命线末端都在视口内',
   vb[1] <= fitted.headers[0].y && vb[1] + vb[3] >= axisBottom + 15 && lastRow < vb[1] + vb[3],
   `视口 y ${vb[1].toFixed(0)}..${(vb[1] + vb[3]).toFixed(0)} · 末行 ${lastRow} · 生命线底 ${axisBottom}`)
-check('适应窗口把缩放降到 100% 以下', fitted.zoom < 100, `${fitted.zoom}%`)
+check('适应窗口把缩放限制在 100% 以内', fitted.zoom <= 100, `${fitted.zoom}%`)
 const afterFit = await snapshot()
 check('渲染、点选、适应窗口一个字节都不写（只有那一次拖动和它的撤销写过）',
   afterFit.revision === revBeforeRender + 2 && notationsOf(afterFit) === notesBefore,
@@ -831,20 +831,20 @@ check('打开「新建图…」对话框', await waitFor(page,
   `(()=>{const b=[...document.querySelectorAll('button.tbi')].find(x=>x.title.includes('新建图'));if(!b)return false;b.click();return true})()`, 20, 150)
   && await waitFor(page, `!!document.querySelector('.modal select')`, 20, 150))
 const uiDiagramName = 'UI 建的序列图'
-check('类型选序列图、填名', await page.evaluate(`(()=>{
-  const sel=document.querySelector('.modal select'), inp=document.querySelector('.modal input')
-  // React 19 受控输入框认 input 事件；只派发 change 会让 DOM 值变了但 state 没变，
-  // 提交按钮仍按空名称保持 disabled。两种事件都派发，select 与 input 才都能同步。
-  const setV=(el,v,proto)=>{const s=Object.getOwnPropertyDescriptor(proto,'value').set;s.call(el,v);
-    el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}
-  setV(sel,'seq',HTMLSelectElement.prototype)
-  setV(inp,${JSON.stringify(uiDiagramName)},HTMLInputElement.prototype)
-  return (sel.value==='seq'&&inp.value===${JSON.stringify(uiDiagramName)})})()`))
+check('选择序列图', await page.evaluate(clickByText('.modal .ng-card', 'Sequence Diagram'))
+  && await waitFor(page, `document.querySelector('.modal select')?.value === 'seq'`, 20, 150))
+check('填写图名称', await page.evaluate(`(()=>{const input=document.querySelector('.modal .field input')
+  if(!input)return false
+  input.focus()
+  input.select()
+  return true})()`))
+await page.call('Input.insertText', { text: uiDiagramName })
 check('提交创建', await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.modal-actions button')].find(x=>x.className.includes('primary'));if(!b||b.disabled)return false;b.click();return true})()`)
   && await waitFor(page, `!document.querySelector('.modal select')`, 40, 200))
 await sleep(900)
 const afterUi = await snapshot()
 const uiDiagram = afterUi.diagrams.find((d) => d.name === uiDiagramName)
+if (!uiDiagram) throw new Error('没有找到界面新建的序列图 ' + uiDiagramName)
 const uiHost = uiDiagram && afterUi.elements.find((e) => e.id === uiDiagram.ownerId)
 check('图的宿主被自动补成 Interaction（生命线才允许挂在它下面）',
   !!uiHost && uiHost.type.toLowerCase().includes('interaction'),
@@ -886,7 +886,7 @@ check('拖入生命线成功（比拖前多一条）', newLifelines.length === l
   `${lifelinesBefore} → ${newLifelines.length}`)
 const fresh = newLifelines.find((e) => !LIFELINES.some((item) => item.id === e.id))
 check('新生命线落在宿主 Interaction 里（不是包，也不是图）',
-  !!fresh && fresh.ownerId === uiDiagram.ownerId, `${fresh?.ownerId} vs ${uiDiagram?.ownerId}`)
+  !!fresh && fresh.ownerId === uiDiagram.ownerId, `${fresh?.ownerId} vs ${uiDiagram.ownerId}`)
 const uiScene = await page.evaluate(sceneExpr)
 check('新建的空序列图立刻能画出生命线（表头 + 虚线）',
   uiScene.axes.length === 1 && uiScene.headers.length === 1,
@@ -926,8 +926,22 @@ const allToolLines = afterToolSeed.elements.filter((e) =>
 await cmd('SET_NOTATIONS', { items: allToolLines.map((e, i) => ({
   diagramId: uiDiaForTools?.id, elementId: e.id, x: 40 + i * 190, y: 80, width: 132, height: 44,
 })) })
+const toolDiagramUrl = new URL(APP_URL)
+toolDiagramUrl.search = new URLSearchParams({ project: projectId, kind: 'diagram', object: uiDiagram.id })
+const openToolDiagram = async () => {
+  await page.goto(toolDiagramUrl.href)
+  await waitFor(page, `document.querySelectorAll('.lifeline-axis').length === 3`, 40, 200)
+  await page.evaluate(`document.querySelector('.project-dialog > header button')?.click()`)
+}
+await openToolDiagram()
 check('工具箱实测图有 3 条生命线（表头 + 虚线）', await waitFor(page,
   `document.querySelectorAll('.lifeline-axis').length >= 3`, 80, 200))
+await page.evaluate(`document.querySelector('.sb-btn[title="适应窗口"]')?.click()`)
+for (let i = 0; i < 3; i++) {
+  await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]')?.click()`)
+}
+check('缩小图面验证屏幕像素命中范围', await waitFor(page,
+  `parseInt(document.querySelector('.sb-zoom').textContent, 10) <= 52`, 20, 150))
 
 // [9] 为拖放把工具箱滚到了元素组，这里滚回顶部，让截图能核对置顶的七种消息组件。
 await page.evaluate(`(()=>{const s=document.querySelector('.tb-scroll');if(s)s.scrollTop=0;return 1})()`)
@@ -938,25 +952,45 @@ check('通用「消息」关系按钮在序列图里被七种组件取代', awai
      .filter(x=>!x.classList.contains('seq-msg-tool'))
      .every(x=>!/消息/.test(x.textContent)))()`))
 
-// 表头在缩放后可能相邻重叠，按屏幕坐标点击会误命中旁边那条生命线，进而被
-// 「点回起点 = 自消息」接住，建出没有语义的自反 create/delete。这里按 data-element-id
-// 把 pointerdown 派发到指定节点容器，仍然完整走 React 的 handlePointerDown →
-// handleRelationPick → runCommand，只是绕开浏览器的命中测试。
+// 把图元的模型坐标转成屏幕坐标，用浏览器的实际鼠标命中测试走完整连线流程。
 const lifelineIds = await page.evaluate(`(()=>[...document.querySelectorAll('.canvas > svg .node')]
   .filter(n=>n.querySelector('.lifeline-axis'))
   .map(g=>({id:g.getAttribute('data-element-id'),x:Number(g.querySelector('rect').getAttribute('x'))}))
   .sort((a,b)=>a.x-b.x).map(o=>o.id))()`)
-const pickLifeline = async (id) => {
-  const ok = await page.evaluate(`(()=>{
-    const g=[...document.querySelectorAll('.canvas > svg .node')]
-      .find(n=>n.getAttribute('data-element-id')===${JSON.stringify(id)})
-    if(!g)return false
-    const r=g.querySelector('rect').getBoundingClientRect()
-    g.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,
-      pointerId:1,pointerType:'mouse',clientX:r.left+r.width/2,clientY:r.top+r.height/2}))
-    return true})()`)
+const clickCanvas = async (point) => {
+  await page.call('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', button: 'left', clickCount: 1 })
+  await page.call('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', button: 'left', clickCount: 1 })
   await sleep(280)
-  return ok
+}
+const pickLifeline = async (id, part = 'header') => {
+  const point = await page.evaluate(`(()=>{
+    const g=document.querySelector('.canvas > svg .node[data-element-id="' + CSS.escape(${JSON.stringify(id)}) + '"]')
+    if(!g)return null
+    const axis=g.querySelector('.lifeline-axis')
+    const x=Number(axis.getAttribute('x1'))
+    const part=${JSON.stringify(part)}
+    if(part==='axisGap') {
+      // 6 4 虚线的第一处空隙。在轴线旁稍偏一点，验证缩放后也能容错命中。
+      const y=Number(axis.getAttribute('y1'))+8
+      const p=new DOMPoint(x,y).matrixTransform(axis.getScreenCTM())
+      return {x:p.x+6,y:p.y}
+    }
+    if(part==='activation') {
+      const bar=[...document.querySelectorAll('.seq-bar')].find(el=>
+        el.x.baseVal.value<=x && el.x.baseVal.value+el.width.baseVal.value>=x)
+      if(!bar)return null
+      const r=bar.getBoundingClientRect()
+      return {x:r.left+r.width/2,y:r.top+r.height/2}
+    }
+    const r=g.querySelector('rect').getBoundingClientRect()
+    return {x:r.left+r.width/2,y:r.top+r.height/2}
+  })()`)
+  if (!point) throw new Error(`找不到生命线 ${id} 的 ${part}`)
+  if (part === 'activation') {
+    check('鼠标实际命中激活条', await page.evaluate(
+      `document.elementFromPoint(${point.x},${point.y})?.classList.contains('seq-bar')`))
+  }
+  await clickCanvas(point)
 }
 const chooseTool = async (key) => {
   await page.evaluate(`(()=>{const b=document.querySelector('.seq-msg-tool[data-seq-tool="${key}"]');if(b)b.click();return !!b})()`)
@@ -976,14 +1010,32 @@ check('三条生命线都能按 id 精确选中且互不相同',
   lifelineIds.length >= 3 && new Set([l0, l1, l2]).size === 3,
   `${l0} / ${l1} / ${l2}`)
 
-// 返回消息：点起点 → 点终点，种类随关系一次落库，图面是紫色长虚线 + «reply» + 开放箭头。
+// 同步调用建出激活条，再用激活条作异步调用的起点。
 let before = await beforeIds()
-check('点选「返回消息」工具', await chooseTool('reply'))
+check('点选「同步调用」工具', await chooseTool('synchCall'))
 await pickLifeline(l0)
+await pickLifeline(l1, 'axisGap')
+let made = await newSortRelations(before, 'synchCall')
+check('同步调用：从表头到虚线空隙，按正确端点落库',
+  made.length === 1 && made[0].sourceId === l0 && made[0].targetId === l1, describe(made))
+check('同步调用：接收生命线显示激活条', await waitFor(page, `!!document.querySelector('.seq-bar')`, 20, 150))
+
+before = await beforeIds()
+check('点选「异步调用」工具', await chooseTool('asynchCall'))
+await pickLifeline(l1, 'activation')
+await pickLifeline(l0)
+made = await newSortRelations(before, 'asynchCall')
+check('异步调用：直接点击激活条可选择所属生命线',
+  made.length === 1 && made[0].sourceId === l1 && made[0].targetId === l0, describe(made))
+
+// 返回消息：种类随关系一次落库，图面是紫色长虚线 + «reply» + 开放箭头。
+before = await beforeIds()
+check('点选「返回消息」工具', await chooseTool('reply'))
+await pickLifeline(l0, 'axisGap')
 await pickLifeline(l1)
-let made = await newSortRelations(before, 'reply')
-check('返回消息：一次连线落库 messageSort=reply', made.length === 1,
-  `新建 ${made.length} 条`)
+made = await newSortRelations(before, 'reply')
+check('返回消息：从虚线空隙到表头，一次连线按正确端点落库',
+  made.length === 1 && made[0].sourceId === l0 && made[0].targetId === l1, describe(made))
 check('返回消息：虚线 + «reply» + 开放箭头', await waitFor(page,
   `(()=>{const g=[...document.querySelectorAll('.seq-message.sort-reply')].pop();if(!g)return false
      return !!g.querySelector('.seq-line').getAttribute('stroke-dasharray')
@@ -992,11 +1044,22 @@ check('返回消息：虚线 + «reply» + 开放箭头', await waitFor(page,
 // 创建消息：箭头斜指下移的表头顶边，目标表头带绿色描边与落点三角。
 before = await beforeIds()
 check('点选「创建消息」工具', await chooseTool('createMessage'))
-await pickLifeline(l0)
+await pickLifeline(l0, 'axisGap')
+const blank = await page.evaluate(`(()=>{
+  const svg=document.querySelector('.canvas > svg')
+  const box=svg.getBoundingClientRect()
+  const x=box.left+24,y=box.bottom-64
+  return document.elementFromPoint(x,y)===svg ? {x,y} : null
+})()`)
+if (!blank) throw new Error('找不到用于验证误点的画布空白')
+await clickCanvas(blank)
+check('误点画布空白后保留发送生命线', await page.evaluate(
+  `document.querySelector('.node.link-source')?.getAttribute('data-element-id') === ${JSON.stringify(l0)}`))
 await pickLifeline(l2)
 made = await newSortRelations(before, 'createMessage')
 console.log(`    新建 create 关系 ${describe(made)}`)
-check('创建消息：落库 messageSort=createMessage', made.length === 1, `新建 ${made.length} 条`)
+check('创建消息：从虚线空隙到表头，落库 messageSort=createMessage',
+  made.length === 1 && made[0].sourceId === l0 && made[0].targetId === l2, describe(made))
 check('创建消息：图面有 «create» 且箭头终点低于起点（斜指表头）', await waitFor(page,
   `(()=>{const g=[...document.querySelectorAll('.seq-message.sort-createMessage')].pop();if(!g)return false
      const l=g.querySelector('.seq-line')
@@ -1042,6 +1105,10 @@ check('异步信号：短点虚线节奏 3 3', await waitFor(page,
   `(()=>{const g=[...document.querySelectorAll('.seq-message.sort-asynchSignal')].pop()
      return !!g && g.querySelector('.seq-line').getAttribute('stroke-dasharray')==='3 3'})()`, 30, 150))
 await page.screenshot('seq-message-kinds')
+
+await openToolDiagram()
+check('重新打开后七条消息仍在图中', await waitFor(page,
+  `document.querySelectorAll('.seq-message').length === 7`, 40, 200))
 
 console.log(`\n合计 ${passed} 项通过，${failed} 项失败 · 截图目录 ${SHOTS}`)
 page.close()

@@ -2665,10 +2665,6 @@ body.col-resizing * { cursor: col-resize !important; }
   font-weight: 600;
   fill: #4a5568;
 }
-.seq-bar {
-  pointer-events: none;
-}
-
 /* 序列图组合片段与拖动改序指示 */
 .seq-fragment-label {
   font-size: 11px;

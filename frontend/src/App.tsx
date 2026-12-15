@@ -2103,6 +2103,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [model.diagrams, activeDiagramId],
   )
   const activeDiagramKind = activeDiagramObj?.kind ?? ''
+  const pickingSequenceEndpoint = activeDiagramKind === 'seq' && relationTool === 'message'
   /** 规范九图 + 用户自定义图类型，统一成 spec 列表供工具箱 / 新建图对话框消费。 */
   const allSpecs = useMemo<DiagramSpec[]>(
     () => [...specs, ...(customization?.diagramTypes ?? [])],
@@ -6211,7 +6212,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const handlePointerDown = (
-    event: ReactPointerEvent<SVGGElement>,
+    event: ReactPointerEvent<SVGElement>,
     element: ModelElement,
     x: number,
     y: number,
@@ -6440,7 +6441,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const onFrame = event.target instanceof Element && event.target.hasAttribute('data-frame-pan')
     if (event.button === 0 && onBackground && event.pointerType !== 'touch' && !presentation) {
       if (relationTool) {
-        setRelationSource(null)
+        if (!pickingSequenceEndpoint) setRelationSource(null)
         return
       }
       if (legendMatches) return
@@ -7899,11 +7900,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     && style.swimlaneAxis !== 'column' && !activityLanes.some(lane => lane.element.id === element.ownerId))
   const renderNode = useCallback<CanvasNodeRenderer>((position, selected, multiSelected, isLinkSource, dragging, namePlacement) =>
     renderDiagramNode(position, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, swimlaneLayout: laneLayout, sharedStyles: projectStyles.nodes }, namePlacement, {
-      selected, multiSelected, isLinkSource, dragging,
+      selected, multiSelected, isLinkSource, pickingSequenceEndpoint, dragging,
       onDown: (event, element, x, y) => nodeActions.current.handlePointerDown(event, element, x, y),
       onMenu: (event, id) => nodeActions.current.openMenu(event, { kind: 'element', id }),
     }),
-  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale, laneLayout, projectStyles])
+  [codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, locale, laneLayout, projectStyles, pickingSequenceEndpoint])
 
   /**
    * 序列图的一条消息：水平箭头落在自己的时间槽上，标签压在线上方（带时间轴序号）。
@@ -8298,24 +8299,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     )
   }
 
-  /**
-   * 序列图的激活条：跨行的一段，统一画在生命线之上、消息之下。
-   * 条本身不吃指针——点它应该等于点它下面的生命线或消息，所以 pointerEvents 关掉。
-   */
-  const renderSeqActivation = (activation: SeqActivation): ReactNode => (
-    <rect
-      key={`act-${activation.lifelineId}-${activation.y}-${activation.depth}`}
-      className="seq-bar"
-      x={activation.x}
-      y={activation.y}
-      width={activation.width}
-      height={activation.height}
-      fill="#f4f8fd"
-      stroke="#9db8d9"
-      strokeWidth={1}
-      pointerEvents="none"
-    />
-  )
+  const renderSeqActivation = (activation: SeqActivation): ReactNode => {
+    const lifeline = pickingSequenceEndpoint ? seqLifelineById.get(activation.lifelineId) : undefined
+    return (
+      <rect
+        key={`act-${activation.lifelineId}-${activation.y}-${activation.depth}`}
+        className="seq-bar"
+        x={activation.x}
+        y={activation.y}
+        width={activation.width}
+        height={activation.height}
+        fill="#f4f8fd"
+        stroke="#9db8d9"
+        strokeWidth={1}
+        pointerEvents={lifeline ? 'all' : 'none'}
+        onPointerDown={lifeline ? event => handlePointerDown(event, lifeline.element, lifeline.x, lifeline.y) : undefined}
+      />
+    )
+  }
 
   const pickSequenceShape = (event: ReactPointerEvent<SVGPathElement>, id: string) => {
     if (event.button !== 0) return
@@ -10052,7 +10053,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                             type="button"
                             data-seq-tool={tool.key}
                             className={`tb-item relation seq-msg-tool ${relationTool === 'message' && seqMessageTool === tool.key ? 'tool-active' : ''}`}
-                            disabled={busy}
+                            disabled={busy || !canEditCanvas}
                             onClick={() => activateSeqMessageTool(tool.key)}
                             title={t('{label}｜{hint}', { label: pick(tool.label, tool.labelEn), hint: t(tool.hint) })}
                           >

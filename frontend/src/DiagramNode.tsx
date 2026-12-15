@@ -25,6 +25,7 @@ interface NodeInteraction {
   selected?: boolean
   multiSelected?: boolean
   isLinkSource?: boolean
+  pickingSequenceEndpoint?: boolean
   dragging?: boolean
   onDown?: (event: ReactPointerEvent<SVGGElement>, element: ModelElement, x: number, y: number) => void
   onMenu?: (event: ReactMouseEvent, id: string) => void
@@ -36,7 +37,7 @@ export function renderDiagramNode(
   { element, x, y, w, h, style: localStyle, compartments, compartmentRow }: CanvasPosition,
   { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout, sharedStyles }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
-  { selected, multiSelected, isLinkSource, dragging, onDown, onMenu }: NodeInteraction = {},
+  { selected, multiSelected, isLinkSource, pickingSequenceEndpoint, dragging, onDown, onMenu }: NodeInteraction = {},
 ) {
   const style = { ...sharedStyles?.[element.id], ...localStyle }
   const shape = shapeOf(element.type)
@@ -228,8 +229,15 @@ export function renderDiagramNode(
               <line x1={axisX + 7} y1={lifeline.destroyedAt - 7} x2={axisX - 7} y2={lifeline.destroyedAt + 7} />
             </g>
           )}
-          {/* 竖线也要可点：不透明命中条比 1px 虚线好抓，拖动即移动该生命线。 */}
-          <rect x={axisX - 7} y={by + bh} width={14} height={Math.max(0, axisEnd - by - bh)} fill="#000000" fillOpacity={0} />
+          {axisEnd > by + bh && (pickingSequenceEndpoint ? (
+            // 连线时按屏幕像素保留命中宽度，覆盖虚线空隙和缩小后的细线。
+            <line x1={axisX} y1={by + bh} x2={axisX} y2={axisEnd}
+              stroke="transparent" strokeWidth={18} strokeDasharray="none"
+              vectorEffect="non-scaling-stroke" pointerEvents="stroke" data-export="omit" />
+          ) : (
+            <rect x={axisX - 7} y={by + bh} width={14} height={axisEnd - by - bh}
+              fill="transparent" data-export="omit" />
+          ))}
         </g>
       )
       break
