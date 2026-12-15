@@ -621,12 +621,7 @@ const TreeRow = memo(function TreeRow(props: TreeRowProps) {
           }
         }}
       >
-        <TreeTwisty
-          open={isOpen}
-          leaf={!hasChildren}
-          label={isOpen ? t('折叠') : t('展开')}
-          onToggle={() => actions.toggleExpanded(diagram.id)}
-        />
+        <span className="twisty leaf" aria-hidden="true"><span className="tri" /></span>
         <DiagramIcon code={diagram.kind} size={16}
           title={data.diagramLabel(diagram.customTypeId ?? diagram.kind)} />
         <span className="tree-label" title={diagram.name}>{diagram.name}</span>
@@ -2534,27 +2529,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const diagramShowsRelationship = useMemo(() => diagramRelationshipMembership(model.diagrams), [model.diagrams])
 
   /**
-   * 图 → 画布成员元素。
-   *
-   * <p>旧实现是 `projectElements.filter(e => diagram.elementIds.includes(e.id))`，
-   * 每次渲染每个图节点都要扫一遍全部元素，元素数 × 图内元素数；这里一次建索引。</p>
-   */
-  const diagramMembersByDiagram = useMemo(() => {
-    const map = new Map<string, ModelElement[]>()
-    for (const diagram of model.diagrams) {
-      const list: ModelElement[] = []
-      for (const elementId of diagram.elementIds) {
-        const element = elementById.get(elementId)
-        if (element && !extensionElementIds.has(elementId)) {
-          list.push(element)
-        }
-      }
-      map.set(diagram.id, list)
-    }
-    return map
-  }, [model.diagrams, elementById, extensionElementIds])
-
-  /**
    * 构造型名 → 构造型元素：通用扩展包把 SysML / UML 的构造型物化成模型元素，
    * 元素的构造型属性存的仍是构造型名，因此按名解析即可还原成可定位的引用。
    */
@@ -2596,7 +2570,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     // 祖先链：只留命中项会导致父节点被过滤、子树根本渲染不出来。
     // 项目元素与扩展元素各有一套 parent 关系，按 id 逐级向上补齐。
     for (const id of [...hits]) {
-      let cursor = elementById.get(id)?.ownerId ?? extensionElementById.get(id)?.ownerId ?? null
+      let cursor = elementById.get(id)?.ownerId ?? diagramById.get(id)?.ownerId
+        ?? extensionElementById.get(id)?.ownerId ?? null
       while (cursor) {
         hits.add(cursor)
         cursor = elementById.get(cursor)?.ownerId ?? extensionElementById.get(cursor)?.ownerId ?? null
@@ -2606,7 +2581,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       hits.add(EXTENSION_GROUP_ID)
     }
     return hits
-  }, [treeFilter, projectElements, hiddenPresetTreeIds, model.diagrams, elementById, extensionElements, extensionElementById])
+  }, [treeFilter, projectElements, hiddenPresetTreeIds, model.diagrams, diagramById, elementById, extensionElements, extensionElementById])
 
   /** 图表视图：按图类型分组，和工具箱的九图语义一致。 */
   const diagramsByKind = useMemo(() => {
@@ -5506,6 +5481,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         return
       }
       if (key === 'c') {
+        // Let the browser copy selected text in read-only UI such as inspector headings.
+        if (window.getSelection()?.toString()) return
         event.preventDefault()
         copySelection()
       } else if (key === 'v') {
@@ -5538,8 +5515,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 把模型树展开到目标对象并滚动到可视区，但不改变当前选中与提示。
    *
    * <p>三类对象的行 identity 不同，祖先链也各异：
-   * 元素按 ownerId 逐级上溯（含图节点：元素也可能只出现在某张图的节点列表里）；
-   * 图按宿主元素的 ownerId 上溯；关系挂在源/目标元素下的虚拟「关系」分组里，
+   * 元素和图都按 ownerId 逐级上溯；关系挂在源/目标元素下的虚拟「关系」分组里，
    * 要把两端元素的祖先链都展开，并把关系分组从折叠集合中移除。
    * 画布点选时用它做静默跟随定位。</p>
    */
@@ -5594,12 +5570,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       while (cursor?.ownerId) {
         chain.push(cursor.ownerId)
         cursor = elementById.get(cursor.ownerId)
-      }
-      // 元素可能只挂在图节点下：展开所有引用了它的图。
-      for (const diagram of model.diagrams) {
-        if (diagram.elementIds.includes(targetId)) {
-          chain.push(diagram.id)
-        }
       }
     }
     setExpanded((previous) => {
@@ -7338,38 +7308,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     }
 
-    // 元素与其名下图互为父子：图 d 的宿主是 Element，d 的成员里又常包含那个 Element
-    // （包图里画包自己）。显式「在模型树中定位」可能一起展开两者，递归就会在
-    // 元素 ↔ 图之间无限往返、把调用栈打爆。用一条路径栈拦住重复进入，行照常输出一次。
-    const path = new Set<string>()
-    // 同一元素可能既是项目层级的子节点、又是某张图的成员；只按路径防环挡不住这种
-    // 跨分支重复，会把元类 / 块在树里显示两遍。全树按 id 只输出一次，先到先得——
-    // rootNodes 先铺项目层级，因此元素优先保留在自己的命名空间下。
     const emitted = new Set<string>()
 
+    // 项目树按所有权组织。图引用的元素由画布和元素的「引用」页签展示。
     const pushDiagram = (diagram: Diagram, depth: number) => {
-      if (!keep(diagram.id) || path.has(diagram.id)) {
+      if (!keep(diagram.id)) {
         return
       }
-      const members = diagramMembersByDiagram.get(diagram.id) ?? []
-      const open = isOpen(diagram.id)
       rows.push({
-        kind: 'diagram', id: diagram.id, depth, childCount: members.length, isOpen: open,
+        kind: 'diagram', id: diagram.id, depth, childCount: 0, isOpen: false,
         isSelected: selectedDiagramId === diagram.id,
         isDropTarget: treeDropTarget === diagram.id,
       })
-      if (!open) {
-        return
-      }
-      path.add(diagram.id)
-      for (const member of members) {
-        pushElement(member, depth + 1)
-      }
-      path.delete(diagram.id)
     }
 
     function pushElement(element: ModelElement, depth: number): void {
-      if (hiddenPresetTreeIds.has(element.id) || !keep(element.id) || path.has(element.id) || emitted.has(element.id)) {
+      if (hiddenPresetTreeIds.has(element.id) || !keep(element.id) || emitted.has(element.id)) {
         return
       }
       const children = childrenByOwner.get(element.id) ?? []
@@ -7387,7 +7341,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (!open) {
         return
       }
-      path.add(element.id)
       for (const kid of kids) {
         pushElement(kid, depth + 1)
       }
@@ -7398,7 +7351,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (relationItems && !hits) {
         pushRelationGroup(element.id, depth + 1)
       }
-      path.delete(element.id)
     }
 
     for (const node of rootNodes) {
@@ -7432,7 +7384,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     return rows
   }, [
-    childrenByOwner, collapsedRelationGroups, diagramMembersByDiagram, diagramsByOwner, expanded,
+    childrenByOwner, collapsedRelationGroups, diagramsByOwner, expanded,
     extensionChildrenByOwner, extensionElements, extensionRoots, hiddenPresetTreeIds, relationsByOwner, rootNodes, selectedDiagramId,
     selectedId, selectedRelationId, showExtensions, treeDropTarget, treeFilterHits, treeElementSelectionId,
   ])
