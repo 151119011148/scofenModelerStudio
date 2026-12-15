@@ -2066,6 +2066,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     return allSpecs.find((spec) => spec.code === activeDiagramKind) ?? null
   }, [allSpecs, activeDiagramKind, activeDiagramObj, customization])
+  const toolboxDiagramKindLabel = activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')
   /** 图框按每张图单独开关：服务端 Diagram.style.frame 优先，未设置时走本地默认。 */
   const frameEnabled = frameEnabledOf(activeDiagramObj, frameDefaultOpen)
   const frameStyle = frameStyleOf(activeDiagramObj)
@@ -9244,7 +9245,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                       })}
                     >
                       <span className={`chart-group-chevron ${collapsedChartKinds.has(kind) ? 'collapsed' : ''}`} aria-hidden="true">▾</span>
-                      <DiagramIcon code={customType?.baseKind ?? kind} size={14} />
+                      <DiagramIcon code={customType?.baseKind ?? list[0]?.kind ?? kind} size={16} />
                       <span className="chart-group-label">{diagramLabel(kind)}</span>
                       <span className="chart-group-count">{list.length}</span>
                     </button>
@@ -9257,6 +9258,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                         title={t('{name} · {count} 个元素', { name: diagram.name, count: diagram.elementIds.length })}
                         onClick={() => activateTreeDiagram(diagram.id)}
                       >
+                        <DiagramIcon code={diagram.kind} size={16} title={diagramLabel(kind)} />
                         <span className="chart-row-name">{diagram.name}</span>
                         <span className="chart-row-count">{diagram.elementIds.length}</span>
                       </button>
@@ -9917,10 +9919,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <>
               <div className="tb-current">
                 {activeDiagramKind && <DiagramIcon code={activeDiagramKind} size={15} />}
-                <span className="tb-current-name">{activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')}</span>
-                <span className="tb-count">{activeDiagramObj?.name ?? ''}</span>
+                <span className="tb-current-name" title={toolboxDiagramKindLabel}>{toolboxDiagramKindLabel}</span>
+                {activeDiagramObj && (
+                  <span className="tb-current-diagram" title={activeDiagramObj.name}>{activeDiagramObj.name}</span>
+                )}
               </div>
-              <label className="tree-filter">
+              <label className="browser-filter tb-search">
                 <input type="search" value={paletteSearch} onChange={event => setPaletteSearch(event.target.value)}
                   aria-label={pick('搜索本图组件', 'Search diagram palette')} placeholder={pick('搜索本图组件', 'Search palette')} />
               </label>

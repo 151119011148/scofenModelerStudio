@@ -237,6 +237,14 @@ const groupRows = await page.evaluate(`(()=>{
   const section=head.closest('.chart-group');
   return section ? section.querySelectorAll('.chart-row[data-diagram-id]').length : -1})()`)
 check('该分组下恰好 1 张图', groupRows === 1, String(groupRows))
+const hasDiagramIcon = await waitFor(page, `(() => {
+  const group = [...document.querySelectorAll('.chart-group')].find(section =>
+    section.querySelector('.chart-group-label')?.textContent.trim() === ${JSON.stringify(PRESET_NAME)})
+  const icon = group?.querySelector('.chart-row[data-diagram-id] > .icon-tile:first-child img')
+  return !!icon?.complete && icon.naturalWidth > 0 && icon.alt === ${JSON.stringify(PRESET_NAME)}
+    && icon.src === group.querySelector('.chart-group-head .icon-tile img')?.src
+})()`)
+check('自定义图行首的图标与分组一致，文字提示为自定义图种', hasDiagramIcon)
 await page.screenshot('03-charts-group')
 
 console.log('[6] 清理')

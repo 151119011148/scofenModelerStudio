@@ -18,7 +18,7 @@
   border-radius: 8px;
   box-shadow: 0 12px 45px rgb(23 42 61 / 25%);
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--workbench-font);
   line-height: 1.55;
 }
 .project-dialog > header,
@@ -33,7 +33,7 @@
   background: var(--surface-2);
 }
 .project-dialog > header { justify-content: space-between; }
-.project-dialog > header h2 { font-size: 16px; margin: 0; }
+.project-dialog > header h2 { font-size: var(--workbench-title); margin: 0; }
 .project-dialog > footer { justify-content: flex-end; border-top: 1px solid var(--line); border-bottom: 0; }
 .project-contents { overflow: auto; min-height: 0; padding: 0 16px 16px; }
 .project-dialog.diagram-preview-open { width: min(1450px, 100%); }

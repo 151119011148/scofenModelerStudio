@@ -89,13 +89,19 @@ async function waitFor(page, expr, tries = 100, gap = 250) {
 }
 
 const page = await connect()
-await page.goto(APP_URL)
+const openLogin = async () => {
+  await page.goto(APP_URL)
+  if (!await waitFor(page, '!!document.querySelector(".auth .theme-switch")')) {
+    throw new Error("登录页的主题开关未加载")
+  }
+}
+await openLogin()
 
 const theme = () => page.evaluate('document.documentElement.dataset.theme')
 check('Dark theme is the default', await theme() === 'dark')
 await page.evaluate('document.querySelector(".auth .theme-switch").click()')
 check('Theme switch selects light mode', await theme() === 'light')
-await page.goto(APP_URL)
+await openLogin()
 check('Light theme survives reload', await theme() === 'light')
 await page.evaluate('document.querySelector(".auth .locale-switch button:first-child").click()')
 
@@ -127,7 +133,7 @@ check('标题栏 --titlebar-bg = #e8eef9', vars.titlebar === '#e8eef9', vars.tit
 check('页签 --accent-soft = #e6f0ff', vars.soft === '#e6f0ff', vars.soft)
 check('侧栏 --sider-bg = #f4f8ff', vars.sider === '#f4f8ff', vars.sider)
 check('无圆角基调 --radius = 0px', vars.radius === '0px', vars.radius)
-check('正文 12px 字号', vars.font === '12px', vars.font)
+check('工作台正文使用可读的自适应字号', parseFloat(vars.font) >= 14 && parseFloat(vars.font) <= 18, vars.font)
 // 成品 v4.6.0.1 的顶栏是深蓝渐变 #3561a8 → #4a76c0；源码档的变量 --titlebar-bg 仍保留浅蓝语义。
 const topbarBg = await page.evaluate(`(()=>{const s=getComputedStyle(document.querySelector('.topbar'));return s.backgroundImage+'|'+s.backgroundColor})()`)
 check('顶栏实际背景为华望成品深蓝渐变 #3561a8',
@@ -218,14 +224,18 @@ for (const width of [1024, 1440, 2560, 3840]) {
     const menu = document.querySelector('.mb-btn')
     const tool = document.querySelector('.tbi.wide')
     const palette = document.querySelector('.tb-group-head')
+    const paletteTitle = document.querySelector('.tb-current-diagram')
+    const paletteSearch = document.querySelector('.tb-search input')
     const font = element => parseFloat(getComputedStyle(element).fontSize)
     const clipped = [...document.querySelectorAll('.mb-btn, .toolbar .tbi, .project-menu-button, .theme-switch')]
       .some(element => element.getBoundingClientRect().right > innerWidth + 1)
     const label = document.querySelector('.canvas > svg g.node text')
     return { menu: font(menu), tool: font(tool), palette: font(palette), hitHeight: tool.offsetHeight,
+      paletteTitle: paletteTitle ? font(paletteTitle) : null, paletteSearch: font(paletteSearch),
       clipped, label: label ? font(label) : null }
   })()`, true)
   check(`${width}px 下常用工具文字可读且按钮完整`, sizes.menu >= 14 && sizes.tool >= 14 && sizes.palette >= 14
+    && sizes.paletteTitle === sizes.palette && sizes.paletteSearch === sizes.palette
     && sizes.hitHeight >= 30 && !sizes.clipped, JSON.stringify(sizes))
   workbenchSizes.push(sizes)
 }
