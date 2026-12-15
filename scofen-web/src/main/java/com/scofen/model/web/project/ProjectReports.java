@@ -37,7 +37,8 @@ final class ProjectReports {
         ModelQuery.Spec query=ModelQuery.Spec.all();if(!template.queryId().isBlank())query=ProjectConfigurationSnapshot.values(baseline.configuration(),ProjectQueries.QUERY,ProjectQueries.Definition.class).stream().filter(q -> q.id().equals(template.queryId())).findFirst().orElseThrow(() -> new ValidationException("冻结模板引用的查询不存在")).spec();
         var ids=new ModelQuery(model).select(query);if(ids.size()>20000)throw new ValidationException("报告超过20000个模型对象，请缩小查询范围");
         var resolved=styles.resolve(model,ProjectConfigurationSnapshot.values(baseline.configuration(),ProjectStyles.KIND,ProjectStyles.Definition.class));
-        var rows=model.elements().stream().filter(e -> ids.contains(e.id())&&!e.id().startsWith("ext-")).map(e -> new Row(e.id(),e.name(),template.columns().stream().map(c -> field(e,c)).toList(),resolved.nodes().getOrDefault(e.id(),Map.of()))).toList();
+        var fields=new ModelQuery(model);
+        var rows=model.elements().stream().filter(e -> ids.contains(e.id())&&!e.id().startsWith("ext-")).map(e -> new Row(e.id(),e.name(),template.columns().stream().map(c -> SemanticModel.is(e,UmlMetaclass.PORT)&&Set.of("provided","required","properties.provided","properties.required").contains(c)?fields.field(e,c):field(e,c)).toList(),resolved.nodes().getOrDefault(e.id(),Map.of()))).toList();
         var diagrams=model.diagrams().stream().filter(d -> template.diagrams().isEmpty()?d.elementIds().stream().anyMatch(ids::contains):template.diagrams().contains(d.id())).toList();if(diagrams.size()>40)throw new ValidationException("报告超过40张图，请在模板中指定图表范围");
         var relations=model.relationships().stream().filter(r -> ids.contains(r.sourceId())||ids.contains(r.targetId())).toList();
         var metrics=checks.evaluate(model,ProjectConfigurationSnapshot.values(baseline.configuration(),ProjectChecks.METRIC,ProjectChecks.Metric.class));

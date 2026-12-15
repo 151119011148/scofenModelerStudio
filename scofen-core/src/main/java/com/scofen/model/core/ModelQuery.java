@@ -23,6 +23,7 @@ public final class ModelQuery {
     private final Map<String, List<Relationship>> incoming = new HashMap<>(), outgoing = new HashMap<>();
     private final long deadline = System.nanoTime() + 1_000_000_000L;
     private int remaining = 2_000_000;
+    private SemanticModel semantics;
 
     public ModelQuery(ModelSnapshot snapshot) {
         this.snapshot = snapshot;
@@ -181,6 +182,9 @@ public final class ModelQuery {
 
     public Object field(ModelElement element, String path) {
         if (path == null || path.isBlank() || path.length() > 256) throw new ValidationException("请选择有效的属性");
+        if(SemanticModel.is(element,UmlMetaclass.PORT)&&Set.of("provided","required","properties.provided","properties.required").contains(path)){
+            if(semantics==null)semantics=new SemanticModel(snapshot);var contract=semantics.portContract(element.id());return path.endsWith("provided")?contract.provided():contract.required();
+        }
         String[] parts = path.split("\\.", -1);
         if (parts.length > 8) throw new ValidationException("属性路径过深");
         Object value = switch (parts[0]) {

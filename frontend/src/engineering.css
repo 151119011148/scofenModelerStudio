@@ -20,3 +20,16 @@
 .search-scope { display: flex; gap: 12px; align-items: center; padding: 10px; font-size: var(--workbench-font,14px); }
 .property-sheet-editor input, .property-sheet-editor select { width: 200px; }
 .property-sheet-preview { margin: 14px; padding: 14px; border: 1px solid var(--line-2); background: var(--surface); }
+
+.modal.exchange-panel { width: min(1120px, 94vw); max-width: calc(100vw - 40px); max-height: 90vh; overflow: auto; }
+.exchange-heading { display:flex;justify-content:space-between;align-items:center;gap:20px; }
+.exchange-panel textarea { width:100%;min-height:85px; }
+.exchange-panel small { display:block;overflow-wrap:anywhere;color:var(--text-2); }
+.exchange-ledger { max-height:360px;overflow:auto;margin:10px 0; }
+.exchange-ledger table { width:100%;border-collapse:collapse; }
+.exchange-ledger th,.exchange-ledger td { padding:8px;text-align:left;border:1px solid var(--line-2);overflow-wrap:anywhere;max-width:460px; }
+.exchange-panel [role=alert] { color:var(--danger,#e37676); }
+.exchange-panel .exchange-heading { position:sticky;top:0;z-index:2;background:var(--surface);padding:12px 0; }
+.reqif-panel table { width:100%;border-collapse:collapse; }
+.reqif-panel th,.reqif-panel td { padding:8px;text-align:left;vertical-align:top;border:1px solid var(--line-2);overflow-wrap:anywhere; }
+.reqif-panel iframe { width:100%;min-height:180px;border:1px solid var(--line-2);background:#fff; }

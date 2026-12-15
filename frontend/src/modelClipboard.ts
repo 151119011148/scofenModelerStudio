@@ -1,3 +1,4 @@
+import { requestId } from './projectWorkflow'
 import type { Diagram, ModelElement, ModelSnapshot, Notation, Relationship } from './types'
 import { controlSizeOf } from './notation'
 
@@ -82,7 +83,7 @@ export function planModelPaste(snapshot: ModelClipboard, model: ModelSnapshot, o
   rootOwners?: Record<string, string | null>
   offset?: { x: number; y: number }; uuid?: () => string
 }) {
-  const uuid = options.uuid ?? (() => crypto.randomUUID())
+  const uuid = options.uuid ?? (() => requestId())
   const offset = options.offset ?? { x: 24, y: 24 }
   const operations: PasteOperation[] = []
   const add = (type: string, payload: Record<string, unknown>) => operations.push({ type, payload })

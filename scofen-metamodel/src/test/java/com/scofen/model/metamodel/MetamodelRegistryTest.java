@@ -9,6 +9,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MetamodelRegistryTest {
+    @Test void behaviorAndEnumerationRetainInheritedClassifierFeatures(){
+        assertThat(ContainmentRules.allows(ElementType.ACTIVITY,ElementType.PROPERTY)).isTrue();
+        assertThat(ContainmentRules.allows(ElementType.ACTIVITY,ElementType.PARAMETER)).isTrue();
+        assertThat(ContainmentRules.allows(ElementType.STATE_MACHINE,ElementType.PARAMETER)).isTrue();
+        assertThat(ContainmentRules.allows(ElementType.CLASS,ElementType.ACTIVITY)).isTrue();
+        assertThat(ContainmentRules.allows(ElementType.ENUMERATION,ElementType.PROPERTY)).isTrue();
+        assertThat(ContainmentRules.allows(ElementType.ACTIVITY_PARTITION,ElementType.PROPERTY)).isFalse();
+    }
 
     @Test
     void nineSysmlDiagramsAreAllRegistered() {
@@ -169,8 +177,10 @@ class MetamodelRegistryTest {
      */
     @Test
     void everyElementTypeIsFullyRegistered() {
+        assertThat(Arrays.stream(ElementType.values()).filter(type -> !MetamodelRegistry.primaryKind(type).map(kind -> MetamodelRegistry.allows(kind,type)).orElse(false)).toList()).as("主图必须允许所有归属类型").isEmpty();
         for (ElementType type : ElementType.values()) {
             assertThat(MetamodelRegistry.primaryKind(type)).as("%s 缺少主图归属", type).isPresent();
+            assertThat(MetamodelRegistry.allows(MetamodelRegistry.primaryKind(type).orElseThrow(),type)).as("%s 的主图必须允许此类型",type).isTrue();
             assertThat(PropertyCatalog.forType(type)).as("%s 缺少属性表", type).isNotEmpty();
             boolean placeable = ContainmentRules.isRootAllowed(type)
                     || Arrays.stream(ElementType.values())

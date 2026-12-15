@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 class AuditRecordTest {
+    @Test void typedReqIfBusinessValuesTriggerReviewButSyncMetadataDoesNot(){
+        var before=seed();var attributes=new ModelSnapshot(1,before.elements().stream().map(e -> e.id().equals("r")?e.withProperty("reqif:attributes",Map.of("criticality",5)):e).toList(),before.relationships(),List.of(),List.of());assertThat(SuspectLink.detect(before,attributes)).hasSize(1);
+        var metadata=new ModelSnapshot(1,before.elements().stream().map(e -> e.id().equals("r")?e.withProperty("reqif:baseline",Map.of("version",2)):e).toList(),before.relationships(),List.of(),List.of());assertThat(SuspectLink.detect(before,metadata)).isEmpty();
+    }
     @Test void durableReceiptPreventsDuplicateWritesAfterRuntimeRestart() {
         class Store implements PersistenceService {ModelSnapshot snapshot;AuditRecord record;public boolean isEnabled(){return true;}public String projectId(){return "p";}public Optional<ModelSnapshot> loadLatest(){return Optional.ofNullable(snapshot);}public void save(ModelSnapshot model){snapshot=model;}public void save(ModelSnapshot model,AuditRecord audit){snapshot=model;record=audit;}public Optional<AuditRecord> commandRecord(String session,String id){return record!=null&&record.session().equals(session)&&record.requestId().equals(id)?Optional.of(record):Optional.empty();}}
         var store=new Store();var first=new CommandExecutor(new InMemoryModelRepository(),new ValidationEngine(),patch -> {});first.repository().load(seed());first.setPersistence(store);first.execute("alice/session",command(0,"retry","Updated"));

@@ -53,7 +53,8 @@ public final class ContainmentRules {
                 VALUE_PROPERTY, REFERENCE_PROPERTY, FLOW_PROPERTY, OPERATION, RECEPTION,
                 PROPERTY, TEMPLATE_SIGNATURE, REDEFINABLE_TEMPLATE_SIGNATURE,
                 PART, PORT, FLOW_PORT, CONNECTOR, INSTANCE_SPECIFICATION, COMMENT);
-        allow(CLASS, union(classifierMembers, set(CLASS, INTERFACE, DATA_TYPE, ENUMERATION)));
+        allow(CLASS, union(classifierMembers, set(CLASS, INTERFACE, DATA_TYPE, ENUMERATION,
+                ACTIVITY, STATE_MACHINE, PROTOCOL_STATE_MACHINE, INTERACTION)));
         allow(INTERFACE, union(classifierMembers, set(INTERFACE, SIGNAL, ENUMERATION)));
         allow(ASSOCIATION_CLASS, union(classifierMembers, set(ASSOCIATION_CLASS, CLASS, INTERFACE)));
         allow(COMPONENT, union(classifierMembers, set(COMPONENT, CLASS, INTERFACE, ARTIFACT, NODE)));
@@ -64,8 +65,8 @@ public final class ContainmentRules {
         allow(DATA_TYPE, VALUE_PROPERTY, REFERENCE_PROPERTY, PROPERTY, OPERATION,
                 TEMPLATE_SIGNATURE, COMMENT);
         allow(PRIMITIVE_TYPE, COMMENT);
-        // 枚举只含字面量——这是「枚举建不出字面量」的根因，必须显式开放。
-        allow(ENUMERATION, ENUMERATION_LITERAL, COMMENT);
+        // Enumeration inherits DataType features and adds owned literals.
+        allow(ENUMERATION, ENUMERATION_LITERAL, PROPERTY, VALUE_PROPERTY, REFERENCE_PROPERTY, OPERATION, COMMENT);
         allow(ENUMERATION_LITERAL, COMMENT);
         // 操作 → 参数；参数是叶子。
         allow(OPERATION, PARAMETER, COMMENT);
@@ -172,7 +173,10 @@ public final class ContainmentRules {
                 set(ACTIVITY_PARTITION, STRUCTURED_ACTIVITY_NODE, EXPANSION_REGION,
                         INTERRUPTIBLE_ACTIVITY_REGION,
                         VARIABLE, EXCEPTION_HANDLER, COMMENT));
-        allow(ACTIVITY, activityContent);
+        // Behavior specializes Class: activities can own structural features and parameters as
+        // well as activity nodes. Partitions/structured nodes do not inherit those classifier slots.
+        allow(ACTIVITY, union(activityContent, classifierMembers,
+                set(PARAMETER, CLASS, DATA_TYPE, ENUMERATION, ACTIVITY, STATE_MACHINE, INTERACTION)));
         allow(STRUCTURED_ACTIVITY_NODE, activityContent);
         allow(EXPANSION_REGION, activityContent);
         allow(INTERRUPTIBLE_ACTIVITY_REGION, activityContent);
@@ -233,8 +237,8 @@ public final class ContainmentRules {
         // ── 状态机：区域（Region）是显式类型，状态机 / 状态 / 区域内部内容一致 ──
         Set<ElementType> stateContent = set(STATE, FINAL_STATE, PSEUDOSTATE, TRANSITION,
                 CONNECTION_POINT_REFERENCE, REGION, COMMENT);
-        allow(STATE_MACHINE, stateContent);
-        allow(PROTOCOL_STATE_MACHINE, stateContent);
+        allow(STATE_MACHINE, union(stateContent, classifierMembers, set(PARAMETER)));
+        allow(PROTOCOL_STATE_MACHINE, union(stateContent, classifierMembers, set(PARAMETER)));
         allow(STATE, stateContent);
         allow(REGION, stateContent);
         allow(FINAL_STATE, COMMENT);

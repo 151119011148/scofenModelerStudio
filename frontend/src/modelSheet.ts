@@ -1,4 +1,5 @@
-import type { ModelElement, PropertyCatalogInfo, PropertySpec } from './types'
+import type { ModelElement, ModelSnapshot, PropertyCatalogInfo, PropertySpec } from './types'
+import { portContract } from './modelSemantics'
 
 export interface PropertyCell { id: string; key: string; value: unknown }
 export interface SheetColumn { key: string; label: string; readonly?: boolean }
@@ -7,7 +8,8 @@ export function propertySpec(catalog: PropertyCatalogInfo | null, element: Model
   const entry = Object.entries(catalog?.types ?? {}).find(([type]) => normalized(type) === normalized(element.type))?.[1]
   return entry?.properties.find(property => property.key === key)
 }
-export function sheetValue(element: ModelElement, key: string): unknown {
+export function sheetValue(element: ModelElement, key: string, model?: ModelSnapshot): unknown {
+  if (model && /^(?:flow)?port$/i.test(element.type.replace(/_/g, '')) && ['provided', 'required'].includes(key)) return portContract(model, element)[key as 'provided' | 'required']
   if (key === '$type') return element.type
   if (key === '$ownerId') return element.ownerId
   if (['name', 'documentation', 'xmiId', 'stereotypes', 'taggedValues'].includes(key)) return element[key as keyof ModelElement]

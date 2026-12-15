@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { ContainmentSpec, ElementTypeInfo, ModelElement, Relationship, RelationshipTypeInfo, ValidationReport, StyleMap } from './types'
+import type { ContainmentSpec, ElementTypeInfo, ModelElement, ModelSnapshot, Relationship, RelationshipTypeInfo, ValidationReport, StyleMap } from './types'
 import type { MatrixLink, SavedView, ViewSettings } from './projectWorkflow'
 import { svgUrl } from './iconAssets'
 import { TypeIcon } from './icons'
@@ -157,6 +157,7 @@ export default function TableView(props: TableViewProps) {
   }
   const { query, mode, sort, scopeId, rowType, columnType, swapped, missing } = settings
   const byId = useMemo(() => new Map(sourceElements.map(element => [element.id, element])), [sourceElements])
+  const semanticSnapshot = useMemo<ModelSnapshot>(() => ({ revision: props.revision, elements: sourceElements, relationships, diagrams: [], notations: [] }), [props.revision, sourceElements, relationships])
   const coverage = useMemo(() => new Map(validation?.coverage.map(item => [item.id, item]) ?? []), [validation])
   const typeOptions = useMemo(() => {
     const counts = new Map<string, number>()
@@ -329,7 +330,7 @@ export default function TableView(props: TableViewProps) {
           ...rows.map(element => [element.name, shortType(element.type), element.stereotypes.join(' '), ownerOf(element)?.name ?? '—',
             element.documentation, String(Object.keys(element.taggedValues ?? {}).length)])], 'generic-table.csv')}>{t('导出 CSV')}</button>}
         <span className="vt-count">{rows.length} 行</span></>)}
-      <PropertySheet rows={rows} allElements={sourceElements} revision={props.revision} columns={settings.columns}
+      <PropertySheet rows={rows} allElements={sourceElements} model={semanticSnapshot} revision={props.revision} columns={settings.columns}
         sharedStyles={props.sharedStyles}
         onColumns={columns => set({ columns })} canEdit={canEdit && !busy} onRefresh={props.onRefresh} />
     </section>

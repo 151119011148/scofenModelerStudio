@@ -1,4 +1,6 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+const ExchangePanel = lazy(() => import('./ExchangePanel'))
+
 import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, UIEvent as ReactUIEvent } from 'react'
 import {
   clearSession,
@@ -63,6 +65,7 @@ import type {
 import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
+import { portContract } from './modelSemantics'
 import { captureModelClipboard, clipboardSymbols, planModelPaste, type ModelClipboard } from './modelClipboard'
 import { alignDrag, placeRelationshipLabels, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
 import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
@@ -1268,6 +1271,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [activeProjectId, setActiveProjectId] = useState(() => getProjectId())
   const customization = projectCustomization?.project === activeProjectId ? projectCustomization.value : null
   const [pendingObjectLink, setPendingObjectLink] = useState<ObjectLink | null>(() => readObjectLink() ?? null)
+  const [exchangeOpen, setExchangeOpen] = useState(false)
   const [projectPanel, setProjectPanel] = useState<{ section: ProjectSection; link?: ObjectLink } | null>(null)
   const [requirementImportOpen, setRequirementImportOpen] = useState(false)
   const [projectOverview, setProjectOverview] = useState<{ project: string; value: ProjectOverview } | null>(null)
@@ -3061,6 +3065,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const childrenOfType = (...types: string[]) =>
       elements(...children.filter((child) => types.includes(codeOf(child.type))).map((child) => child.id))
     const owner = selected.ownerId ? elementById.get(selected.ownerId) : undefined
+    if (['PORT', 'FLOW_PORT'].includes(codeOf(selected.type)) && (key === 'provided' || key === 'required')) return elements(...portContract(model, selected)[key])
     switch (key) {
       case 'owner':
       case 'ownerId':
@@ -8669,7 +8674,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         } },
         { label: '新建关系…', run: openRelationDialog, disabled: !canEdit || !activeDiagramObj },
         'separator',
-        { label: '导入 XMI…', run: openImportDialog, disabled: !canImport },
+        { label: '标准交换（XMI / ReqIF）…', run: () => { setExchangeOpen(true); setProjectPanel(null); setMenu(null) }, disabled: !canImport && !canExport },
+        { label: '导入旧版Scofen交换文件…', run: openImportDialog, disabled: !canImport },
         { label: '导出 XMI…', run: () => void runExport('xmi'), disabled: !canExport },
         { label: '导出布局侧车…', run: () => void runExport('sidecar'), disabled: !canExport },
         { label: '导出项目快照…', run: () => void runExport('native'), disabled: !canExport },
@@ -11718,6 +11724,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
+      {exchangeOpen && <Suspense fallback={<div className="modal-overlay">正在加载标准交换…</div>}><ExchangePanel project={activeProjectId} model={model} canImport={canImport} canExport={canExport} canEdit={canEdit} onClose={() => setExchangeOpen(false)} onChanged={async () => { setSelectedId(null);setSelectedDiagramId(null);setSelectedRelationId(null);setActiveViewId('');await refresh() }} /></Suspense>}
       {importDialog && (
         <div className="modal-overlay" onPointerDown={() => setImportDialog(null)}>
           <div className="modal" onPointerDown={(event) => event.stopPropagation()}>

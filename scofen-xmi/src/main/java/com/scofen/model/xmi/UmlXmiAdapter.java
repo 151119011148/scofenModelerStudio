@@ -30,22 +30,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * UML 2.5.1 XMI 适配器：语义往返 + 布局侧车。
- *
- * <p><b>为什么要扩展命名空间</b>：SysML 的 Block / Requirement / PartProperty / Port /
- * Action / State / Lifeline 等并不是标准 UML 元类，硬塞进 {@code uml:Class} 会丢掉类型，
- * 导回来就还原不出原模型。因此产物是「标准 XMI + {@code scofen:} 扩展命名空间」：
- * 标准工具能打开并看到完整的 UML 结构，本工具也能凭扩展属性无损还原。
- * 这与 Cameo 等工具用私有扩展保存 SysML 语义的做法一致。</p>
- *
- * <p><b>结构约定</b>：
- * <ul>
- *   <li>元素按 ownerId 组织成树，容器元素用 {@code uml:ownedElement} 嵌套；</li>
- *   <li>关系挂在根模型下，用 {@code uml:Association}，
- *       两个 {@code uml:Property} 端点分别标 source / target；</li>
- *   <li>原类型、原构造型、标记值与扩展属性包都存在 {@code scofen:} 元素与属性上；</li>
- *   <li>九图布局不写进 XMI，单独走 {@code .di.json} 侧车。</li>
- * </ul>
+ * UML 2.5.1 adapter with an explicit supported standard projection and local notation sidecar.
+ * New exports use StandardXmiWriter ownership roles, concrete relationships and Profile applications.
+ * Scofen extensions preserve local fields; they do not imply external-tool support for those fields.
+ * The reader continues to accept historical Scofen files and delegates foreign files to StandardXmiReader.
  */
 public final class UmlXmiAdapter implements IModelAdapter {
 
@@ -62,6 +50,11 @@ public final class UmlXmiAdapter implements IModelAdapter {
 
     @Override
     public ExchangeBundle exportModel(ModelSnapshot snapshot) {
+        return StandardXmiWriter.write(snapshot).bundle();
+    }
+
+    /** Kept solely for reading historical fixtures; new exports use standard ownership roles. */
+    ExchangeBundle exportLegacy(ModelSnapshot snapshot) {
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
@@ -161,7 +154,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
     }
 
     /** 把 Scofen 专有信息写到 scofen 命名空间上。 */
-    private void writeScofen(Document document, Element node, ModelElement element) {
+    void writeScofen(Document document, Element node, ModelElement element) {
         node.setAttributeNS(NS_SCOFEN, "scofen:type", element.type());
         if (element.ownerId() != null && !element.ownerId().isBlank()) {
             node.setAttributeNS(NS_SCOFEN, "scofen:ownerId", element.ownerId());
@@ -177,7 +170,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
         appendValueMap(document, node, "scofen:properties", element.properties());
     }
 
-    private void appendStringList(Document document, Element parent, String tag, List<String> values) {
+    void appendStringList(Document document, Element parent, String tag, List<String> values) {
         if (values == null || values.isEmpty()) {
             return;
         }
@@ -190,7 +183,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
         parent.appendChild(holder);
     }
 
-    private void appendStringMap(Document document, Element parent, String tag, Map<String, String> values) {
+    void appendStringMap(Document document, Element parent, String tag, Map<String, String> values) {
         if (values == null || values.isEmpty()) {
             return;
         }
@@ -205,7 +198,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
     }
 
     /** 扩展属性包：值可能是标量或字符串数组，按形态分别落 attribute 与子元素。 */
-    private void appendValueMap(Document document, Element parent, String tag, Map<String, Object> values) {
+    void appendValueMap(Document document, Element parent, String tag, Map<String, Object> values) {
         if (values == null || values.isEmpty()) {
             return;
         }
@@ -249,6 +242,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
     }
 
     /* ---------------- 导入 ---------------- */
+    public static ModelSnapshot withSidecar(ModelSnapshot model,String content){var sidecar=SidecarReader.parse(content);return new ModelSnapshot(model.revision(),model.elements(),model.relationships(),sidecar.diagrams(),sidecar.notations());}
 
     @Override
     public ModelSnapshot importModel(ExchangeBundle bundle) {
@@ -256,13 +250,21 @@ public final class UmlXmiAdapter implements IModelAdapter {
             throw new ExchangeException("缺少 XMI 语义内容");
         }
         Document document = parse(bundle.semantic());
+        boolean local="1".equals(document.getDocumentElement().getAttributeNS(NS_SCOFEN,"snapshotVersion"))||elementsOf(document,"*","*").stream().anyMatch(e -> e.hasAttributeNS(NS_SCOFEN,"type"));
+        if(!local){
+            var standard=StandardXmiReader.read(new StandardXmiReader.Input("model.xmi",List.of(new StandardXmiReader.File("model.xmi",bundle.semantic())),Map.of())).snapshot();
+            if(bundle.notationSidecar()==null||bundle.notationSidecar().isBlank())return standard;
+            var sidecar=SidecarReader.parse(bundle.notationSidecar());return new ModelSnapshot(0,standard.elements(),standard.relationships(),sidecar.diagrams(),sidecar.notations());
+        }
 
         List<ModelElement> elements = new ArrayList<>();
         List<Relationship> relationships = new ArrayList<>();
 
         // 项目根可能是 uml:Model（外部工具 / 老版本导出），也可能是 uml:Package
         // （本产品当前导出，项目根固定为 Package）。两种都要认，否则导入会整个丢根。
-        Element model = firstElement(document, NS_UML, "Model");
+        Element model = null;
+        for(Node node=document.getDocumentElement().getFirstChild();node!=null;node=node.getNextSibling())if(node instanceof Element candidate&&NS_UML.equals(candidate.getNamespaceURI())&&List.of("Model","Package","Profile").contains(candidate.getLocalName())){model=candidate;break;}
+        if(model==null)model=firstElement(document, NS_UML, "Model");
         if (model == null) {
             model = firstElement(document, NS_UML, "Package");
         }
@@ -277,7 +279,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
         }
 
         // 关系：Association 节点。
-        for (Element association : elementsOf(document, NS_UML, "Association")) {
+        for (Element association : elementsOf(document, "*", "*").stream().filter(e -> e.hasAttributeNS(NS_SCOFEN,"relationType")||NS_UML.equals(e.getNamespaceURI())&&"Association".equals(e.getLocalName())).toList()) {
             String type = attribute(association, NS_SCOFEN, "relationType");
             if (type == null || type.isBlank()) {
                 type = association.getAttribute("name");
@@ -336,12 +338,13 @@ public final class UmlXmiAdapter implements IModelAdapter {
             }
             String namespace = child.getNamespaceURI();
             String local = child.getLocalName();
-            if (NS_UML.equals(namespace) && "Association".equals(local)) {
+            if (child.hasAttributeNS(NS_SCOFEN,"relationType")||NS_UML.equals(namespace) && "Association".equals(local)) {
                 continue;
             }
             if (NS_SCOFEN.equals(namespace)) {
                 continue;
             }
+            if("1".equals(parent.getOwnerDocument().getDocumentElement().getAttributeNS(NS_SCOFEN,"snapshotVersion"))&&!child.hasAttributeNS(NS_SCOFEN,"type"))continue;
             if (attribute(child, NS_XMI, "id") == null) {
                 continue;
             }
@@ -515,7 +518,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
         }
     }
 
-    private String serialize(Document document) {
+    String serialize(Document document) {
         try {
             TransformerFactory factory = TransformerFactory.newInstance();
             factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
@@ -532,7 +535,7 @@ public final class UmlXmiAdapter implements IModelAdapter {
         }
     }
 
-    private String sidecarJson(NotationSidecar.Sidecar sidecar) {
+    String sidecarJson(NotationSidecar.Sidecar sidecar) {
         return SidecarWriter.toJson(NotationSidecar.toMap(sidecar));
     }
 

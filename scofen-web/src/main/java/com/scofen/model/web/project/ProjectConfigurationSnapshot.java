@@ -19,4 +19,15 @@ final class ProjectConfigurationSnapshot {
         if (!(raw instanceof List<?> list)) return List.of();
         return list.stream().map(value -> JSON.convertValue(value, type)).toList();
     }
+    static void copy(ProjectRecords records,String target,Map<String,Object> configuration) {
+        records.atomic(() -> {
+            for(String kind:KINDS){Object raw=configuration.get(kind);if(!(raw instanceof List<?> list))continue;
+                for(Object item:list)if(item instanceof Map<?,?> values){
+                    String id=kind.equals(ProjectAuthoring.OPTIONS)||kind.equals("engineering-review-policy")?"project":Objects.toString(values.get("id"),"");
+                    if(!id.isBlank())records.save(target,kind,id,values);
+                }
+            }
+            return null;
+        });
+    }
 }

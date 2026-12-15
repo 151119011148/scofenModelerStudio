@@ -54,7 +54,7 @@ class UmlXmiAdapterTest {
     void exportProducesWellFormedUmlXmi() {
         ExchangeBundle bundle = adapter.exportModel(sample());
         assertThat(bundle.format()).isEqualTo(ExchangeFormat.XMI_251);
-        assertThat(bundle.semantic()).contains("xmi:XMI").contains("uml:Package").contains("uml:Association");
+        assertThat(bundle.semantic()).contains("xmi:XMI").contains("uml:Package").contains("uml:Abstraction");
         assertThat(bundle.semantic()).contains("scofen:type=\"Block\"");
         assertThat(bundle.semantic()).contains("scofen:relationType=\"satisfy\"");
         assertThat(bundle.diagramKinds()).contains(DiagramKind.PKG);

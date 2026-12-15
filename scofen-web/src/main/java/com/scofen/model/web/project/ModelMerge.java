@@ -49,7 +49,7 @@ final class ModelMerge {
         for (String key : keys) {
             JsonNode ancestor = node(b.get(key)), current = node(t.get(key)), incoming = node(s.get(key));
             // Concurrent creation under one id is an object conflict; never synthesize an unintended hybrid.
-            JsonNode merged = ancestor.isMissingNode() && !current.equals(incoming) && !current.isMissingNode() && !incoming.isMissingNode()
+            JsonNode merged = ancestor.isMissingNode() && !equivalent(current,incoming) && !current.isMissingNode() && !incoming.isMissingNode()
                     ? conflict(type, key, "", ancestor, current, incoming)
                     : value(type, key, "", ancestor, current, incoming);
             if (!merged.isMissingNode()) result.add(JSON.convertValue(merged, modelType));
@@ -58,8 +58,8 @@ final class ModelMerge {
     }
 
     private JsonNode value(String type, String id, String path, JsonNode base, JsonNode target, JsonNode branch) {
-        if (branch.equals(base) || branch.equals(target)) return target;
-        if (target.equals(base)) return branch;
+        if (equivalent(branch,base) || equivalent(branch,target)) return target;
+        if (equivalent(target,base)) return branch;
         if (target.isObject() && branch.isObject() && (base.isObject() || base.isMissingNode())) {
             ObjectNode result = JSON.createObjectNode();
             Set<String> fields = new TreeSet<>();
@@ -84,6 +84,21 @@ final class ModelMerge {
     }
 
     static String escape(String value) { return value.replace("~", "~0").replace("/", "~1"); }
+    // Frozen records deserialize Object-valued numbers independently from live snapshots.
+    // IntNode(3) and LongNode(3) describe the same field, including inside atomic arrays.
+    private static boolean equivalent(JsonNode a,JsonNode b) {
+        if(a.equals(b))return true;
+        if(a.isNumber()&&b.isNumber())return a.decimalValue().compareTo(b.decimalValue())==0;
+        if(a.isArray()&&b.isArray()&&a.size()==b.size()){
+            for(int i=0;i<a.size();i++)if(!equivalent(a.get(i),b.get(i)))return false;
+            return true;
+        }
+        if(a.isObject()&&b.isObject()&&a.size()==b.size()){
+            var names=a.fieldNames();while(names.hasNext()){String name=names.next();if(!b.has(name)||!equivalent(a.get(name),b.get(name)))return false;}
+            return true;
+        }
+        return false;
+    }
     private static JsonNode node(Object value) { return value == null ? MISSING : JSON.valueToTree(value); }
     private static Object plain(JsonNode node) { return node.isMissingNode() ? null : JSON.convertValue(node, Object.class); }
     private static <T> Map<String, T> indexed(List<T> values, Function<T, String> id) {

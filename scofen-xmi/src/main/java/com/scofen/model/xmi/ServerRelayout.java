@@ -12,6 +12,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
+import com.scofen.model.metamodel.RelationshipType;
 
 /**
  * 服务端重排：只吃语义、没有布局侧车时的兜底。
@@ -35,8 +38,7 @@ public final class ServerRelayout {
     private static final double ORIGIN_X = 36.0;
     private static final double ORIGIN_Y = 36.0;
     /** 画布边界，与服务端校验常量一致：越界的记号前端会把它拉回边角、彼此重叠。 */
-    private static final double MAX_X = 480.0;
-    private static final double MAX_Y = 340.0;
+    private static final int PAGE_MEMBERS = 250;
 
     private ServerRelayout() {
     }
@@ -73,18 +75,34 @@ public final class ServerRelayout {
         List<Diagram> diagrams = new ArrayList<>();
         List<Notation> notations = new ArrayList<>();
         for (DiagramKind kind : DiagramKind.values()) {
-            List<ModelElement> members = grouped.getOrDefault(kind, List.of());
-            String diagramId = "d-" + kind.code();
+            List<ModelElement> allMembers = grouped.getOrDefault(kind, List.of());
+            for(int offset=0;offset<Math.max(1,allMembers.size());offset+=PAGE_MEMBERS){
+            Map<String,ModelElement> selected=new LinkedHashMap<>();
+            allMembers.subList(offset,Math.min(allMembers.size(),offset+PAGE_MEMBERS)).forEach(e -> selected.put(e.id(),e));
+            Set<String> anchors=new HashSet<>(selected.keySet());
+            Map<String,ModelElement> byId=new LinkedHashMap<>();snapshot.elements().forEach(e -> byId.put(e.id(),e));
+            // Include a directly connected context object where the diagram contract allows it.
+            // Other pages remain independent views of the same canonical IDs.
+            for(var link:snapshot.relationships())if(RelationshipType.fromAny(link.type()).filter(t -> MetamodelRegistry.allowsRelationship(kind,t)).isPresent()){
+                String neighbor=anchors.contains(link.sourceId())?link.targetId():anchors.contains(link.targetId())?link.sourceId():null;
+                var context=byId.get(neighbor);if(context!=null&&selected.size()<1200&&ElementType.fromAny(context.type()).filter(t -> MetamodelRegistry.allows(kind,t)).isPresent())selected.putIfAbsent(context.id(),context);
+            }
+            List<ModelElement> members=List.copyOf(selected.values());
+            String diagramId = "d-" + kind.code()+(offset==0?"":"-"+(offset/PAGE_MEMBERS+1));
             List<String> elementIds = members.stream().map(ModelElement::id).toList();
-            diagrams.add(new Diagram(diagramId, kind, kind.label(), "", elementIds, List.of()));
+            var relationships=snapshot.relationships().stream().filter(r -> selected.containsKey(r.sourceId())&&selected.containsKey(r.targetId())&&RelationshipType.fromAny(r.type()).filter(t -> MetamodelRegistry.allowsRelationship(kind,t)).isPresent()).map(r -> r.id()).toList();
+            String owner=snapshot.elements().stream().filter(e -> e.ownerId()==null||e.ownerId().isBlank()).map(ModelElement::id).findFirst().orElse("");
+            diagrams.add(new Diagram(diagramId, kind, kind.label()+(allMembers.size()>PAGE_MEMBERS?" · "+(offset/PAGE_MEMBERS+1):""), owner, elementIds, relationships));
+            int columns=Math.max(1,(int)Math.ceil(Math.sqrt(members.size())));
             int index = 0;
             for (ModelElement element : members) {
-                double x = ORIGIN_X + (index % 3) * GRID_X;
-                double y = ORIGIN_Y + (index / 3) * GRID_Y;
+                double x = ORIGIN_X + (index % columns) * GRID_X;
+                double y = ORIGIN_Y + (index / columns) * GRID_Y;
                 notations.add(new Notation("n-" + diagramId + "-" + element.id(), diagramId, element.id(),
-                        Math.min(x, MAX_X), Math.min(y, MAX_Y),
+                        x, y,
                         NODE_WIDTH, NODE_HEIGHT, Map.of()));
                 index++;
+            }
             }
         }
         return new ModelSnapshot(snapshot.revision(), snapshot.elements(), snapshot.relationships(),

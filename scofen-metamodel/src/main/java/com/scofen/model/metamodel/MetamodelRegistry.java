@@ -105,7 +105,7 @@ public final class MetamodelRegistry {
         register(DiagramKind.REQ,
                 types(ElementType.REQUIREMENT, ElementType.TEST_CASE, ElementType.BLOCK,
                         ElementType.CLASS, ElementType.CONSTRAINT_BLOCK,
-                        ElementType.VIEW, ElementType.VIEWPOINT, ElementType.COMMENT),
+                        ElementType.VIEW, ElementType.VIEWPOINT, ElementType.RATIONALE, ElementType.PROBLEM, ElementType.COMMENT),
                 rel("containment", "satisfy", "verify", "refine", "deriveReqt", "copy", "trace",
                         "allocate"),
                 LAYOUT_ELK, "requirement");
@@ -113,6 +113,7 @@ public final class MetamodelRegistry {
         // ── 模块定义图：分类器与类型的主战场，枚举 / 数据类型 / 接口都在这里建 ──
         register(DiagramKind.BDD,
                 types(ElementType.BLOCK, ElementType.CLASS, ElementType.INTERFACE, ElementType.SIGNAL,
+                        ElementType.ENUMERATION_LITERAL, ElementType.PARAMETER,
                         ElementType.VALUE_TYPE, ElementType.DATA_TYPE, ElementType.PRIMITIVE_TYPE,
                         ElementType.ENUMERATION, ElementType.ASSOCIATION_CLASS, ElementType.COMPONENT,
                         ElementType.CONSTRAINT_BLOCK, ElementType.FLOW_SPECIFICATION,

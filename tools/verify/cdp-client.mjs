@@ -54,7 +54,7 @@ export async function connect() {
     writeFileSync(path, Buffer.from(data, 'base64'))
     return path
   }
-  return { call, evaluate, goto, screenshot, events, close: () => { for (const item of pending.values()) clearTimeout(item.timer); ws.close() } }
+  return { call, callSession: (session, method, params = {}) => send(method, params, session), evaluate, goto, screenshot, events, close: () => { for (const item of pending.values()) clearTimeout(item.timer); ws.close() } }
 }
 
 export async function waitFor(page, expr, tries = 100, gap = 250) {

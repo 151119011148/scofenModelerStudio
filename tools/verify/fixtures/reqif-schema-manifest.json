@@ -1,0 +1,91 @@
+{
+  "repository": "https://github.com/eclipse-rmf/org.eclipse.rmf",
+  "revision": "b711d21a259d78b93ce76ccaa3a0d73ac446fcd6",
+  "directory": "org.eclipse.rmf.reqif10/schema",
+  "files": [
+    {
+      "name": "driver.xsd",
+      "sha256": "4995bc97cf0a9b8462ca295006dd54d9a85fb820cf9fd6e134a51743fc44effd"
+    },
+    {
+      "name": "reqif.xsd",
+      "sha256": "9243f345540f25db3b53403da9ad9cd4744277ef01492ac3589937f533ba94c0"
+    },
+    {
+      "name": "xhtml-attribs-1.xsd",
+      "sha256": "ea799e090ff85f46dc06e5fe24d7e4ed530f71eec7d0d7b2f069a90f87593c72"
+    },
+    {
+      "name": "xhtml-blkphras-1.xsd",
+      "sha256": "9643012d45785eeac048958c2624f25a9ddad5797c69c936f1e10d30c6529caa"
+    },
+    {
+      "name": "xhtml-blkpres-1.xsd",
+      "sha256": "3ad4aa61474cdc8c38f56096c995d28d9ca1551f4d551c29b07bce4594ce81ed"
+    },
+    {
+      "name": "xhtml-blkstruct-1.xsd",
+      "sha256": "cd1bf98e49cbabf07c9c23d552a949eb1d96c25b85c1da2af0a65002b8da6ca4"
+    },
+    {
+      "name": "xhtml-datatypes-1.xsd",
+      "sha256": "8584bb2c15ade4a610d1bbcc7db18c88b46c7517cf26b474f0efecd76c9d367d"
+    },
+    {
+      "name": "xhtml-edit-1.xsd",
+      "sha256": "7f8e618fe5a5296972a705719a1cbd41e04d8d10e2ebf91cd71312c47e8ca12b"
+    },
+    {
+      "name": "xhtml-framework-1.xsd",
+      "sha256": "98bc33e22a114a7a3163554adab87e3db7cc7e8be1d0022f043dd1cc903a0ce0"
+    },
+    {
+      "name": "xhtml-hypertext-1.xsd",
+      "sha256": "5e6b0a2f92b782e5b21ae3e05ccbe8cf15d5c263758baaca718ef3daff8d057f"
+    },
+    {
+      "name": "xhtml-inlphras-1.xsd",
+      "sha256": "8e21cc77a63d82ae8ebdb154410e00f2df39435d943aae276328bb828b293b7f"
+    },
+    {
+      "name": "xhtml-inlpres-1.xsd",
+      "sha256": "5e59e3a713040f1730548066272b8dea47d2e8d9837778c802940e99a549d14d"
+    },
+    {
+      "name": "xhtml-inlstruct-1.xsd",
+      "sha256": "3fc860e5c3d28c9fd6873ea82c755651670a19ce5d062e77fedef314b9834620"
+    },
+    {
+      "name": "xhtml-inlstyle-1.xsd",
+      "sha256": "ad239953c6984ea9f52865aae74d26f49a6a226ecff143a66d51d1a5e3cbbe77"
+    },
+    {
+      "name": "xhtml-list-1.xsd",
+      "sha256": "45d0878e2347223812d5905509831ab3cddf99dedc4b05f6137a8af4ca37292f"
+    },
+    {
+      "name": "xhtml-object-1.xsd",
+      "sha256": "df4ffd4d9890772a1d9699f3217ac5dac3eaf7724136f5e0925763269f6614d1"
+    },
+    {
+      "name": "xhtml-param-1.xsd",
+      "sha256": "4404d1376231ff1ba9dc2f894b6edd934b216dcc030a671ce57fdd7ffd0d4a95"
+    },
+    {
+      "name": "xhtml-pres-1.xsd",
+      "sha256": "493e7e9c3e30410270d1e678c03b24e1606946f088bbd5948b7875195fbc2d22"
+    },
+    {
+      "name": "xhtml-table-1.xsd",
+      "sha256": "f25f5b12c472a62b00cc00a3f0aacd00428f14520a19d21a9384a356818a7aea"
+    },
+    {
+      "name": "xhtml-text-1.xsd",
+      "sha256": "848a940228f17af9949bdbc6c6e48437c25583f6afab057842a2de49de43b0ec"
+    },
+    {
+      "name": "xml.xsd",
+      "sha256": "61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede61b20c"
+    }
+  ]
+}

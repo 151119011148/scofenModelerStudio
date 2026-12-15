@@ -1,7 +1,7 @@
 import type { CommandRequest } from './types'
 import { requestId } from './projectWorkflow'
 export interface CommandDraft { id: string; project: string; user: string; session: string; at: string; error: string; command: CommandRequest }
-export const recoverableEngineeringPath = (path: string) => /^(edits|structure(?:\/create)?|authoring\/renumber|modules|checks\/rules\/repair|macros\/[0-9a-f-]{36}\/execute)$/.test(path)
+export const recoverableEngineeringPath = (path: string) => /^(edits|structure(?:\/create)?|reqif\/edit|authoring\/renumber|modules|checks\/rules\/repair|macros\/[0-9a-f-]{36}\/execute)$/.test(path)
 export function engineeringDraft(draft: CommandDraft, revision: number, id: string) {
   if (draft.command.type !== 'ENGINEERING_REQUEST') return null
   const { path, body } = draft.command.payload

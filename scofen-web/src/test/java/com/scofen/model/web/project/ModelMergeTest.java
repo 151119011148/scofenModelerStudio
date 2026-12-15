@@ -7,6 +7,17 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class ModelMergeTest {
+    @Test void frozenIntegerAndLiveLongDoNotInventConflictsIncludingInsideArrays() {
+        var base=ModelElement.of("requirement","Requirement","规范","root").withProperty("reqif:attributes",Map.of("count",3)).withProperty("reqif:document",List.of(Map.of("count",3)));
+        var target=base.withDocumentation("父工程修改").withProperty("reqif:attributes",Map.of("count",3L)).withProperty("reqif:document",List.of(Map.of("count",3L)));
+        var branch=base.withProperty("reqif:attributes",Map.of("count",7L)).withProperty("reqif:document",List.of(Map.of("count",7L)));
+        var result=ModelMerge.merge(model(base),model(target),model(branch),Map.of(),"");
+        assertThat(result.conflicts()).isEmpty();
+        var merged=result.snapshot().elements().get(0);assertThat(merged.documentation()).isEqualTo("父工程修改");
+        assertThat(((Number)((Map<?,?>)merged.property("reqif:attributes")).get("count")).longValue()).isEqualTo(7L);
+        // Numeric value changes are still genuine conflicts, independent of the JVM number class.
+        assertThat(ModelMerge.merge(model(base),model(target.withProperty("reqif:attributes",Map.of("count",9L))),model(branch),Map.of(),"").conflicts()).anyMatch(c -> c.field().endsWith("/count"));
+    }
     private final ModelElement block = ModelElement.of("block", "Block", "Baseline", "root");
     private ModelSnapshot model(ModelElement... elements) { return new ModelSnapshot(1, List.of(elements), List.of(), List.of(), List.of()); }
 

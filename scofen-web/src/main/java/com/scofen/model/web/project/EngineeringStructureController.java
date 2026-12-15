@@ -13,6 +13,7 @@ public final class EngineeringStructureController {
     private final ProjectRequest requests;
     public EngineeringStructureController(ProjectRequest requests) {this.requests=requests;}
     @GetMapping("/members/{id}") public Object members(HttpServletRequest request,@PathVariable String id) {var c=requests.open(request);return new SemanticModel(c.runtime().snapshot()).members(id);}
+    @GetMapping("/port-interfaces/{id}") public Object portInterfaces(HttpServletRequest request,@PathVariable String id){var c=requests.open(request);var model=c.runtime().snapshot();var value=new SemanticModel(model).portContract(id);return Map.of("revision",model.revision(),"provided",value.provided(),"required",value.required());}
     @PostMapping("/preview") public Object preview(HttpServletRequest request,@RequestBody Refactor input) {
         var c=requests.open(request);c.edit();synchronized(c.runtime()) {var before=c.runtime().snapshot();var after=ModelRefactoring.plan(before,input.operation());c.runtime().previewSnapshot(c.session(),input.revision(),after);return Map.of("revision",before.revision(),"changes",ProjectAnalysis.diff(before,after));}
     }

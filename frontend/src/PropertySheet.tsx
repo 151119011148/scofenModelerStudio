@@ -3,7 +3,7 @@ import type { ClipboardEvent, KeyboardEvent } from 'react'
 import { engineeringApi, getModel, getProjectId, getProperties } from './api'
 import { requestId } from './projectWorkflow'
 import type { Difference } from './projectWorkflow'
-import type { ModelElement, PropertyCatalogInfo, StyleMap } from './types'
+import type { ModelElement, ModelSnapshot, PropertyCatalogInfo, StyleMap } from './types'
 import { formatTsv, parseTsv, propertySpec, rectangleEdits, sheetValue, type PropertyCell, type SheetColumn } from './modelSheet'
 
 type Point = { row: number; column: number }
@@ -12,9 +12,10 @@ const DEFAULT_COLUMNS = ['name', '$type', '$ownerId', 'documentation']
 const text = (value: unknown) => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 const norm = (value: string) => value.replace(/_/g, '').toLowerCase()
 
-export function PropertySheet({ rows, allElements, revision, columns: chosen, onColumns, canEdit, onRefresh, sharedStyles }: {
+export function PropertySheet({ rows, allElements, model, revision, columns: chosen, onColumns, canEdit, onRefresh, sharedStyles }: {
   rows: ModelElement[]; allElements: ModelElement[]; revision: number; columns: string[]; onColumns: (keys: string[]) => void
   canEdit: boolean; onRefresh: () => Promise<unknown>
+  model?: ModelSnapshot
   sharedStyles?: Record<string, StyleMap>
 }) {
   const project = getProjectId()
@@ -53,7 +54,7 @@ export function PropertySheet({ rows, allElements, revision, columns: chosen, on
   const rectangle = { top: Math.min(anchor.row, end.row), bottom: Math.max(anchor.row, end.row), left: Math.min(anchor.column, end.column), right: Math.max(anchor.column, end.column) }
   const selected = (row: number, column: number) => row >= rectangle.top && row <= rectangle.bottom && column >= rectangle.left && column <= rectangle.right
   const labelValue = (element: ModelElement, column: SheetColumn) => {
-    const value = sheetValue(element, column.key)
+    const value = sheetValue(element, column.key, model)
     if (column.key === '$ownerId') return allElements.find(item => item.id === value)?.name ?? text(value)
     const spec = propertySpec(catalog, element, column.key)
     if (spec?.kind === 'REFERENCE' && spec.referencesElement) return allElements.find(item => item.id === value)?.name ?? text(value)
@@ -79,7 +80,7 @@ export function PropertySheet({ rows, allElements, revision, columns: chosen, on
   const copy = (event: ClipboardEvent) => {
     if ((event.target as HTMLElement).matches('input,textarea,select')) return
     event.preventDefault(); event.stopPropagation()
-    const values = displayed.slice(rectangle.top, rectangle.bottom + 1).map(row => columns.slice(rectangle.left, rectangle.right + 1).map(column => sheetValue(row, column.key)))
+    const values = displayed.slice(rectangle.top, rectangle.bottom + 1).map(row => columns.slice(rectangle.left, rectangle.right + 1).map(column => sheetValue(row, column.key, model)))
     event.clipboardData.setData('text/plain', formatTsv(values))
   }
   const keyboard = (event: KeyboardEvent) => {
@@ -131,7 +132,7 @@ export function PropertySheet({ rows, allElements, revision, columns: chosen, on
                 const point = { row, column: c }; if (!event.shiftKey) setAnchor(point); setEnd(point)
               }} onPointerEnter={event => { if (event.buttons === 1) setEnd({ row, column: c }) }}
               onDoubleClick={event => { event.stopPropagation(); if (!canEdit || readonly || busy) return
-                setEditing({ row, column: c }); setDraft(text(sheetValue(element, column.key)))
+                setEditing({ row, column: c }); setDraft(text(sheetValue(element, column.key, model)))
               }}>
               {isEditing ? <div className="property-sheet-editor" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') setEditing(null); if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); applyDraft() } }}>
                 {spec?.kind === 'ENUM' || spec?.kind === 'BOOLEAN' || spec?.kind === 'REFERENCE' && spec.referencesElement

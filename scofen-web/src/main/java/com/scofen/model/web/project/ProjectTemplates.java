@@ -22,9 +22,8 @@ final class ProjectTemplates {
         records.save(project,KIND,template.id(),template);return new Info(template.id(),title,version,project,snapshot.revision(),template.at(),snapshot.elements().size(),snapshot.diagrams().size());
     }
     void copyConfiguration(String target,Template template){
-        for(String kind:ProjectConfigurationSnapshot.KINDS){Object raw=template.configuration().get(kind);if(!(raw instanceof List<?> list))continue;
-            for(Object item:list)if(item instanceof Map<?,?> values){String id=kind.equals(ProjectAuthoring.OPTIONS)||kind.equals("engineering-review-policy")?"project":Objects.toString(values.get("id"),"");if(!id.isBlank())records.save(target,kind,id,values);}
-        }
+        ExchangeArchives.copyReferences(records,template.sourceProject(),target,template.snapshot());
+        ProjectConfigurationSnapshot.copy(records,target,template.configuration());
         records.save(target,"template-origin","project",Map.of("templateId",template.id(),"name",template.name(),"version",template.version(),"sourceProject",template.sourceProject(),"sourceRevision",template.sourceRevision()));
     }
     static ModelSnapshot instantiate(Template template,String name,long revision){

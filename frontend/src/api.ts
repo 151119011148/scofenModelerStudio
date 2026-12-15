@@ -198,6 +198,7 @@ export function engineeringApi(project: string) {
   })
   return {
     get: <T>(path: string) => call<T>(path),
+    download: async (path: string) => (await authenticatedResponse(`${BASE}api/project/engineering/${path}`, { headers: { 'X-Scofen-Project': project } })).blob(),
     send: async <T>(path: string, body: unknown, method = 'POST') => {
       const user = loadSession()?.user.username
       try { return await call<T>(path, { method, body: JSON.stringify(body) }) }

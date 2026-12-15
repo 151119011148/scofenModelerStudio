@@ -10,6 +10,26 @@ public final class SemanticModel {
     private final Map<String,List<String>> generals = new HashMap<>();
     private final Map<String,List<ModelElement>> children = new HashMap<>();
     private final Map<String,Set<String>> ancestors = new HashMap<>();
+    private final Map<String,PortContract> ports=new HashMap<>();
+    public record PortContract(List<String> provided,List<String> required) {}
+    /** UML Port contracts derive from the type and conjugation, not writable derived properties. */
+    public PortContract portContract(String id){return ports.computeIfAbsent(id,key -> {
+        var port=elements.get(key);if(!is(port,UmlMetaclass.PORT))throw new ValidationException("对象不是端口");
+        var provided=new LinkedHashSet<String>();var required=new LinkedHashSet<String>();String typeId=reference(port,"type");var type=elements.get(typeId);
+        if(is(type,UmlMetaclass.INTERFACE))provided.add(typeId);
+        else if(is(type,UmlMetaclass.CLASSIFIER)){
+            var owners=new HashSet<>(ancestors(typeId));owners.add(typeId);
+            for(var relation:model.relationships())if(owners.contains(relation.sourceId())&&is(elements.get(relation.targetId()),UmlMetaclass.INTERFACE)){
+                if(relation.type().equals("interfaceRealization"))provided.add(relation.targetId());
+                else if(relation.type().equals("usage"))required.add(relation.targetId());
+            }
+        }
+        if(Boolean.TRUE.equals(port.property("isConjugated"))){var swap=provided;provided=required;required=swap;}
+        // Historical exchange files can carry these derived sets explicitly. Retain their declared
+        // contracts while new authoring uses type/conjugation and keeps the properties read-only.
+        provided.addAll(refs(port.property("provided")));required.addAll(refs(port.property("required")));
+        return new PortContract(List.copyOf(provided),List.copyOf(required));
+    });}
     public SemanticModel(ModelSnapshot model) {
         this.model = model;
         model.elements().forEach(e -> { elements.put(e.id(), e); children.computeIfAbsent(Objects.toString(e.ownerId(), ""), k -> new ArrayList<>()).add(e); });
@@ -106,14 +126,14 @@ public final class SemanticModel {
                     if (a != null && b != null && !conforms(a,b) && !conforms(b,a)) relError(issues,"BINDING_TYPE",relation,"绑定连接器两端类型不相容");
                 }
                 if (is(source,UmlMetaclass.PORT) && is(target,UmlMetaclass.PORT)) {
-                    for (String required : refs(source.property("required"))) if (!provided(target,required)) relError(issues,"PORT_CONTRACT",relation,"目标端口未提供源端口所需接口："+required);
-                    for (String required : refs(target.property("required"))) if (!provided(source,required)) relError(issues,"PORT_CONTRACT",relation,"源端口未提供目标端口所需接口："+required);
+                    for (String required : portContract(source.id()).required()) if (!provided(target,required)) relError(issues,"PORT_CONTRACT",relation,"目标端口未提供源端口所需接口："+required);
+                    for (String required : portContract(target.id()).required()) if (!provided(source,required)) relError(issues,"PORT_CONTRACT",relation,"源端口未提供目标端口所需接口："+required);
                 }
             }
         }
         return List.copyOf(issues);
     }
-    private boolean provided(ModelElement port, String required) { return refs(port.property("provided")).stream().anyMatch(actual -> conforms(actual,required)); }
+    private boolean provided(ModelElement port, String required) { return portContract(port.id()).provided().stream().anyMatch(actual -> conforms(actual,required)); }
     private static double bound(ModelElement e, String key, double fallback) {
         Object value = e.property(key+"Value"); if(value==null) value=e.property(key); if (value == null) return fallback;
         if ("*".equals(value.toString()) || "-1".equals(value.toString())) return Double.POSITIVE_INFINITY;

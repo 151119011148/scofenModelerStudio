@@ -10,6 +10,7 @@ import com.scofen.model.core.CommandExecutor;
 import com.scofen.model.core.Patch;
 import com.scofen.model.core.ProjectRoot;
 import com.scofen.model.metamodel.Diagram;
+import com.scofen.model.metamodel.PropertyCatalog;
 import com.scofen.model.metamodel.DiagramKind;
 import com.scofen.model.metamodel.ModelElement;
 import com.scofen.model.metamodel.ModelSnapshot;
@@ -176,7 +177,7 @@ public class ExchangeController {
      * 每个项目的 id 固定一致。导入时保留本地那份，导入文件里带来的那份连同
      * 指向它的关系、图引用与记号一并丢弃——否则替换后的世界里会留下悬空引用。</p>
      */
-    private ModelSnapshot stripExtension(ModelSnapshot snapshot) {
+    public static ModelSnapshot stripExtension(ModelSnapshot snapshot) {
         java.util.Set<String> extensionIds = com.scofen.model.metamodel.ExtensionLibrary
                 .subtreeIds(snapshot.elements());
         List<ModelElement> elements = snapshot.elements().stream()
@@ -199,7 +200,7 @@ public class ExchangeController {
     }
 
     /** 本地项目根元素 id：顶层（ownerId 为空）的那个元素，按位置判定以兼容存量数据。 */
-    private String localRootId(ModelSnapshot snapshot) {
+    public static String localRootId(ModelSnapshot snapshot) {
         return snapshot.elements().stream()
                 .filter(ProjectRoot::isRoot)
                 .map(ModelElement::id)
@@ -213,7 +214,7 @@ public class ExchangeController {
      * <p>导入文件可能来自另一个项目，其根元素 id 未必是 {@code model-root}。
      * 若不归一，本地扩展包（挂在本地根下）会指向一个不存在的根。</p>
      */
-    private ModelSnapshot remapRoot(ModelSnapshot snapshot, String localRootId) {
+    public static ModelSnapshot remapRoot(ModelSnapshot snapshot, String localRootId) {
         String importedRootId = snapshot.elements().stream()
                 .filter(ProjectRoot::isRoot)
                 .map(ModelElement::id)
@@ -227,7 +228,7 @@ public class ExchangeController {
                         importedRootId.equals(element.id()) ? localRootId : element.id(),
                         element.type(), element.name(), element.stereotypes(),
                         importedRootId.equals(element.ownerId()) ? localRootId : element.ownerId(),
-                        element.documentation(), element.taggedValues(), element.xmiId(), element.properties()))
+                        element.documentation(), element.taggedValues(), element.xmiId(), remapReferences(element.properties(), importedRootId, localRootId)))
                 .toList();
         List<Relationship> relationships = snapshot.relationships().stream()
                 .map(relation -> new Relationship(relation.id(), relation.type(),
@@ -235,7 +236,7 @@ public class ExchangeController {
                         importedRootId.equals(relation.targetId()) ? localRootId : relation.targetId(),
                         relation.name(), relation.documentation(), relation.stereotypes(),
                         importedRootId.equals(relation.ownerId()) ? localRootId : relation.ownerId(),
-                        relation.taggedValues(), relation.properties()))
+                        relation.taggedValues(), remapReferences(relation.properties(), importedRootId, localRootId)))
                 .toList();
         List<Diagram> diagrams = snapshot.diagrams().stream()
                 .map(diagram -> new Diagram(diagram.id(), diagram.kind(), diagram.name(),
@@ -261,7 +262,7 @@ public class ExchangeController {
      * 不属于用户模型，换进来反而会让扩展包与本项目的元模型版本脱节。
      * 扩展包之外的内容（元素、关系、图、记号）整体替换。</p>
      */
-    private Map<String, Object> importPayload(ModelSnapshot imported, ModelSnapshot current) {
+    public static Map<String, Object> importPayload(ModelSnapshot imported, ModelSnapshot current) {
         List<Map<String, Object>> elements = new ArrayList<>();
         List<Map<String, Object>> relationships = new ArrayList<>();
         List<Map<String, Object>> diagrams = new ArrayList<>();
@@ -308,6 +309,7 @@ public class ExchangeController {
             row.put("ownerId", diagram.ownerId() == null ? "" : diagram.ownerId());
             row.put("elementIds", diagram.elementIds());
             row.put("relationshipIds", diagram.relationshipIds());
+            row.put("style", diagram.style());row.put("customTypeId",java.util.Objects.toString(diagram.customTypeId(),""));row.put("hiddenRelationshipIds",diagram.hiddenRelationshipIds());
             diagrams.add(row);
         }
         for (Notation notation : imported.notations()) {
@@ -331,6 +333,10 @@ public class ExchangeController {
         // 逆命令所需的「被替换掉的旧内容」由仓储在应用命令时自行留档，
         // 这里不必再传一遍——那会让载荷体积翻倍。
         return payload;
+    }
+
+    private static Map<String,Object> remapReferences(Map<String,Object> values,String oldId,String nextId){
+        var result=new LinkedHashMap<String,Object>();values.forEach((key,value) -> {boolean reference=java.util.Arrays.stream(com.scofen.model.metamodel.ElementType.values()).flatMap(type -> PropertyCatalog.forType(type).stream()).anyMatch(spec -> spec.key().equals(key)&&PropertyCatalog.referencesElement(spec));result.put(key,reference?(value instanceof java.util.Collection<?> list?list.stream().map(v -> oldId.equals(v)?nextId:v).toList():oldId.equals(value)?nextId:value):value);});return result;
     }
 
     /** 侧车内容，供前端展示与校验用（不落库）。 */

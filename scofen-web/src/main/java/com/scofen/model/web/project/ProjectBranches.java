@@ -58,12 +58,15 @@ final class ProjectBranches {
         var branch = new Branch(entry.id(), name, baseline.info().id());
         try {
             var runtime = projects.resolve(entry.id());
+            ExchangeArchives.copyReferences(records, project, entry.id(), baseline.snapshot());
+            ProjectConfigurationSnapshot.copy(records, entry.id(), baseline.configuration());
             LibraryProtection.changing("*",() -> runtime.restoreSnapshot(ProjectAccess.session(actor, "branch-create"), runtime.revision(),
                     UUID.randomUUID().toString(), baseline.snapshot()));
             records.save(project, KIND, entry.id(), branch);
         } catch (RuntimeException ex) {
             directory.removeProject(entry.id());
             projects.remove(entry.id());
+            records.forget(entry.id());
             throw ex;
         }
         return branch;
@@ -95,6 +98,7 @@ final class ProjectBranches {
             var errors = new ValidationEngine().validateFull(result.snapshot()).stream()
                     .filter(issue -> issue.severity().equals(ValidationIssue.ERROR)).toList();
             if (!errors.isEmpty()) throw new ValidationException("合并结果存在结构错误：" + errors.get(0).message());
+            ExchangeArchives.copyReferences(records, branch.id(), project, result.snapshot());
             return runtime.restoreSnapshot(session, target.revision(), UUID.randomUUID().toString(), result.snapshot()).revision();
         }
     }

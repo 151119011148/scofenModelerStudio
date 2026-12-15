@@ -29,6 +29,9 @@ public class ApiExceptionHandler {
                 "message", ex.getMessage()));
     }
 
+    @ExceptionHandler(com.scofen.model.xmi.ExchangeException.class)
+    public ResponseEntity<Map<String,Object>> exchange(com.scofen.model.xmi.ExchangeException ex){return ResponseEntity.badRequest().body(Map.of("error","exchange_failed","message",ex.getMessage()));}
+
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, Object>> illegalState(IllegalStateException ex) {
         return ResponseEntity.badRequest().body(Map.of(
