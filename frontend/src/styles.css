@@ -2437,52 +2437,6 @@ body.col-resizing * { cursor: col-resize !important; }
 .relation-list { padding-left: 4px; }
 
 .chart-group { margin-bottom: 10px; }
-.chart-group-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin-bottom: 3px;
-  padding: 3px 2px;
-  border: none;
-  border-bottom: 1px dashed var(--line);
-  background: transparent;
-  border-radius: 4px 4px 0 0;
-  font-family: var(--sans);
-  font-size: var(--workbench-font);
-  color: var(--text-3);
-  text-align: left;
-  cursor: pointer;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.chart-group-head:hover { background: var(--surface-2); color: var(--accent-text); border-bottom-color: var(--accent); }
-.chart-group-chevron {
-  display: inline-block;
-  width: 10px;
-  font-size: 9px;
-  line-height: 1;
-  color: var(--text-3);
-  transition: transform .15s ease;
-}
-.chart-group-chevron.collapsed { transform: rotate(-90deg); }
-.chart-group-head:hover .chart-group-chevron { color: var(--accent-text); }
-.chart-group-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.chart-group-count { margin-left: auto; font-family: var(--mono); font-size: var(--workbench-small); font-weight: 400; flex: none; }
-.panel-title-charts { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
-.chart-group-actions { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
-.chart-group-action {
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  color: var(--text-3);
-  border-radius: 4px;
-  padding: 1px 6px;
-  font-family: inherit;
-  font-size: var(--workbench-small);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.chart-group-action:hover { color: var(--accent-text); border-color: var(--accent); }
 .chart-row {
   display: flex;
   align-items: center;
@@ -2502,9 +2456,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .chart-row.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .chart-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-row-count { font-family: var(--mono); font-size: var(--workbench-small); color: var(--text-3); }
-/* 图表行和分组的图标对齐，图名随图标缩进。 */
 .chart-item { padding-inline-start: 22px; }
-.chart-item[data-diagram-id] { padding-inline-start: 18px; }
 .chart-group-note { margin: 2px 0 0 22px; font-family: var(--mono); font-size: var(--workbench-small); color: var(--text-3); }
 .browser-note { margin: 10px 0 0; font-size: var(--workbench-small); line-height: 1.6; color: var(--text-3); }
 

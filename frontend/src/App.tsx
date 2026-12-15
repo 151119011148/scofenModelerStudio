@@ -119,6 +119,7 @@ import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTyp
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import { DiagramNotationInstance } from './DiagramNotationInstance'
+import { DiagramBrowser } from './DiagramBrowser'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
   diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
@@ -1337,18 +1338,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [diagramJump, setDiagramJump] = useState<DiagramJump>('new')
   const draggedTab = useRef<string | null>(null)
   const canvasRef = useRef<HTMLElement | null>(null)
-  /** 左栏视图：项目（包树）/ 图表（按图类型）/ 模型库（扩展包与元类构造型）。 */
+  /** 左栏视图：项目树、图表浏览器、表格和模型库。 */
   const [leftTab, setLeftTab] = useState<'project' | 'charts' | 'tables' | 'library'>('project')
-  /** 图表页按图类型分组后，被折叠的类型集合：偏好落 localStorage，刷新后保持。 */
-  const [collapsedChartKinds, setCollapsedChartKinds] = useState<Set<string>>(() => {
-    try {
-      const raw = window.localStorage.getItem('scofen.modeler.collapsedChartKinds')
-      const parsed: unknown = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? new Set(parsed.filter((k): k is string => typeof k === 'string')) : new Set()
-    } catch {
-      return new Set()
-    }
-  })
   const [treeFilter, setTreeFilter] = useState('')
   /** 被手动折叠的「关系」虚拟分组：默认全部展开，便于一眼看到端点挂载。 */
   const [collapsedRelationGroups, setCollapsedRelationGroups] = useState<Set<string>>(() => new Set())
@@ -1739,15 +1730,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       // 忽略存储失败。
     }
   }, [frameDefaultOpen])
-
-  /** 图表分组的折叠状态落 localStorage：刷新后保持上次展开/折叠的类型。 */
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('scofen.modeler.collapsedChartKinds', JSON.stringify([...collapsedChartKinds]))
-    } catch {
-      // 隐私模式 / 禁用存储时忽略。
-    }
-  }, [collapsedChartKinds])
 
   /** 左栏宽度落 localStorage：刷新后保持上次拖到的位置。 */
   useEffect(() => {
@@ -2635,23 +2617,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     return hits
   }, [treeFilter, projectElements, hiddenPresetTreeIds, model.diagrams, diagramById, elementById, extensionElements, extensionElementById])
-
-  /** 图表视图：按图类型分组，和工具箱的九图语义一致。 */
-  const diagramsByKind = useMemo(() => {
-    const map = new Map<string, Diagram[]>()
-    for (const diagram of model.diagrams) {
-      // 自定义图（扩展图库的 16 张模板、用户自建图种类）按自己的类型分组：
-      // 挂到基底 kind 下会被埋进「模块定义图 / 包图」里，等于在图表视图里消失。
-      const key = diagram.customTypeId ?? diagram.kind
-      const list = map.get(key)
-      if (list) {
-        list.push(diagram)
-      } else {
-        map.set(key, [diagram])
-      }
-    }
-    return [...map.entries()]
-  }, [model.diagrams])
 
   /** 模型库视图：通用扩展包（SysML / UML）及其元类、构造型、关系数量。 */
   const libraryPackages = useMemo(() => {
@@ -7664,6 +7629,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     jumpToDiagram(diagramId, mode)
     setSelectedDiagramId(diagramId)
     setSelectedId(null)
+    setSelectedRelationId(null)
   }
 
   const locateProjectObject = (target: ObjectTarget) => {
@@ -9258,7 +9224,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               className={`tree-head-tab ${leftTab === 'library' ? 'active' : ''}`}
               onClick={() => setLeftTab('library')}
             >{t('模型库')}</button>
-            <span className="tree-head-count" title={t('项目元素数（不含隔离的扩展包）')}>{projectElements.length}</span>
+            {leftTab !== 'charts' && <span className="tree-head-count" title={t('项目元素数（不含隔离的扩展包）')}>{projectElements.length}</span>}
             <button
               type="button"
               className="tree-head-search"
@@ -9298,82 +9264,26 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 <span className="ext-toggle-mark" aria-hidden="true">{showExtensions ? '◉' : '○'}</span>
               </button>
             </div>
-          ) : leftTab === 'charts' ? (
-            <div className="panel-title panel-title-charts">
-              <span>{t('按图类型分组 · 共 {count} 张', { count: model.diagrams.length })}</span>
-              <span className="chart-group-actions">
-                <button
-                  type="button"
-                  className="chart-group-action"
-                  onClick={() => setCollapsedChartKinds(new Set())}
-                >{t('展开全部')}</button>
-                <button
-                  type="button"
-                  className="chart-group-action"
-                  onClick={() => setCollapsedChartKinds(new Set(diagramsByKind.map(([kind]) => kind)))}
-                >{t('折叠全部')}</button>
-              </span>
-            </div>
           ) : leftTab === 'tables' ? (
             <div className="panel-title">{t('表格与矩阵 · 双击打开视图')}</div>
-          ) : (
+          ) : leftTab === 'library' && (
             <div className="panel-title">
               {t('通用扩展包 · 元类 / 构造型 / 关系')}
             </div>
           )}
           {leftTab === 'project' && <CollectionsNav key={activeProjectId} project={activeProjectId} revision={model.revision} catalog={queryCatalog} elements={projectElements} onSelect={id => selectOnTree({ kind: 'element', id })} />}
           <div
-            className={`browser${treeVirtual ? ' virtualized' : ''}`}
+            className={`browser${treeVirtual ? ' virtualized' : ''}${leftTab === 'charts' ? ' diagram-browser' : ''}`}
             ref={browserRef}
             onScroll={handleTreeScroll}
             onContextMenu={(event) => openMenu(event, { kind: 'root', id: null })}
           >
             {leftTab === 'charts' ? (
-              <>
-                {diagramsByKind.map(([kind, list]) => {
-                  // 自定义图类型的 key 是定义元素 id，图符仍用它的基底 kind（目录里带着）。
-                  const customType = customization?.diagramTypes.find((item) => item.id === kind)
-                  return (
-                  <section className="chart-group" key={kind}>
-                    <button
-                      type="button"
-                      className="chart-group-head"
-                      aria-expanded={!collapsedChartKinds.has(kind)}
-                      title={collapsedChartKinds.has(kind) ? t('展开该类型') : t('折叠该类型')}
-                      onClick={() => setCollapsedChartKinds((previous) => {
-                        const next = new Set(previous)
-                        if (next.has(kind)) {
-                          next.delete(kind)
-                        } else {
-                          next.add(kind)
-                        }
-                        return next
-                      })}
-                    >
-                      <span className={`chart-group-chevron ${collapsedChartKinds.has(kind) ? 'collapsed' : ''}`} aria-hidden="true">▾</span>
-                      <DiagramIcon code={customType?.baseKind ?? list[0]?.kind ?? kind} size={16} />
-                      <span className="chart-group-label">{diagramLabel(kind)}</span>
-                      <span className="chart-group-count">{list.length}</span>
-                    </button>
-                    {!collapsedChartKinds.has(kind) && list.map((diagram) => (
-                      <button
-                        type="button"
-                        key={diagram.id}
-                        className={`chart-row chart-item ${diagram.id === activeDiagramId ? 'active' : ''}`}
-                        data-diagram-id={diagram.id}
-                        title={t('{name} · {count} 个元素', { name: diagram.name, count: diagram.elementIds.length })}
-                        onClick={() => activateTreeDiagram(diagram.id)}
-                      >
-                        <DiagramIcon code={diagram.kind} size={16} title={diagramLabel(kind)} />
-                        <span className="chart-row-name">{diagram.name}</span>
-                        <span className="chart-row-count">{diagram.elementIds.length}</span>
-                      </button>
-                    ))}
-                  </section>
-                  )
-                })}
-                {diagramsByKind.length === 0 && <p className="hint">{t('暂无图，右键空白处新建图')}</p>}
-              </>
+              <DiagramBrowser key={JSON.stringify([session.user.username, activeProjectId])}
+                account={session.user.username} project={activeProjectId}
+                diagrams={model.diagrams} elements={elementById} activeId={activeDiagramId}
+                label={diagramLabel} open={activateTreeDiagram}
+                menu={(event, id) => openMenu(event, { kind: 'diagram', id })} />
             ) : leftTab === 'tables' ? (
               <>
                 {TABLE_VIEWS.map((item) => (
