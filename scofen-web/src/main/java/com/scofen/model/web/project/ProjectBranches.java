@@ -24,11 +24,11 @@ final class ProjectBranches {
 
     record Branch(String id, String name, String baseline) {}
     record Create(String baseline, String name) {}
-    record Merge(String branch, long targetRevision, long branchRevision, String conflicts) {}
-    record Conflict(String type, String id, Object target, Object branch) {}
+    record Merge(String branch, long targetRevision, long branchRevision, String conflicts, Map<String, String> choices) {
+        Merge(String branch, long targetRevision, long branchRevision, String conflicts) { this(branch, targetRevision, branchRevision, conflicts, Map.of()); }
+    }
     record Plan(long targetRevision, long branchRevision, List<ProjectAnalysis.Difference> changes,
-                List<Conflict> conflicts) {}
-    private record Merged(ModelSnapshot snapshot, List<Conflict> conflicts) {}
+                List<ModelMerge.Conflict> conflicts) {}
 
     private final ProjectRecords records;
     private final ProjectRegistry projects;
@@ -73,7 +73,7 @@ final class ProjectBranches {
         var branch = readableBranch(project, actor, branchId);
         var target = projects.resolve(project).snapshot();
         var source = projects.resolve(branch.id()).snapshot();
-        var result = prepare(workflow.baseline(project, branch.baseline()).snapshot(), target, source, false);
+        var result = ModelMerge.merge(workflow.baseline(project, branch.baseline()).snapshot(), target, source, Map.of(), "");
         return new Plan(target.revision(), source.revision(), ProjectAnalysis.diff(target, result.snapshot()), result.conflicts());
     }
 
@@ -86,9 +86,11 @@ final class ProjectBranches {
             if (source.revision() != request.branchRevision() || target.revision() != request.targetRevision()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "模型版本已变化，请重新预览合并");
             }
-            var result = prepare(workflow.baseline(project, branch.baseline()).snapshot(), target, source, "branch".equals(request.conflicts()));
-            if (!result.conflicts().isEmpty() && !List.of("branch", "target").contains(Objects.toString(request.conflicts(), ""))) {
-                throw new ValidationException("请选择如何处理冲突对象");
+            var choices = request.choices() == null ? Map.<String, String>of() : request.choices();
+            var result = ModelMerge.merge(workflow.baseline(project, branch.baseline()).snapshot(), target, source, choices, request.conflicts());
+            if (result.conflicts().stream().anyMatch(conflict -> !choices.containsKey(conflict.key()))
+                    && !List.of("branch", "target").contains(Objects.toString(request.conflicts(), ""))) {
+                throw new ValidationException("请逐项选择如何处理冲突字段");
             }
             var errors = new ValidationEngine().validateFull(result.snapshot()).stream()
                     .filter(issue -> issue.severity().equals(ValidationIssue.ERROR)).toList();
@@ -103,37 +105,4 @@ final class ProjectBranches {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到可读的模型分支"));
     }
 
-    private static Merged prepare(ModelSnapshot base, ModelSnapshot target, ModelSnapshot source, boolean preferBranch) {
-        List<Conflict> conflicts = new ArrayList<>();
-        var elements = mergeObjects("element", base.elements(), target.elements(), source.elements(), item -> item.id(), preferBranch, conflicts);
-        var relations = mergeObjects("relationship", base.relationships(), target.relationships(), source.relationships(), item -> item.id(), preferBranch, conflicts);
-        var diagrams = mergeObjects("diagram", base.diagrams(), target.diagrams(), source.diagrams(), item -> item.id(), preferBranch, conflicts);
-        var notations = mergeObjects("notation", base.notations(), target.notations(), source.notations(), item -> item.id(), preferBranch, conflicts);
-        return new Merged(new ModelSnapshot(target.revision(), elements, relations, diagrams, notations, target.comments()), List.copyOf(conflicts));
-    }
-
-    private static <T> List<T> mergeObjects(String type, List<T> base, List<T> target, List<T> source,
-                                            Function<T, String> id, boolean preferBranch, List<Conflict> conflicts) {
-        Map<String, T> ancestors = indexed(base, id);
-        Map<String, T> targetValues = indexed(target, id);
-        Map<String, T> sourceValues = indexed(source, id);
-        Map<String, T> result = new LinkedHashMap<>(targetValues);
-        for (String key : java.util.stream.Stream.concat(ancestors.keySet().stream(), sourceValues.keySet().stream()).distinct().toList()) {
-            T old = ancestors.get(key), branch = sourceValues.get(key), current = targetValues.get(key);
-            if (Objects.equals(old, branch) || Objects.equals(current, branch)) continue;
-            if (!Objects.equals(old, current)) {
-                conflicts.add(new Conflict(type, key, current, branch));
-                if (!preferBranch) continue;
-            }
-            if (branch == null) result.remove(key);
-            else result.put(key, branch);
-        }
-        return List.copyOf(result.values());
-    }
-
-    private static <T> Map<String, T> indexed(List<T> items, Function<T, String> id) {
-        Map<String, T> values = new LinkedHashMap<>();
-        for (T item : items) values.put(id.apply(item), item);
-        return values;
-    }
 }

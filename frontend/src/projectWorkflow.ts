@@ -23,6 +23,7 @@ export interface ObjectLink {
 }
 
 export interface ViewSettings {
+  queryId?: string
   scopeId: string
   query: string
   mode: string
@@ -75,7 +76,7 @@ export interface BaselineInfo {
 }
 
 export interface Difference {
-  type: ObjectTarget['type']
+  type: ObjectTarget['type'] | 'notation'
   id: string
   label: string
   action: 'add' | 'remove' | 'update'
@@ -91,13 +92,15 @@ export interface Baseline {
   changes: Difference[]
   reviews: Review[]
   evidence: Evidence[]
+  configuration?: Record<string, unknown>
 }
 
 export interface BranchPlan {
   targetRevision: number
   branchRevision: number
   changes: Difference[]
-  conflicts: { type: string; id: string; target: unknown; branch: unknown }[]
+  conflicts: { key: string; type: string; id: string; field: string; base: unknown; target: unknown; branch: unknown;
+    basePresent: boolean; targetPresent: boolean; branchPresent: boolean }[]
 }
 
 export interface ProjectOverview {

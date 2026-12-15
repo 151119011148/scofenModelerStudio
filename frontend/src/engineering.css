@@ -1,0 +1,18 @@
+.engineering-workbench { color: var(--text); font-size: var(--workbench-font, 14px); }
+.engineering-workbench fieldset { margin: 12px 0; padding: 12px; border: 1px solid var(--line-2); min-width: 0; }
+.engineering-workbench label { display: inline-flex; gap: 8px; align-items: center; margin: 6px 12px 6px 0; }
+.engineering-workbench input:not([type=checkbox]), .engineering-workbench select { min-height: 34px; max-width: 100%; }
+.engineering-condition-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.engineering-condition-row input:first-child { min-width: 230px; flex: 1; }
+.engineering-results { max-height: 380px; overflow: auto; padding-left: 20px; }
+.engineering-results li { margin: 6px 0; }
+.engineering-tabs { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 10px; }
+.engineering-tabs button[aria-pressed=true] { background: var(--action-bg); color: #fff; }
+.engineering-workbench details { margin: 10px 0; }
+.property-sheet td { user-select: none; min-width: 120px; max-width: 460px; overflow-wrap: anywhere; }
+.property-sheet td.sheet-selected { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; }
+.property-sheet td.sheet-readonly { color: var(--text-3); }
+.property-sheet-columns { display: flex; flex-wrap: wrap; gap: 10px; max-height: 280px; max-width: 900px; overflow: auto; padding: 12px; background: var(--surface); border: 1px solid var(--line-2); }
+.property-sheet-editor { display: flex; gap: 6px; }
+.property-sheet-editor input, .property-sheet-editor select { width: 200px; }
+.property-sheet-preview { margin: 14px; padding: 14px; border: 1px solid var(--line-2); background: var(--surface); }

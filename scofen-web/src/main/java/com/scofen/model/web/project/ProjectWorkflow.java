@@ -5,6 +5,7 @@ import com.scofen.model.core.ValidationEngine;
 import com.scofen.model.core.ValidationException;
 import com.scofen.model.core.ValidationIssue;
 import com.scofen.model.metamodel.ElementType;
+import com.scofen.model.metamodel.PropertyCatalog;
 import com.scofen.model.metamodel.ModelSnapshot;
 import com.scofen.model.web.auth.AuthService.Principal;
 import org.springframework.stereotype.Component;
@@ -28,7 +29,12 @@ public final class ProjectWorkflow {
     private static final String RESTORE = "restore";
 
     public record Settings(String scopeId, String query, String mode, String sort, List<String> columns,
-                           String rowType, String columnType, String relationType, boolean swapped, String missing) {}
+                           String rowType, String columnType, String relationType, boolean swapped, String missing, String queryId) {
+        public Settings(String scopeId, String query, String mode, String sort, List<String> columns, String rowType,
+                        String columnType, String relationType, boolean swapped, String missing) {
+            this(scopeId, query, mode, sort, columns, rowType, columnType, relationType, swapped, missing, "");
+        }
+    }
     public record View(String id, String name, String kind, Settings settings) {}
     public record Message(String author, String authorName, String text, String at) {}
     public record Review(String id, ProjectAnalysis.Target target, long revision, String status,
@@ -37,7 +43,13 @@ public final class ProjectWorkflow {
                            String actor, String at) {}
     public record BaselineInfo(String id, String name, long revision, String author, String at,
                                String notes, String comparedTo) {}
-    public record Baseline(BaselineInfo info, ModelSnapshot snapshot, List<Review> reviews, List<Evidence> evidence) {}
+    public record Baseline(BaselineInfo info, ModelSnapshot snapshot, List<Review> reviews, List<Evidence> evidence,
+                           Map<String, Object> configuration) {
+        public Baseline { configuration = configuration == null ? Map.of() : Map.copyOf(configuration); }
+        public Baseline(BaselineInfo info, ModelSnapshot snapshot, List<Review> reviews, List<Evidence> evidence) {
+            this(info, snapshot, reviews, evidence, Map.of());
+        }
+    }
     public record Restoration(String id, String baselineId, long fromRevision, long revision, String author, String at) {}
 
     private final ProjectRecords records;
@@ -55,12 +67,15 @@ public final class ProjectWorkflow {
             throw new ValidationException("共享视图名称已存在");
         }
         Settings supplied = input.settings();
-        Set<String> allowed = Set.of("id", "name", "type", "text", "satisfy", "verify", "status", "execution");
+        Set<String> allowed = new java.util.HashSet<>(Set.of("id", "name", "type", "text", "satisfy", "verify", "status", "execution", "$type", "$ownerId"));
+        for (var type : ElementType.values()) PropertyCatalog.forType(type).forEach(property -> allowed.add(property.key()));
+        if (supplied.columns() != null && supplied.columns().size() > 100) throw new ValidationException("每个视图最多显示 100 列");
         List<String> columns = supplied.columns() == null ? List.of() : supplied.columns().stream()
                 .filter(Objects::nonNull).filter(allowed::contains).distinct().toList();
         Settings settings = new Settings(shortText(supplied.scopeId(), 200), shortText(supplied.query(), 300),
                 shortText(supplied.mode(), 20), shortText(supplied.sort(), 20), columns, shortText(supplied.rowType(), 100),
-                shortText(supplied.columnType(), 100), shortText(supplied.relationType(), 100), supplied.swapped(), shortText(supplied.missing(), 20));
+                shortText(supplied.columnType(), 100), shortText(supplied.relationType(), 100), supplied.swapped(), shortText(supplied.missing(), 20),
+                shortText(supplied.queryId(), 80));
         View view = new View(id, name, input.kind(), settings);
         records.save(project, VIEW, id, view);
         return view;
@@ -153,10 +168,14 @@ public final class ProjectWorkflow {
         List<ValidationIssue> errors = new ValidationEngine().validateFull(model).stream()
                 .filter(issue -> issue.severity().equals(ValidationIssue.ERROR)).toList();
         if (!errors.isEmpty()) throw new ValidationException("请先修复 " + errors.size() + " 项结构错误。" + errors.get(0).message());
+        var ruleErrors = new ProjectChecks(records).check(project, model).findings().stream()
+                .filter(finding -> finding.suppression() == null && finding.issue().severity().equals(ValidationIssue.ERROR)).toList();
+        if (!ruleErrors.isEmpty()) throw new ValidationException("请先修复自定义规则问题：" + ruleErrors.get(0).issue().message());
         var info = new BaselineInfo(UUID.randomUUID().toString(), baselineName, model.revision(), principal.username(), now(),
                 shortText(notes, 4000), baselines.isEmpty() ? "" : baselines.get(0).id());
         records.save(project, BASELINE, info.id(), new Baseline(info, model, reviews(project),
-                evidence(project).stream().filter(result -> result.revision() == model.revision()).toList()));
+                evidence(project).stream().filter(result -> result.revision() == model.revision()).toList(),
+                ProjectConfigurationSnapshot.capture(records, project)));
         return info;
     }
 

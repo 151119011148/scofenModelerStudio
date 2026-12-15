@@ -9,9 +9,10 @@ import { buildModelReportHtml } from './report'
 import { isExtensionId } from './extensionIds'
 import { DiagramComparison, type DiagramViewContext } from './DiagramComparison'
 import { t } from './i18n'
+import { EngineeringPanel } from './EngineeringPanel'
 
-export type ProjectSection = 'review' | 'trace' | 'baseline' | 'members' | 'rules' | 'libraries'
-const SECTIONS: [ProjectSection, string][] = [['review', '对象与评审'], ['trace', '需求追溯'], ['baseline', '基线与报告'], ['members', '项目成员'], ['rules', '校验套件'], ['libraries', '共享模型库']]
+export type ProjectSection = 'review' | 'trace' | 'baseline' | 'members' | 'rules' | 'libraries' | 'engineering'
+const SECTIONS: [ProjectSection, string][] = [['review', '对象与评审'], ['trace', '需求追溯'], ['baseline', '基线与报告'], ['members', '项目成员'], ['rules', '校验套件'], ['libraries', '共享模型库'], ['engineering', '工程工具']]
 const ROLES: Record<string, string> = { owner: '负责人', editor: '建模人', reviewer: '评审人', viewer: '只读人' }
 const RELATIONS = ['satisfy', 'verify', 'deriveReqt', 'refine', 'trace', 'allocate', 'dependency']
 const RESULTS = { pass: '通过', fail: '未通过', missing: '缺测试结果' }
@@ -67,7 +68,7 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
   const [branchName, setBranchName] = useState('')
   const [branch, setBranch] = useState('')
   const [mergePlan, setMergePlan] = useState<BranchPlan | null>(null)
-  const [mergeChoice, setMergeChoice] = useState('')
+  const [mergeChoices, setMergeChoices] = useState<Record<string, string>>({})
   const [baseline, setBaseline] = useState<Baseline | null>(null)
   const [baselineTarget, setBaselineTarget] = useState<ObjectTarget | undefined>(link?.target)
   const [compareTo, setCompareTo] = useState('')
@@ -244,6 +245,8 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
         {error && <p className="project-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {!overview && <p className="project-muted">正在读取项目工作区，或当前账号无访问权限。</p>}
+        {section === 'engineering' && <EngineeringPanel project={project} model={model} canEdit={!!grant?.canEdit} canManage={!!grant?.canManage}
+          baselines={overview?.baselines ?? []} onLocate={onLocate} onRefresh={onRefresh} />}
         {section === 'review' && <>
           {target ? describe(model, target) : <p className="project-muted">选中元素、关系或图表，可查看详情及复制链接。</p>}
           {target && targetValue(model, target) && grant?.canReview && <form className="project-actions" onSubmit={event => {
@@ -436,27 +439,29 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
               </select></label>
               {branch && <a href={projectLink(branch)} target="_blank" rel="noreferrer">打开分支项目</a>}
               <button type="button" disabled={busy || !branch} onClick={() => void run(async () => {
-                setMergePlan(await api.previewMerge(branch)); setMergeChoice('')
+                setMergePlan(await api.previewMerge(branch)); setMergeChoices({})
               })}>预览三方合并</button>
             </div>}
             {mergePlan && <div>
-              <p>目标 rev {mergePlan.targetRevision} · 分支 rev {mergePlan.branchRevision} · {mergePlan.changes.length} 项非冲突变更 · {mergePlan.conflicts.length} 个冲突对象</p>
+              <p>目标 rev {mergePlan.targetRevision} · 分支 rev {mergePlan.branchRevision} · {mergePlan.changes.length} 项合并变更 · {mergePlan.conflicts.length} 个冲突字段</p>
               <ul>{mergePlan.changes.slice(0, 30).map((change, index) =>
                 <li key={index}>{change.label} · {change.action} · {change.field}</li>)}</ul>
               {mergePlan.conflicts.length > 0 && <>
-                <ul>{mergePlan.conflicts.map(conflict => <li key={conflict.type + ':' + conflict.id}>
-                  <details><summary>{conflict.type} · {conflict.id}</summary>
-                    <p>目标版本</p><pre>{JSON.stringify(conflict.target, null, 2)}</pre>
-                    <p>分支版本</p><pre>{JSON.stringify(conflict.branch, null, 2)}</pre>
+                <ul>{mergePlan.conflicts.map(conflict => <li key={conflict.key}>
+                  <details open><summary>{conflict.type} · {conflict.id} · {conflict.field || '对象'}</summary>
+                    <p>共同基线</p><pre>{conflict.basePresent ? JSON.stringify(conflict.base, null, 2) : '不存在'}</pre>
+                    <p>目标版本</p><pre>{conflict.targetPresent ? JSON.stringify(conflict.target, null, 2) : '已删除'}</pre>
+                    <p>分支版本</p><pre>{conflict.branchPresent ? JSON.stringify(conflict.branch, null, 2) : '已删除'}</pre>
+                    <label>此字段处理<select value={mergeChoices[conflict.key] ?? ''}
+                      onChange={event => setMergeChoices(previous => ({ ...previous, [conflict.key]: event.target.value }))}>
+                      <option value="">请选择</option><option value="target">保留目标版本</option><option value="branch">采用分支版本</option>
+                    </select></label>
                   </details>
                 </li>)}</ul>
-                <label>冲突对象处理<select value={mergeChoice} onChange={event => setMergeChoice(event.target.value)}>
-                  <option value="">请选择</option><option value="target">保留目标版本</option><option value="branch">采用分支版本</option>
-                </select></label>
               </>}
               <button type="button" disabled={busy || model.revision !== mergePlan.targetRevision
-                || (mergePlan.conflicts.length > 0 && !mergeChoice)} onClick={() => void run(async () => {
-                const result = await api.mergeBranch(branch, mergePlan, mergeChoice)
+                || mergePlan.conflicts.some(conflict => !mergeChoices[conflict.key])} onClick={() => void run(async () => {
+                const result = await api.mergeBranch(branch, mergePlan, '', mergeChoices)
                 setMergePlan(null); setNotice('已合并 · rev ' + result.revision); await onRefresh(true)
               })}>提交合并</button>
             </div>}
@@ -492,11 +497,14 @@ export function ProjectPanel({ project, name, model, target, link, overview, val
             <div className="project-grid-scroll"><table className="project-grid"><thead><tr><th>对象</th><th>操作</th><th>字段</th><th>原值</th><th>新值</th></tr></thead><tbody>
               {(differences ?? baseline.changes).map((change, index) => <tr key={index}><td><button type="button" onClick={() => {
                 const previous = compareTo || baseline.info.comparedTo
-                if (change.type === 'diagram') {
+                if (change.type === 'notation') {
+                  const notation = (change.action === 'remove' ? matchedBaseline?.snapshot : baseline.snapshot)?.notations.find(item => item.id === change.id)
+                  if (notation) { setPreviewDiagramId(notation.diagramId); setDiagramOpen(true) }
+                } else if (change.type === 'diagram') {
                   setPreviewDiagramId(change.id)
                   setDiagramOpen(true)
-                } else if (change.action === 'remove' && previous) locate(change, previous)
-                else setBaselineTarget(change)
+                } else if (change.action === 'remove' && previous) locate({ type: change.type, id: change.id, label: change.label }, previous)
+                else setBaselineTarget({ type: change.type, id: change.id, label: change.label })
               }}>{change.label}</button></td><td>{{ add: '新增', remove: '删除', update: '修改' }[change.action]}</td><td>{change.field}</td>
                 <td>{JSON.stringify(change.before)}</td><td>{JSON.stringify(change.after)}</td></tr>)}
             </tbody></table></div>

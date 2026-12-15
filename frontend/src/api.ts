@@ -150,8 +150,8 @@ export function projectApi(project: string) {
     assignReview: (id: string, username: string) => send<Review>('reviews/' + encodeURIComponent(id) + '/assign', 'PUT', { username }),
     createBranch: (baseline: string, name: string) => send<{ id: string; name: string }>('branches', 'POST', { baseline, name }),
     previewMerge: (branch: string) => call<import('./projectWorkflow').BranchPlan>('branches/' + encodeURIComponent(branch) + '/merge'),
-    mergeBranch: (branch: string, plan: import('./projectWorkflow').BranchPlan, conflicts: string) =>
-      send<{ revision: number }>('branches/merge', 'POST', { branch, targetRevision: plan.targetRevision, branchRevision: plan.branchRevision, conflicts }),
+    mergeBranch: (branch: string, plan: import('./projectWorkflow').BranchPlan, conflicts: string, choices: Record<string, string> = {}) =>
+      send<{ revision: number }>('branches/merge', 'POST', { branch, targetRevision: plan.targetRevision, branchRevision: plan.branchRevision, conflicts, choices }),
     rules: () => call<import('./projectWorkflow').RuleSettings>('rules'),
     saveRules: (settings: import('./projectWorkflow').RuleSettings) => send<import('./projectWorkflow').RuleSettings>('rules', 'PUT', settings),
     checkRules: (scope: string) => call<Pick<ValidationReport, 'revision' | 'issues'>>('rules/check?' + new URLSearchParams({ scope })),
@@ -182,6 +182,17 @@ export function projectApi(project: string) {
     restore: (id: string, revision: number) => send<{ revision: number }>(`baselines/${encodeURIComponent(id)}/restore`, 'POST', {
       revision, requestId: requestId(),
     }),
+  }
+}
+
+export function engineeringApi(project: string) {
+  const call = <T>(path: string, init?: RequestInit) => request<T>(`${BASE}api/project/engineering/${path}`, {
+    ...init, headers: { ...init?.headers, 'X-Scofen-Project': project },
+  })
+  return {
+    get: <T>(path: string) => call<T>(path),
+    send: <T>(path: string, body: unknown, method = 'POST') => call<T>(path, { method, body: JSON.stringify(body) }),
+    remove: (path: string) => call<void>(path, { method: 'DELETE' }),
   }
 }
 export const createProject = (payload: { spaceCode: string; name: string; description: string }) =>

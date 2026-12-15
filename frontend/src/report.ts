@@ -418,7 +418,12 @@ export function buildModelReportHtml(input: ReportInput): string {
     <h3>${esc(L('评审结论', 'Review outcomes'))}</h3>
     ${baseline.record.reviews.length ? `<ul>${baseline.record.reviews.map(item => `<li>${reference(item.target, item.target.label ?? item.target.id)} · ${esc(item.status === 'resolved' ? L('已解决', 'Resolved') : L('待处理', 'Open'))} · rev ${item.revision}<ul>${item.messages.map(message => `<li>${esc(message.authorName)} · ${esc(message.text)}</li>`).join('')}</ul></li>`).join('')}</ul>` : `<p>${esc(L('暂无评审批注', 'No review comments'))}</p>`}
     <h3>${esc(L('变更摘要', 'Change summary'))} · ${baseline.record.changes.length}</h3>
-    ${baseline.record.changes.length ? `<ul>${baseline.record.changes.map(change => `<li>${change.action === 'remove' ? esc(change.label) : reference(change, change.label)} · ${esc(change.action)} · ${esc(change.field)}${change.field ? ` · ${esc(JSON.stringify(change.before))} → ${esc(JSON.stringify(change.after))}` : ''}</li>`).join('')}</ul>` : `<p>${esc(L('暂无对比变更', 'No comparison changes'))}</p>`}
+    ${baseline.record.changes.length ? `<ul>${baseline.record.changes.map(change => {
+      const notation = change.type === 'notation' ? model.notations.find(item => item.id === change.id) : undefined
+      const target = change.type === 'notation' ? notation ? { type: 'diagram' as const, id: notation.diagramId } : undefined
+        : { type: change.type, id: change.id }
+      return `<li>${change.action === 'remove' || !target ? esc(change.label) : reference(target, change.label)} · ${esc(change.action)} · ${esc(change.field)}${change.field ? ` · ${esc(JSON.stringify(change.before))} → ${esc(JSON.stringify(change.after))}` : ''}</li>`
+    }).join('')}</ul>` : `<p>${esc(L('暂无对比变更', 'No comparison changes'))}</p>`}
   </section>` : ''
 
   return `<!doctype html>

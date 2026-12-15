@@ -10260,6 +10260,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               onOpenCreate={(ownerId) => openCreate(ownerId)}
               onCreateQuickElement={(kind, ownerId, typeCode) => { void createTableElement(kind, ownerId, typeCode) }}
               onMatrix={async links => { await projectApi(activeProjectId).matrix(model.revision, links); await refresh() }}
+              revision={model.revision}
+              onRefresh={refresh}
             />
           ) : activeDiagramObj && isScheduleDiagram(activeDiagramObj) ? (
             <GanttView key={`${activeProjectId}/${activeDiagramObj.id}`}

@@ -131,6 +131,11 @@ public final class ProjectAnalysis {
                 diagram -> fields(Map.of(), "kind", diagram.kind().code(), "name", diagram.name(),
                         "ownerId", diagram.ownerId(), "elementIds", diagram.elementIds(), "relationshipIds",
                         diagram.relationshipIds(), "hiddenRelationshipIds", diagram.hiddenRelationshipIds(), "style", diagram.style(), "customTypeId", diagram.customTypeId()));
+        compare(result, "notation", before.notations(), after.notations(), com.scofen.model.metamodel.Notation::id,
+                notation -> after.elements().stream().filter(element -> element.id().equals(notation.elementId()))
+                        .map(ModelElement::name).findFirst().orElse(notation.elementId()),
+                notation -> fields(Map.of(), "diagramId", notation.diagramId(), "elementId", notation.elementId(),
+                        "x", notation.x(), "y", notation.y(), "width", notation.width(), "height", notation.height(), "style", notation.style()));
         return result;
     }
 

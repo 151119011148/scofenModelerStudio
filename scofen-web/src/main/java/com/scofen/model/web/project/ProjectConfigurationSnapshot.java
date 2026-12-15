@@ -1,0 +1,22 @@
+package com.scofen.model.web.project;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.*;
+
+/** Freeze analysis and presentation configuration with model baselines, not just the live model. */
+final class ProjectConfigurationSnapshot {
+    static final List<String> KINDS = List.of("view", "validation-suite", ProjectQueries.QUERY, ProjectQueries.COLLECTION,
+            ProjectChecks.RULE, ProjectChecks.SUPPRESSION, ProjectChecks.METRIC, "engineering-style", "engineering-options",
+            "engineering-numbering", "engineering-template", "engineering-macro", "engineering-profile");
+    private static final ObjectMapper JSON = new ObjectMapper();
+    static Map<String, Object> capture(ProjectRecords records, String project) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (String kind : KINDS) result.put(kind, records.list(project, kind, Map.class));
+        return result;
+    }
+    static <T> List<T> values(Map<String, Object> configuration, String kind, Class<T> type) {
+        Object raw = configuration.get(kind);
+        if (!(raw instanceof List<?> list)) return List.of();
+        return list.stream().map(value -> JSON.convertValue(value, type)).toList();
+    }
+}

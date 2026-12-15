@@ -79,6 +79,9 @@ final class ProjectRuleSuite {
                 }
             }
         }
+        for (var finding : new ProjectChecks(records).check(project, snapshot).findings()) {
+            if (finding.suppression() == null && (scoped == null || scoped.contains(finding.issue().targetId()))) issues.add(finding.issue());
+        }
         return new Report(snapshot.revision(), scope, List.copyOf(issues));
     }
 }

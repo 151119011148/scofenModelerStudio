@@ -80,6 +80,22 @@ public final class CommandExecutor {
         return commitSnapshot(sessionId, id, before, staged.snapshot());
     }
 
+    /** Same validation and edit policies as a real batch, without persistence, history or notifications. */
+    public synchronized ModelSnapshot previewBatch(String sessionId, long baseRevision, List<Command> operations) {
+        ModelSnapshot before = snapshotAt(baseRevision);
+        InMemoryModelRepository staged = new InMemoryModelRepository();
+        staged.load(before);
+        var changes = new java.util.ArrayList<Change>();
+        for (Command operation : operations) {
+            if (APPLY_SNAPSHOT.equals(operation.type())) throw new ValidationException("内部命令");
+            validation.validate(operation, staged);
+            changes.addAll(staged.apply(operation).changes());
+        }
+        var after = staged.snapshot();
+        if (writeGuard != null) writeGuard.check(sessionId, before, after, changes);
+        return after;
+    }
+
     public synchronized Patch restoreSnapshot(String sessionId, long baseRevision, String id, ModelSnapshot snapshot) {
         Patch cached = idempotency.get(sessionId + ":" + id);
         return cached != null ? cached : commitSnapshot(sessionId, id, snapshotAt(baseRevision), snapshot);

@@ -344,7 +344,7 @@ public final class ProjectWorkflowController {
                 workflow.baseline(context.project(), info.comparedTo()).snapshot(), baseline.snapshot());
         return Map.of("info", info, "snapshot", baseline.snapshot(), "reviews", baseline.reviews(),
                 "evidence", baseline.evidence(), "validation", ProjectAnalysis.coverage(baseline.snapshot(), baseline.evidence()),
-                "changes", changes);
+                "changes", changes, "configuration", baseline.configuration());
     }
 
     @GetMapping("/baselines/{id}/diff")

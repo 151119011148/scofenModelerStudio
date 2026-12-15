@@ -1,10 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { ContainmentSpec, ElementTypeInfo, ModelElement, Relationship, RelationshipTypeInfo, ValidationReport } from './types'
 import type { MatrixLink, SavedView, ViewSettings } from './projectWorkflow'
 import { svgUrl } from './iconAssets'
 import { TypeIcon } from './icons'
 import { pick, t } from './i18n'
+import { engineeringApi, getProjectId } from './api'
+import type { QueryCatalog, QueryResult } from './engineering'
+import { PropertySheet } from './PropertySheet'
 
 export type TableViewId = 'requirement-table' | 'generic-table' | 'generic-matrix' | 'satisfy-matrix' | 'verify-matrix'
 
@@ -40,6 +43,8 @@ export interface TableViewProps {
   canDelete: boolean
   typeInfo: Map<string, ElementTypeInfo>
   savedViews: SavedView[]
+  revision: number
+  onRefresh: () => Promise<unknown>
   onSaveView: (view: SavedView) => Promise<SavedView>
   onDeleteView: (id: string) => Promise<unknown>
   onImport: () => void
@@ -69,7 +74,7 @@ const cellId = (source: string, target: string) => JSON.stringify([source, targe
 
 function defaultSettings(view: TableViewId): ViewSettings {
   const preset = view === 'satisfy-matrix' || view === 'verify-matrix'
-  return { scopeId: '', query: '', mode: 'list', sort: 'name', columns: columnIds,
+  return { scopeId: '', query: '', mode: 'list', sort: 'name', columns: view === 'generic-table' ? ['name', '$type', '$ownerId', 'documentation'] : columnIds,
     rowType: preset ? 'Requirement' : '', columnType: view === 'verify-matrix' ? 'TestCase' : preset ? 'Block' : '',
     relationType: view === 'verify-matrix' ? 'verify' : 'satisfy', swapped: false, missing: '' }
 }
@@ -108,7 +113,7 @@ function exportCsv(rows: string[][], filename: string) {
 }
 
 export default function TableView(props: TableViewProps) {
-  const { view, elements, relationships, relations, containment, validation, projectRootId, selectedId, busy, canEdit,
+  const { view, elements: sourceElements, relationships, relations, containment, validation, projectRootId, selectedId, busy, canEdit,
     canExport, canImport, canDelete, typeInfo, savedViews, onSelectElement, onReferenceContextMenu, onRename, onDocumentation,
     onProperty, onOpenCreate, onCreateQuickElement, onMatrix } = props
   const [settings, setSettings] = useState(() => defaultSettings(view))
@@ -119,13 +124,35 @@ export default function TableView(props: TableViewProps) {
   const [selectedCells, setSelectedCells] = useState<{ source: string; target: string }[]>([])
   const [matrixBusy, setMatrixBusy] = useState(false)
   const [matrixPage, setMatrixPage] = useState({ row: 0, column: 0 })
+  const [queries, setQueries] = useState<QueryCatalog>({ queries: [], collections: [] })
+  const [queryResult, setQueryResult] = useState<QueryResult | null>(null)
+  const [queryError, setQueryError] = useState('')
+  const project = getProjectId()
+  const queryApi = useMemo(() => engineeringApi(project), [project])
+  useEffect(() => { let active = true
+    void queryApi.get<QueryCatalog>('queries').then(value => { if (active) setQueries(value) })
+      .catch(reason => { if (active) setQueryError(String(reason)) })
+    return () => { active = false }
+  }, [queryApi])
+  useEffect(() => { let active = true; setQueryResult(null); setQueryError('')
+    if (settings.queryId) {
+      const [kind, id] = settings.queryId.split(':')
+      const fetchResult = kind === 'c'
+        ? queryApi.get<{ result: QueryResult }>(`collections/${encodeURIComponent(id)}/members?limit=20000`).then(value => value.result)
+        : queryApi.get<QueryResult>(`queries/${encodeURIComponent(id)}/result?limit=20000`)
+      void fetchResult.then(value => { if (active) setQueryResult(value) }).catch(reason => { if (active) setQueryError(String(reason)) })
+    }
+    return () => { active = false }
+  }, [queryApi, settings.queryId, sourceElements, relationships])
+  const queryIds = useMemo(() => new Set(queryResult?.ids ?? []), [queryResult])
+  const elements = settings.queryId ? sourceElements.filter(element => queryIds.has(element.id)) : sourceElements
   const set = (values: Partial<ViewSettings>) => {
     setSettings(previous => ({ ...previous, ...values }))
     setSelectedCells([])
     setMatrixPage({ row: 0, column: 0 })
   }
   const { query, mode, sort, scopeId, rowType, columnType, swapped, missing } = settings
-  const byId = useMemo(() => new Map(elements.map(element => [element.id, element])), [elements])
+  const byId = useMemo(() => new Map(sourceElements.map(element => [element.id, element])), [sourceElements])
   const coverage = useMemo(() => new Map(validation?.coverage.map(item => [item.id, item]) ?? []), [validation])
   const typeOptions = useMemo(() => {
     const counts = new Map<string, number>()
@@ -154,7 +181,7 @@ export default function TableView(props: TableViewProps) {
   const businessId = (element: ModelElement) => field(element, 'id') || element.xmiId || element.id
   const statusOf = (element: ModelElement) => field(element, 'requirementStatus') || 'draft'
   const executionOf = (id: string) => validation?.results?.[id] ?? 'missing'
-  const scopeElements = elements.filter(element => norm(element.type) === 'package')
+  const scopeElements = sourceElements.filter(element => norm(element.type) === 'package')
   const inScope = (element: ModelElement) => {
     if (!scopeId) return true
     const seen = new Set<string>()
@@ -191,6 +218,14 @@ export default function TableView(props: TableViewProps) {
   })
   const toolbar = (extra: ReactNode) => <div className="vt-toolbar project-view-actions">
     <strong>{tableViewLabel(view)}</strong>
+    <select aria-label="共用模型查询" value={settings.queryId ?? ''} onChange={event => set({ queryId: event.target.value })}>
+      <option value="">不使用模型查询</option>
+      {queries.queries.map(item => <option key={'q:' + item.id} value={'q:' + item.id}>查询 · {item.name}</option>)}
+      {queries.collections.map(item => <option key={'c:' + item.id} value={'c:' + item.id}>智能包 · {item.name}</option>)}
+    </select>
+    {settings.queryId && !queryResult && !queryError && <span role="status">正在计算模型查询…</span>}
+    {queryResult?.truncated && <span role="status">查询结果超过返回上限，请缩小范围</span>}
+    {queryError && <span role="alert" className="project-error">{queryError}</span>}
     <input className="vt-search" aria-label="筛选模型对象" placeholder={t('搜索名称 / 类型…')} value={query} onChange={event => set({ query: event.target.value })} />
     <select value={scopeId} aria-label="包范围" onChange={event => set({ scopeId: event.target.value })}>
       <option value="">项目全部包</option>
@@ -290,16 +325,8 @@ export default function TableView(props: TableViewProps) {
           ...rows.map(element => [element.name, shortType(element.type), element.stereotypes.join(' '), ownerOf(element)?.name ?? '—',
             element.documentation, String(Object.keys(element.taggedValues ?? {}).length)])], 'generic-table.csv')}>{t('导出 CSV')}</button>}
         <span className="vt-count">{rows.length} 行</span></>)}
-      <div className="tv-scroll"><table className="v-table"><thead><tr>{['名称', '类型', '构造型', '所有者', '文档', '标签数'].map(key => <th key={key}>{t(key)}</th>)}</tr></thead>
-        <tbody>{rows.length ? rows.map(element => {
-          const owner = ownerOf(element)
-          return <tr key={element.id} data-element-id={element.id} onDoubleClick={() => onSelectElement(element.id)}>
-            <td>{nameCell(element)}</td><td>{shortType(element.type)}</td><td>{element.stereotypes.join(' ') || '—'}</td>
-            <td>{owner ? <span className="tv-reference" tabIndex={0} title={t('右键可树上高亮 / 画上高亮')}
-              onContextMenu={event => onReferenceContextMenu(event, 'element', owner.id)}>{owner.name}</span> : '—'}</td>
-            <td><EditableCell value={element.documentation} disabled={!canEdit || busy} onCommit={value => onDocumentation(element.id, value)} /></td>
-            <td>{Object.keys(element.taggedValues ?? {}).length}</td></tr>
-        }) : <tr><td colSpan={6} className="tv-empty">没有符合条件的元素。</td></tr>}</tbody></table></div>
+      <PropertySheet rows={rows} allElements={sourceElements} revision={props.revision} columns={settings.columns}
+        onColumns={columns => set({ columns })} canEdit={canEdit && !busy} onRefresh={props.onRefresh} />
     </section>
   }
 
