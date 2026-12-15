@@ -120,6 +120,7 @@
 .project-menu-button { margin-inline: 6px; padding: 3px 8px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); }
 .project-view-actions input[type="text"] { width: 110px; }
 .project-table-columns { position: relative; }
+.project-table-columns > summary, .project-table-columns > div { font-size: var(--workbench-font); line-height: 1.35; }
 .project-table-columns > div { position: absolute; top: 100%; left: 0; z-index: 8; display: grid; min-width: 110px;
   padding: 8px; background: var(--surface); border: 1px solid var(--line-2); box-shadow: 0 4px 12px rgb(23 42 61 / 14%); }
 .matrix-selection { box-shadow: inset 0 0 0 2px var(--accent-text); }

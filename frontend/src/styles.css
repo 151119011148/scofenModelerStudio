@@ -231,7 +231,7 @@ button.primary { width: 100%; padding: 8px; }
 }
 .pp-head { border-bottom: 1px solid var(--line); }
 .pp-foot { border-top: 1px solid var(--line); }
-.pp-head button, .pp-foot button { padding: 2px 8px; font-size: 11px; }
+.pp-head button, .pp-foot button { padding: 2px 8px; font-size: var(--workbench-font); }
 .pp-scroll { max-height: 380px; overflow-y: auto; padding: 4px 0 8px; }
 .pp-space-group { border-bottom: 1px solid var(--line); }
 .pp-space-title { display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px; font-size: 11px; color: var(--text-3); }
@@ -252,7 +252,7 @@ button.primary { width: 100%; padding: 8px; }
 .pp-project:hover:not(:disabled) { background: var(--surface-2); border-color: var(--line); }
 .pp-project.active { background: var(--accent-soft); border-color: var(--accent-soft); }
 .pp-project-body { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.35; }
-.pp-project-name { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-project-name { font-size: var(--workbench-font); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-project-meta { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-open, .pp-current { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 4px; }
 .pp-open { color: var(--accent-text); background: var(--accent-soft); }
@@ -1000,11 +1000,14 @@ body.row-resizing * { cursor: row-resize !important; }
   background: transparent;
   border-radius: 4px;
   padding: 3px 5px;
-  font-size: 11.5px;
+  flex: none;
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   color: var(--text-2);
   text-align: left;
 }
 .prop-ref-option:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); border: none; }
+.prop-ref-option .prop-ref-type { font-size: var(--workbench-small); }
 .prop-ref-type {
   font-family: var(--mono);
   font-size: 9.5px;
@@ -1702,7 +1705,7 @@ body.row-resizing * { cursor: row-resize !important; }
 .tb-shape-row .tb-item { flex: 1; min-width: 0; }
 .tb-shape-select {
   flex: 0 0 auto;
-  width: calc(var(--workbench-font) * 4.8);
+  width: calc(var(--workbench-font) * 6);
   padding: 2px 1px 2px 4px;
   background: var(--surface);
   color: var(--text-2);
@@ -1867,7 +1870,11 @@ body.row-resizing * { cursor: row-resize !important; }
 .context-menu {
   position: fixed;
   z-index: 40;
-  width: 220px;
+  width: min(17em, calc(100vw - 8px));
+  max-height: calc(100dvh - 8px);
+  overflow: auto;
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   background: var(--surface);
   border: 1px solid var(--line-2);
   border-radius: 8px;
@@ -1879,7 +1886,8 @@ body.row-resizing * { cursor: row-resize !important; }
 }
 
 .menu-title {
-  font-size: 11px;
+  flex: none;
+  font-size: var(--workbench-small);
   color: var(--text-3);
   padding: 4px 8px 7px;
   border-bottom: 1px solid var(--line);
@@ -1890,11 +1898,12 @@ body.row-resizing * { cursor: row-resize !important; }
 }
 
 .context-menu button {
+  flex: none;
   border: none;
   background: transparent;
   text-align: left;
   padding: 6px 9px;
-  font-size: 13px;
+  font-size: var(--workbench-font);
   color: var(--text-2);
   border-radius: 5px;
 }
@@ -2108,11 +2117,17 @@ body.row-resizing * { cursor: row-resize !important; }
 .mb-fill { flex: 1 1 auto; }
 
 .mb-drop {
-  position: absolute;
+  position: fixed;
   top: calc(100% + 2px);
   left: 0;
   z-index: 60;
-  min-width: 236px;
+  width: max-content;
+  min-width: min(17em, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100dvh - 8px);
+  overflow: auto;
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   padding: 5px;
   display: flex;
   flex-direction: column;
@@ -2130,16 +2145,17 @@ body.row-resizing * { cursor: row-resize !important; }
   background: transparent;
   border-radius: 5px;
   padding: 5px 8px;
-  font-size: 12.5px;
+  flex: none;
+  font-size: var(--workbench-font);
   color: var(--text-2);
   text-align: left;
 }
 .mb-entry:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); border: none; }
 .mb-entry.danger { color: var(--danger); }
 .mb-entry.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
-.mb-check { width: 11px; flex: none; font-size: 11px; color: var(--accent-text); }
-.mb-entry-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mb-hint { flex: none; font-family: var(--mono); font-size: 10px; color: var(--text-3); }
+.mb-check { width: 1em; flex: none; color: var(--accent-text); }
+.mb-entry-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-hint { flex: none; font-family: var(--mono); font-size: var(--workbench-small); color: var(--text-3); }
 .mb-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 
 .toolbar {
@@ -3237,8 +3253,10 @@ body.col-resizing * { cursor: col-resize !important; }
 .quick-menu {
   position: fixed;
   z-index: 200100;
-  min-width: 176px;
-  max-width: 264px;
+  min-width: min(14em, calc(100vw - 8px));
+  max-width: min(22em, calc(100vw - 8px));
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   max-height: min(430px, calc(100vh - 8px));
   overflow: auto;
   background-color: var(--surface);
@@ -3256,7 +3274,8 @@ body.col-resizing * { cursor: col-resize !important; }
   gap: 6px;
   padding: 5px 8px 6px;
   margin-bottom: 2px;
-  font-size: 12px;
+  flex: none;
+  font-size: var(--workbench-small);
   color: var(--text-2);
   border-bottom: .5px solid var(--line);
   white-space: nowrap;
@@ -3268,16 +3287,18 @@ body.col-resizing * { cursor: col-resize !important; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 28px;
-  padding: 0 8px;
-  line-height: 28px;
-  font-size: 13px;
+  flex: none;
+  min-height: calc(var(--workbench-font) * 1.35 + 10px);
+  padding: 5px 8px;
+  line-height: 1.35;
+  font-size: var(--workbench-font);
   color: var(--text);
   border: none;
   border-radius: 0;
   background: transparent;
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .quick-menu button:hover:not(:disabled) {
   background-color: var(--action-bg);
@@ -3288,13 +3309,14 @@ body.col-resizing * { cursor: col-resize !important; }
   margin-top: 3px;
   border-top: .5px solid var(--line);
   color: var(--text-3);
-  font-size: 11px;
+  flex: none;
+  font-size: var(--workbench-small);
   font-weight: 600;
 }
 .quick-menu-empty {
   padding: 10px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--workbench-small);
   color: var(--text-3);
 }
 
@@ -3385,17 +3407,18 @@ button.primary:disabled, button.primary.danger:disabled { background: var(--surf
 }
 .doc-tab.element.active { color: #125e58; }
 
-/* 右键菜单：方角、24px 行高、13px 字。 */
+/* 右键菜单：方角，字号和行高随工作台一起缩放。 */
 .context-menu {
   border-radius: 0;
   padding: 3px 0;
   box-shadow: 0 6px 18px rgba(28, 36, 48, .14);
 }
 .context-menu button {
-  min-height: 24px;
-  padding: 0 10px;
-  line-height: 24px;
-  font-size: 13px;
+  min-height: calc(var(--workbench-font) * 1.35 + 10px);
+  padding: 5px 10px;
+  line-height: 1.35;
+  font-size: var(--workbench-font);
+  overflow-wrap: anywhere;
   color: var(--text-2);
   border-radius: 0;
 }
@@ -3404,11 +3427,12 @@ button.primary:disabled, button.primary.danger:disabled { background: var(--surf
   color: var(--accent-text);
 }
 .menu-section {
+  flex: none;
   padding: 5px 10px 2px;
   margin-top: 3px;
   border-top: 1px solid var(--line);
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--workbench-small);
   font-weight: 600;
 }
 
@@ -3680,6 +3704,9 @@ button.primary:disabled, button.primary.danger:disabled { background: var(--surf
 /* 左栏缩窄时可换行，搜索和页签仍然可用。 */
 .tree-head-tab { flex: none; font-size: var(--workbench-font); white-space: nowrap; padding: 5px 4px 4px; }
 .tree-head { flex-wrap: wrap; padding-inline: 8px; }
+
+/* 原生下拉选项与菜单项使用同一主字号，覆盖各面板旧的紧凑字号。 */
+:root select, :root option { font-size: var(--workbench-font); line-height: 1.35; }
 
 /* 用户/角色保存反馈就地显示，错误不必再从左下角状态栏找。 */
 .admin-feedback {

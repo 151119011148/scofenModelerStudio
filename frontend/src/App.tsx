@@ -1144,6 +1144,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [treeDropTarget, setTreeDropTarget] = useState<string | null>(null)
   const [paletteShapes, setPaletteShapes] = useState<Record<string, string>>({})
   const [menu, setMenu] = useState<ContextMenuState | null>(null)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
+  const menubarPopupRef = useRef<HTMLDivElement>(null)
   const [createDialog, setCreateDialog] = useState<CreateDialogState | null>(null)
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState | null>(null)
   const [diagramDialog, setDiagramDialog] = useState<DiagramDialogState | null>(null)
@@ -1984,14 +1986,40 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [menu])
 
   useLayoutEffect(() => {
-    const popup = quickMenuRef.current
-    if (!popup || !quickMenu) return
     const gap = 4
-    const maxTop = window.innerHeight - popup.offsetHeight - gap
-    const top = quickMenu.bottom + gap <= maxTop ? quickMenu.bottom + gap : quickMenu.top - gap - popup.offsetHeight
-    popup.style.left = `${clamp(quickMenu.left, gap, Math.max(gap, window.innerWidth - popup.offsetWidth - gap))}px`
-    popup.style.top = `${clamp(top, gap, Math.max(gap, maxTop))}px`
-  }, [quickMenu, locale])
+    const popups = [contextMenuRef.current, quickMenuRef.current, menubarPopupRef.current].filter(
+      (popup): popup is HTMLDivElement => !!popup,
+    )
+    if (!popups.length) return
+    const fit = (popup: HTMLDivElement, left: number, top: number) => {
+      popup.style.left = String(clamp(left, gap, Math.max(gap, window.innerWidth - popup.offsetWidth - gap))) + 'px'
+      popup.style.top = String(clamp(top, gap, Math.max(gap, window.innerHeight - popup.offsetHeight - gap))) + 'px'
+    }
+    const place = () => {
+      if (menu && contextMenuRef.current) fit(contextMenuRef.current, menu.x, menu.y)
+      if (quickMenu && quickMenuRef.current) {
+        const popup = quickMenuRef.current
+        const maxTop = window.innerHeight - popup.offsetHeight - gap
+        const top = quickMenu.bottom + gap <= maxTop ? quickMenu.bottom + gap : quickMenu.top - gap - popup.offsetHeight
+        fit(popup, quickMenu.left, top)
+      }
+      const popup = menubarPopupRef.current
+      const trigger = popup?.parentElement?.querySelector('.mb-btn')
+      if (popup && trigger) {
+        const rect = trigger.getBoundingClientRect()
+        popup.style.maxHeight = String(Math.max(0, window.innerHeight - rect.bottom - gap * 2)) + 'px'
+        fit(popup, rect.left, rect.bottom + 2)
+      }
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    popups.forEach(popup => observer.observe(popup))
+    window.addEventListener('resize', place)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [menu, quickMenu, menubarOpen, locale])
 
   useEffect(() => {
     if (!quickMenu) return
@@ -2903,8 +2931,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     event.preventDefault()
     event.stopPropagation()
     setMenu({
-      x: Math.max(0, Math.min(event.clientX, window.innerWidth - 230)),
-      y: Math.max(0, Math.min(event.clientY, window.innerHeight - 180)),
+      x: event.clientX,
+      y: event.clientY,
       target: { kind: 'tab', id: tabKey(tab) },
     })
   }
@@ -4669,8 +4697,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     event.preventDefault()
     event.stopPropagation()
     setMenu({
-      x: Math.min(event.clientX, window.innerWidth - 240),
-      y: Math.min(event.clientY, window.innerHeight - (target.kind === 'reference' ? 124 : 280)),
+      x: event.clientX,
+      y: event.clientY,
       target,
       fromCanvas: event.target instanceof Node && (svgRef.current?.contains(event.target) ?? false),
     })
@@ -8835,7 +8863,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 {t(menu.label)}
               </button>
               {menubarOpen === menu.label && (
-                <div className="mb-drop" role="menu">
+                <div className="mb-drop" role="menu" ref={menubarPopupRef}>
                   {menu.entries.map((entry, index) => (
                     entry === 'separator'
                       ? <div className="mb-sep" key={`sep-${index}`} role="separator" />
@@ -10221,8 +10249,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                       event.preventDefault()
                       const rect = event.currentTarget.getBoundingClientRect()
-                      setMenu({ x: Math.max(0, Math.min(rect.left, window.innerWidth - 230)),
-                        y: Math.max(0, Math.min(rect.bottom, window.innerHeight - 180)), target: { kind: 'tab', id: key } })
+                      setMenu({ x: rect.left, y: rect.bottom, target: { kind: 'tab', id: key } })
                     }
                   }}
                   onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(tab) } }}
@@ -10985,6 +11012,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       {menu && (
         <div
           className={menuReference ? 'context-menu reference-menu' : 'context-menu'}
+          ref={contextMenuRef}
           style={{ left: menu.x, top: menu.y }}
           onPointerDown={(event) => event.stopPropagation()}
         >
