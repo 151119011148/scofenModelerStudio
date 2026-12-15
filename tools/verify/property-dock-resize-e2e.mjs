@@ -2,7 +2,7 @@
  * 属性面板尺寸与扩展域隔离的回归（headless Chrome + CDP，无 puppeteer 依赖）：
  *   A) 项目树里不出现扩展域 id（ext- / mc- / st- / prim- / …）的「孤儿构造型」行
  *   B) 属性面板可上下拖动：高度落 localStorage、刷新保持、夹紧上下限、双击恢复默认
- *   C) 左右拖宽未被破坏（回归）
+ *   C) 两条竖向分隔线实时调整宽度，画布在整个拖动过程中保持缩放与屏幕坐标
  *
  * 运行方式见 tools/verify/README.md：Chrome 必须与本脚本在同一次 Bash 调用内启动。
  */
@@ -108,6 +108,7 @@ await page.evaluate(`(()=>{const set=(el,v)=>{const s=Object.getOwnPropertyDescr
  set(document.querySelector('input[name="scofen-admin-password"]'),${JSON.stringify(PASSWORD)});
  [...document.querySelectorAll('button')].find(b=>/登录/.test(b.textContent)).click();return 1})()`)
 check('进入工作台', await waitFor(page, `!!document.querySelector('.props-dock')`, 120, 250))
+await waitFor(page, `!!document.querySelector('.tree-row.root-node')`)
 
 console.log('[A] 项目树不再出现扩展域孤儿')
 const treeIds = await page.evaluate(`[...document.querySelectorAll('.tree-row[data-tree-id]')]
@@ -170,12 +171,43 @@ await page.screenshot('props-resize')
 
 console.log('[C] 左右拖宽回归')
 const leftWidth = () => page.evaluate(`Math.round(document.querySelector('.left-dock').getBoundingClientRect().width)`)
+const dragWithStableCanvas = async (kind, dx) => {
+  await page.evaluate(`(() => {
+    const svg = document.querySelector('.canvas > svg')
+    const before = svg.getScreenCTM()
+    const probe = { frames: 0, scaleDrift: 0, screenDrift: 0, active: true }
+    window.dockCanvasProbe = probe
+    const sample = () => {
+      if (!probe.active) return
+      const current = svg.getScreenCTM()
+      probe.frames += 1
+      probe.scaleDrift = Math.max(probe.scaleDrift, Math.abs(current.a - before.a), Math.abs(current.d - before.d))
+      probe.screenDrift = Math.max(probe.screenDrift, Math.abs(current.e - before.e), Math.abs(current.f - before.f))
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  })()`)
+  await dragBy(page, `[data-dock-resizer="${kind}"]`, dx, 0)
+  const probe = await page.evaluate(`(() => {
+    const probe = window.dockCanvasProbe
+    probe.active = false
+    return probe
+  })()`)
+  check(`${kind} 拖动每帧的画布缩放与图形位置稳定`,
+    probe.frames > 5 && probe.scaleDrift < 0.002 && probe.screenDrift < 0.5, JSON.stringify(probe))
+}
 const w0 = await leftWidth()
-await dragBy(page, '[data-dock-resizer="left"]', 40, 0)
+await dragWithStableCanvas('left', 40)
 const w1 = await leftWidth()
 check('左栏宽度仍可左右拖动', Math.abs((w1 - w0) - 40) <= 6, `w0=${w0} w1=${w1}`)
-await dragBy(page, '[data-dock-resizer="left"]', -40, 0)
+await dragWithStableCanvas('left', -40)
 check('左栏宽度可拖回', Math.abs((await leftWidth()) - w0) <= 6)
+const toolWidth = () => page.evaluate(`document.querySelector('.toolbox').getBoundingClientRect().width`)
+const toolBefore = await toolWidth()
+await dragWithStableCanvas('tool', 45)
+check('工具箱宽度跟随拖动', Math.abs((await toolWidth()) - toolBefore - 45) <= 2)
+await dragWithStableCanvas('tool', -45)
+check('工具箱宽度可拖回', Math.abs((await toolWidth()) - toolBefore) <= 2)
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`)
 page.close()
