@@ -1,0 +1,64 @@
+/* Only the Android bundle loads these overrides. Preserve desktop panes on tablets. */
+#mobile-panes { display: none; }
+html[lang^="zh"] #mobile-panes span[lang="en"], html[lang="en"] #mobile-panes span[lang="zh"] { display: none; }
+.auth { padding: 16px; }
+.auth .auth-card { padding: 22px 20px; }
+.auth input, .auth-submit { min-height: 44px; }
+.auth .auth-brand p { display: none; }
+.auth .auth-logo { width: 44px; height: 44px; border: none; background: #08796f url(../favicon.ico) center/100% no-repeat; }
+.auth .auth-logo::after { display: none; }
+.auth .auth-brand::after { display: block; margin-top: 12px; font-size: 12px; color: var(--text-3); content: "在线版 · HTTP 未加密，请使用可信网络"; }
+html[lang="en"] .auth .auth-brand::after { content: "Online · Unencrypted HTTP. Use a trusted network."; }
+@media (max-width: 1050px), (max-height: 560px) {
+  :root { --workbench-font: 14px; --workbench-control: 34px; --workbench-bar: 36px; --workbench-small: 12px; }
+  .app:not(.presenting) { height: calc(100vh - 44px); height: calc(100dvh - 44px); min-height: 0; overflow: hidden; }
+  #root:has(.app:not(.presenting)) + #mobile-panes {
+    display: flex; height: 44px; background: var(--surface); border-top: 1px solid var(--line);
+  }
+  #mobile-panes button { flex: 1; border: none; background: transparent; font-weight: 600; }
+  #mobile-panes button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 3px var(--accent); }
+  .app .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .workspace > :is(.canvas, .left-dock, .toolbox) { grid-area: 1 / 1; min-width: 0; max-height: none; }
+  .workspace .tree { max-height: none; }
+  .workspace .props-dock { min-height: 0; max-height: 48%; }
+  .workspace .tb-scroll, .workspace .canvas > svg { min-height: 0; }
+  .workspace .dock-resizer, .workspace .minimap { display: none; }
+  body:not([data-pane="model"]) .left-dock, body:not([data-pane="tools"]) .toolbox,
+  body:not([data-pane="canvas"]) .workspace:not(.presenting) > .canvas { visibility: hidden; pointer-events: none; }
+  .app .topbar { flex-wrap: nowrap; }
+  .app .topbar .menubar, .app .topbar .tb-icons, .app .diagram-toolbar .dt-head {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap;
+  }
+  .app .topbar .menubar > *, .tb-icons > *, .dt-head > * { flex: none; }
+  .app .topbar .menubar { padding: 2px 4px; }
+  .app .topbar .menubar .mb-brand, .app .topbar .top-actions { display: none; }
+  .app .topbar .mb-btn { min-width: 44px; padding: 2px 6px; }
+  .app .topbar .toolbar { padding: 2px 6px; gap: 2px; }
+  .app .topbar .tb-icons { width: 100%; }
+  .app .topbar .project-picker { flex: 1 1 100%; }
+  .app .project-switch { max-width: 100%; min-height: 32px; }
+  .app .project-popover { left: 50%; max-height: 56vh; overflow: auto; }
+  .app .diagram-toolbar { padding: 2px 6px; }
+  .app .diagram-toolbar .dt-head { gap: 5px; }
+  .app .diagram-toolbar .dt-name { overflow: hidden; text-overflow: ellipsis; max-width: 48vw; }
+  .app .statusbar { display: flex; justify-content: space-between; padding: 0 6px; }
+  .app .statusbar .sb-left, .app .statusbar .sb-right > .sb-item { display: none; }
+  .app .sb-center, .app .sb-right { flex: none; }
+  .app .sb-problems { max-width: 40vw; overflow: hidden; }
+  .app .modal-overlay { padding: 6px; }
+  .app .modal { max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); overflow: auto; }
+  .app .chart-row, .app .tb-item, .app .tree-row { min-height: 36px; }
+}
+@media (max-height: 540px) {
+  .app .topbar .toolbar { flex-wrap: nowrap; }
+  .app .topbar .tb-icons { flex: 1 1 auto; width: auto; }
+  .app .topbar .project-picker { flex: 0 0 32%; }
+  .app .project-popover { left: auto; right: 0; transform: none; }
+  .app .project-switch .pp-space, .app .project-switch .crumb-sep { display: none; }
+  .app .statusbar { display: none; }
+  .app .doc-tabs { padding-top: 0; }
+  .app .bottom-dock { max-height: 44vh; }
+  .app .workspace .left-dock { flex-direction: row; }
+  .app .workspace .props-dock { flex-basis: 45%; max-height: 100%; height: auto !important; }
+  .app .workspace .tree { min-width: 0; }
+}
