@@ -1,0 +1,130 @@
+{
+  "at": "2026-12-15T09:00:55.117Z",
+  "commit": "051c3d3ff7f8d0ca283a1e27dcc075e71d401c2b",
+  "dirty": true,
+  "environment": {
+    "os": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "logicalCpus": 18,
+    "memoryGiB": 23,
+    "network": "localhost HTTP; no artificial latency",
+    "persistence": "MySQL 8.4; isolated loopback container; synchronous snapshot/audit/receipt writes",
+    "browser": "headless Chrome 1550x1080; application assets warm; navigation waits for requested symbols and two animation frames",
+    "heapMaxBytes": 6299844608
+  },
+  "workload": {
+    "authoredElements": 10000,
+    "additionalSystemElements": 489,
+    "diagrams": 314,
+    "populatedBenchmarkDiagrams": 301,
+    "largeSingleDiagramNodes": 500,
+    "largeSingleDiagramRelationships": 152,
+    "ordinaryDiagramRelationships": 10,
+    "matrixCandidates": [
+      9900,
+      9900
+    ],
+    "matrixRenderedCells": 6400,
+    "exportRows": 10001,
+    "exportBytes": {
+      "docx": 276589,
+      "xlsx": 478237
+    },
+    "relationships": 3000,
+    "sessions": 20,
+    "concurrentEdits": 100,
+    "casConflicts": 643
+  },
+  "timing": {
+    "modelSnapshot": {
+      "count": 12,
+      "p50ms": 42.24,
+      "p95ms": 46.37,
+      "maxMs": 46.37
+    },
+    "query": {
+      "count": 30,
+      "p50ms": 7.43,
+      "p95ms": 11.3,
+      "maxMs": 26.78
+    },
+    "browserOpen": {
+      "count": 5,
+      "p50ms": 370.96,
+      "p95ms": 698.43,
+      "maxMs": 698.43
+    },
+    "browserLayout33": {
+      "count": 5,
+      "p50ms": 567.98,
+      "p95ms": 675.62,
+      "maxMs": 675.62
+    },
+    "browserOpen500": {
+      "count": 1,
+      "p50ms": 603.34,
+      "p95ms": 603.34,
+      "maxMs": 603.34
+    },
+    "browserLayout500": {
+      "count": 1,
+      "p50ms": 1311.97,
+      "p95ms": 1311.97,
+      "maxMs": 1311.97
+    },
+    "baseline10000": {
+      "count": 1,
+      "p50ms": 455.77,
+      "p95ms": 455.77,
+      "maxMs": 455.77
+    },
+    "export10000DOCX": {
+      "count": 3,
+      "p50ms": 1959.46,
+      "p95ms": 5414.78,
+      "maxMs": 5414.78
+    },
+    "export10000XLSX": {
+      "count": 3,
+      "p50ms": 1331.34,
+      "p95ms": 2656.32,
+      "maxMs": 2656.32
+    },
+    "matrix80x80Initial": {
+      "count": 1,
+      "p50ms": 175.42,
+      "p95ms": 175.42,
+      "maxMs": 175.42
+    },
+    "matrix80x80Page": {
+      "count": 3,
+      "p50ms": 341.45,
+      "p95ms": 383.72,
+      "maxMs": 383.72
+    },
+    "singleEdit": {
+      "count": 20,
+      "p50ms": 366.08,
+      "p95ms": 439.54,
+      "maxMs": 449.48
+    },
+    "concurrentEdit": {
+      "count": 100,
+      "p50ms": 4635.83,
+      "p95ms": 22616.95,
+      "maxMs": 37637.21
+    }
+  },
+  "peakObservedHeapBytes": 2211612640,
+  "correctness": {
+    "allEditsRetained": true,
+    "allRevisionIncrements": true,
+    "browserRuntimeExceptions": 0
+  },
+  "limits": [
+    "Local repeatable fixture, not a production SLA.",
+    "Five ordinary browser, one large-diagram and three export/matrix samples are exploratory, not statistically stable P95.",
+    "Loopback network excludes production latency; reports measure semantic tables with a diagram link, without client-rendered PNG images.",
+    "Layout timings end after server persistence and browser revision refresh; each sample first perturbs a notation outside the timed section."
+  ]
+}
