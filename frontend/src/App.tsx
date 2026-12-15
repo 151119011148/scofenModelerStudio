@@ -59,7 +59,7 @@ import type {
 import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
-import { placeRelationshipLabels, routeIntersectsRect, spreadDiagram } from './diagramSpacing'
+import { alignDrag, placeRelationshipLabels, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
 import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
@@ -778,6 +778,7 @@ interface RelationshipDialogState {
 
 interface DragState {
   elementId: string
+  pointerId: number
   originX: number
   originY: number
   startX: number
@@ -785,6 +786,8 @@ interface DragState {
   x: number
   y: number
   moved: boolean
+  alignment?: { bounds: RouteRect; references: RouteRect[] }
+  guides?: AlignmentGuide[]
   /** 多选整体拖动：其余选中图形的起手坐标，随主图形同一增量平移，落库一条 SET_NOTATIONS。 */
   group?: { id: string; originX: number; originY: number }[]
 }
@@ -1044,7 +1047,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const permissions = new Set(session.user.permissions ?? [])
   const canCreateProject = permissions.has('project.create')
   const canManageUsers = permissions.has('user.manage')
-  const [health, setHealth] = useState<Health | null>(null)
+  const [projectHealth, setProjectHealth] = useState<{ project: string; value: Health } | null>(null)
+  const health = projectHealth?.project === getProjectId() ? projectHealth.value : null
+  const receiveHealth = useCallback((project: string, value: Health) => {
+    setProjectHealth(current => getProjectId() !== project
+      || (current?.project === project && current.value.revision > value.revision) ? current : { project, value })
+  }, [])
   const [model, setModel] = useState<ModelSnapshot>(EMPTY_MODEL)
   const [specs, setSpecs] = useState<DiagramSpec[]>([])
   /** 用户定制目录：自定义图类型 + 属性字典；按项目实时解析。 */
@@ -1163,6 +1171,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [shapeResize, setShapeResize] = useState<ShapeResizeState | null>(null)
   const [edgeDrag, setEdgeDrag] = useState<EdgeDragState | null>(null)
   const [pendingCanvasMoves, setPendingCanvasMoves] = useState<PendingCanvasMove[]>([])
+  const canvasWrite = useRef<{ scope: string; result: Promise<boolean> } | null>(null)
+  const pendingHistory = useRef(false)
+  const [historyPending, setHistoryPending] = useState(false)
   const canvasMoveId = useRef(0)
   const gestureFrame = useRef(0)
   const latestPointer = useRef<{ x: number; y: number; shift: boolean } | null>(null)
@@ -1498,7 +1509,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setRequirementImportOpen(false)
           setPendingObjectLink(null)
           if (!nextWorkspace.currentProjectId) {
-            setHealth(null)
+            setProjectHealth(null)
             setConnectionError(null)
             say('暂无可访问的项目，请联系项目负责人添加成员')
             return true
@@ -1531,7 +1542,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       modelProjectRef.current = projectAtStart
       revisionRef.current = nextModel.revision
-      setHealth(nextHealth)
+      receiveHealth(projectAtStart, nextHealth)
       setModel(nextModel)
       // 成功即自愈：否则一次瞬时失败留下的红色横幅会一直挂着，直到用户手动重试。
       setConnectionError(null)
@@ -1546,7 +1557,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       say('连接失败：{error}', { error: detail })
       return false
     }
-  }, [])
+  }, [receiveHealth])
 
   const refreshProjectOverview = useCallback(async () => {
     const project = getProjectId()
@@ -1563,20 +1574,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   /** 轻量刷新：只取健康与空间目录（撤销深度 / 项目计数），不拉全量模型。 */
   const refreshLight = useCallback(async () => {
     const token = ++lightReqRef.current
-    const [nextHealth, nextWorkspace] = await Promise.all([
-      getHealth().catch(() => null),
-      getWorkspaces().catch(() => null),
+    const project = getProjectId()
+    const isCurrent = () => token === lightReqRef.current && project === getProjectId()
+    await Promise.all([
+      getHealth().then(value => { if (isCurrent()) receiveHealth(project, value) }).catch(() => undefined),
+      getWorkspaces().then(value => { if (isCurrent()) setWorkspace(value) }).catch(() => undefined),
     ])
-    if (token !== lightReqRef.current) {
-      return
-    }
-    if (nextHealth) {
-      setHealth(nextHealth)
-    }
-    if (nextWorkspace) {
-      setWorkspace(nextWorkspace)
-    }
-  }, [])
+  }, [receiveHealth])
 
   /** 校验报告请求序号：丢弃过期响应，避免快速切项目 / 连续命令时旧结果覆盖新结果。 */
   const validationReqRef = useRef(0)
@@ -3773,6 +3777,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   [activeInstanceId, selectionSet, fieldGroups, positionLocked])
 
   const canvasScope = JSON.stringify([activeProjectId, activeDiagramId])
+  const canvasSaving = pendingCanvasMoves.some(move => move.scope === canvasScope)
+  const historyStale = !!health && health.revision < model.revision
+  const canUndo = canEdit && !historyPending && (canvasSaving || (!busy && (historyStale || (health?.undoDepth ?? 0) > 0)))
+  const canRedo = canEdit && !historyPending && !busy && !canvasSaving && (historyStale || (health?.redoDepth ?? 0) > 0)
   useLayoutEffect(() => {
     setSelectedInstanceId(null)
     cancelAnimationFrame(gestureFrame.current)
@@ -4937,35 +4945,42 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     void runCommand('RENAME_DIAGRAM', { id: diagramId, name: name.trim() })
   }
 
-  const handleUndo = useCallback(async () => {
-    // 撤销必须与命令串行：它走的是另一个端点，若插在两条命令中间到达服务端，
-    // 撤销的就不是用户以为的那一步。
-    await enqueueWrite(async () => {
-      try {
+  const handleHistory = useCallback(async (operation: 'undo' | 'redo') => {
+    const undoing = operation === 'undo'
+    const move = undoing && canvasWrite.current?.scope === canvasScope ? canvasWrite.current : null
+    if (!canEdit || pendingHistory.current || (busyCountRef.current > 0 && !move)) return
+    pendingHistory.current = true
+    setHistoryPending(true)
+    try {
+      await enqueueWrite(async () => {
+        // Wait for the exact pending move. A failed save must not undo an earlier command.
+        if (move && !await move.result) return
+        const project = getProjectId()
         const baseRevision = revisionRef.current
-        const patch = await undo()
-        revisionRef.current = patch.revision
-        say('已撤销至 rev {revision}', { revision: patch.revision })
-        await applyLocalPatch(patch, baseRevision)
-      } catch (error) {
-        say('撤销失败：{error}', { error: errorMessage(error) })
-      }
-    })
-  }, [applyLocalPatch, enqueueWrite])
-
-  const handleRedo = useCallback(async () => {
-    await enqueueWrite(async () => {
-      try {
-        const baseRevision = revisionRef.current
-        const patch = await redo()
-        revisionRef.current = patch.revision
-        say('已重做至 rev {revision}', { revision: patch.revision })
-        await applyLocalPatch(patch, baseRevision)
-      } catch (error) {
-        say('重做失败：{error}', { error: errorMessage(error) })
-      }
-    })
-  }, [applyLocalPatch, enqueueWrite])
+        try {
+          const latest = !move && health && health.revision >= baseRevision ? health : await getHealth()
+          if (project !== getProjectId()) return
+          receiveHealth(project, latest)
+          if ((latest[undoing ? 'undoDepth' : 'redoDepth'] ?? 0) === 0) {
+            say(undoing ? '没有可撤销的操作 · Ctrl/⌘ + Z' : '没有可重做的操作 · Ctrl/⌘ + Shift + Z 或 Ctrl + Y')
+            return
+          }
+          const patch = await (undoing ? undo() : redo())
+          if (project !== getProjectId()) return
+          revisionRef.current = patch.revision
+          say(undoing ? '已撤销至 rev {revision}' : '已重做至 rev {revision}', { revision: patch.revision })
+          await applyLocalPatch(patch, baseRevision)
+        } catch (error) {
+          if (project === getProjectId()) say(undoing ? '撤销失败：{error}' : '重做失败：{error}', { error: errorMessage(error) })
+        }
+      })
+    } finally {
+      pendingHistory.current = false
+      setHistoryPending(false)
+    }
+  }, [applyLocalPatch, canEdit, canvasScope, enqueueWrite, health, receiveHealth])
+  const handleUndo = () => handleHistory('undo')
+  const handleRedo = () => handleHistory('redo')
 
   /**
    * 上移 / 下移一条序列图消息：整条时间轴归一化后由一条 SET_MESSAGE_ORDER 写完，
@@ -5300,7 +5315,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 全局快捷键：Ctrl/⌘+Z 撤销、Ctrl/⌘+Shift+Z 或 Ctrl+Y 重做、Esc 退出连线模式。
    * 序列图里 Alt+↑/↓ 调整选中消息的时间槽位置。
    * 输入框 / 文本域 / 下拉框 / 可编辑区不拦截，交给浏览器原生文本撤销；
-   * busy 期间与空撤销栈时只给提示，不向服务端发空请求（否则会 500）。
+   * 保存拖拽时将撤销排在写入之后，保留文本输入区的原生撤销。
    */
   useEffect(() => {
     const isTextEntry = (target: EventTarget | null): boolean => {
@@ -5359,6 +5374,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         if (shapeResize) {
           cancelShapeResize()
+          return
+        }
+        if (drag) {
+          cancelNodeDrag()
           return
         }
         if (marquee) {
@@ -5424,20 +5443,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const wantsRedo = key === 'y' || (key === 'z' && event.shiftKey)
       if (wantsUndo || wantsRedo) {
         event.preventDefault()
-        if (busy || !canEdit) {
-          return
-        }
-        if (wantsUndo) {
-          if ((health?.undoDepth ?? 0) === 0) {
-            say('没有可撤销的操作 · Ctrl/⌘ + Z')
-          } else {
-            void handleUndo()
-          }
-        } else if ((health?.redoDepth ?? 0) === 0) {
-          say('没有可重做的操作 · Ctrl/⌘ + Shift + Z 或 Ctrl + Y')
-        } else {
-          void handleRedo()
-        }
+        void handleHistory(wantsUndo ? 'undo' : 'redo')
         return
       }
       if (key === 'c') {
@@ -5456,8 +5462,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleUndo, handleRedo, relationTool, busy, health, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
-    marquee, shapeResize, edgeDrag, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
+  }, [handleHistory, relationTool, busy, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
+    marquee, shapeResize, edgeDrag, drag, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
     duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel])
 
@@ -6091,8 +6097,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     x: number,
     y: number,
   ) => {
-    if (event.button !== 0 || presentation || shapeResize || edgeDrag) return
+    if (event.button !== 0 || !event.isPrimary || presentation || shapeResize || edgeDrag) return
     event.preventDefault()
+    svgRef.current?.focus({ preventScroll: true })
     setTreeElementSelectionId(null)
     // 连线模式下节点点击不再进入拖拽，而是依次作为关系的起点 / 终点。
     if (relationTool) {
@@ -6131,9 +6138,29 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const group = notationPositions
       .filter((item) => groupIds.has(item.element.id) && !positionLocked.has(item.element.id) && item.element.id !== element.id)
       .map((item) => ({ id: item.element.id, originX: item.x, originY: item.y }))
+    const movingIds = new Set([element.id, ...group.map(member => member.id)])
+    const alignable = (item: CanvasPosition) => {
+      const variant = shapeVariantOf(item.element.type, item.style)
+      return !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type)) && variant !== 'layer' && variant !== 'container'
+        && passesLegend(item.element.id)
+    }
+    const selectedShapes = activeDiagramKind === 'seq' ? [] : positions.filter(item => movingIds.has(item.element.id) && alignable(item))
+    let alignment: DragState['alignment']
+    if (selectedShapes.some(item => item.element.id === element.id)) {
+      const left = Math.min(...selectedShapes.map(item => item.x))
+      const top = Math.min(...selectedShapes.map(item => item.y))
+      alignment = {
+        bounds: { x: left, y: top, w: Math.max(...selectedShapes.map(item => item.x + item.w)) - left,
+          h: Math.max(...selectedShapes.map(item => item.y + item.h)) - top },
+        references: positions.filter(item => !movingIds.has(item.element.id) && alignable(item)
+          && item.x < clampedPan.x + viewWidth && item.x + item.w > clampedPan.x
+          && item.y < clampedPan.y + viewHeight && item.y + item.h > clampedPan.y),
+      }
+    }
     gestureRoutes.current = baseRoutes
     setDrag({
       elementId: element.id,
+      pointerId: event.pointerId,
       originX: x,
       originY: y,
       startX: point.x,
@@ -6142,6 +6169,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       y,
       moved: false,
       group,
+      alignment,
     })
   }
 
@@ -6314,14 +6342,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const moveNodeTo = (gesture: DragState, point: RoutePoint): DragState => {
     const members = gesture.group ?? []
-    const dx = clamp(point.x - gesture.startX, -Math.min(gesture.originX, ...members.map(item => item.originX)),
-      canvas.maxX - Math.max(gesture.originX, ...members.map(item => item.originX)))
-    const dy = clamp(point.y - gesture.startY, -Math.min(gesture.originY, ...members.map(item => item.originY)),
-      canvas.maxY - Math.max(gesture.originY, ...members.map(item => item.originY)))
-    const x = gesture.originX + dx
-    const y = gesture.originY + dy
-    const moved = Math.hypot(x - gesture.originX, y - gesture.originY) > 2 / zoom
-    return x === gesture.x && y === gesture.y && moved === gesture.moved ? gesture : { ...gesture, x, y, moved }
+    const min = { x: -Math.min(gesture.originX, ...members.map(item => item.originX)),
+      y: -Math.min(gesture.originY, ...members.map(item => item.originY)) }
+    const max = { x: canvas.maxX - Math.max(gesture.originX, ...members.map(item => item.originX)),
+      y: canvas.maxY - Math.max(gesture.originY, ...members.map(item => item.originY)) }
+    const raw = { x: clamp(point.x - gesture.startX, min.x, max.x), y: clamp(point.y - gesture.startY, min.y, max.y) }
+    if (Math.hypot(raw.x, raw.y) <= pixelsToUnits(2)) {
+      return { ...gesture, x: gesture.originX, y: gesture.originY, moved: false, guides: undefined }
+    }
+    const snapped = gesture.alignment && alignDrag(gesture.alignment.bounds, gesture.alignment.references, raw, min, max, pixelsToUnits(6))
+    const offset = snapped?.delta ?? { x: clamp(Math.round(raw.x), min.x, max.x), y: clamp(Math.round(raw.y), min.y, max.y) }
+    return { ...gesture, x: gesture.originX + offset.x, y: gesture.originY + offset.y,
+      moved: offset.x !== 0 || offset.y !== 0, guides: snapped?.guides }
   }
 
   const startShapeResize = (event: ReactPointerEvent<SVGRectElement>, elementId: string, handle: ResizeHandle) => {
@@ -6357,6 +6389,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setShapeResize(null)
   }
 
+  const cancelNodeDrag = () => {
+    takePointer()
+    gestureRoutes.current = null
+    setDrag(null)
+  }
+
   const cancelEdgeDrag = () => {
     takePointer()
     gestureRoutes.current = null
@@ -6389,9 +6427,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     geometry: Omit<PendingCanvasMove, 'scope' | 'id'>) => {
     const id = ++canvasMoveId.current
     setPendingCanvasMoves(previous => [...previous, { ...geometry, id, scope: canvasScope }])
+    const write = { scope: canvasScope, result: runCommand(type, payload) }
+    canvasWrite.current = write
     try {
-      await runCommand(type, payload)
+      await write.result
     } finally {
+      if (canvasWrite.current === write) canvasWrite.current = null
       setPendingCanvasMoves(previous => previous.filter(move => move.id !== id))
     }
   }
@@ -6425,7 +6466,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     if (shapeResize ? shapeResize.pointerId !== event.pointerId
-      : edgeDrag ? edgeDrag.pointerId !== event.pointerId : !drag) return
+      : edgeDrag ? edgeDrag.pointerId !== event.pointerId : drag?.pointerId !== event.pointerId) return
     latestPointer.current = { x: event.clientX, y: event.clientY, shift: event.shiftKey }
     if (gestureFrame.current) return
     gestureFrame.current = requestAnimationFrame(() => {
@@ -6441,6 +6482,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const handlePointerUp = (event?: ReactPointerEvent<SVGSVGElement> | PointerEvent) => {
     if (shapeResize && event && event.pointerId !== shapeResize.pointerId) return
     if (edgeDrag && event && event.pointerId !== edgeDrag.pointerId) return
+    if (drag && event && event.pointerId !== drag.pointerId) return
     const pointer = takePointer()
     gestureRoutes.current = null
     const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
@@ -6545,8 +6587,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const glyph = controlSizeOf(elementById.get(finished.elementId)?.type ?? '')
       if (finished.group && finished.group.length > 0) {
         // 整体拖动：主图形与组员同一增量，一条 SET_NOTATIONS 落库 = 一步撤销。
-        const dx = Math.round(finished.x - finished.originX)
-        const dy = Math.round(finished.y - finished.originY)
+        const dx = finished.x - finished.originX
+        const dy = finished.y - finished.originY
         const items = [{
           diagramId: activeDiagramId,
           elementId: finished.elementId,
@@ -6566,12 +6608,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         void saveCanvasMove('SET_NOTATIONS', { items }, { positions: new Map(items.map(item => [item.elementId, item])) })
       } else if (glyph) {
         // 控制节点图形宽高锁规范值：MOVE_NOTATION 会沿用旧大框，下次渲染居中收缩会再漂一次。
-        const point = { x: Math.round(finished.x), y: Math.round(finished.y) }
+        const point = { x: finished.x, y: finished.y }
         void saveCanvasMove('SET_NOTATIONS', {
           items: [{ diagramId: activeDiagramId, elementId: finished.elementId, ...point, width: glyph.w, height: glyph.h }],
         }, { positions: new Map([[finished.elementId, point]]) })
       } else {
-        const point = { x: Math.round(finished.x), y: Math.round(finished.y) }
+        const point = { x: finished.x, y: finished.y }
         void saveCanvasMove('MOVE_NOTATION', {
           diagramId: activeDiagramId, elementId: finished.elementId, ...point,
         }, { positions: new Map([[finished.elementId, point]]) })
@@ -8533,13 +8575,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           label: '撤销',
           hint: 'Ctrl/⌘ + Z',
           run: () => void handleUndo(),
-          disabled: !canEdit || busy || (health?.undoDepth ?? 0) === 0,
+          disabled: !canUndo,
         },
         {
           label: '重做',
           hint: 'Ctrl + Y',
           run: () => void handleRedo(),
-          disabled: !canEdit || busy || (health?.redoDepth ?? 0) === 0,
+          disabled: !canRedo,
         },
         'separator',
         { label: '复制选中图形', hint: 'Ctrl/⌘ + C', run: copySelection, disabled: !canEdit || alignableCount === 0 },
@@ -8801,8 +8843,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <button type="button" className="tbi" title={t('新建图…')} disabled={!canEdit} onClick={() => openDiagramDialog(null)}>▧</button>
             <button type="button" className="tbi" title={t('新建关系…')} disabled={!canEdit || !activeDiagramObj} onClick={openRelationDialog}>↔</button>
             <span className="tbi-sep" />
-            <button type="button" className="tbi" title={t('撤销 · Ctrl/⌘ + Z')} disabled={!canEdit || busy || (health?.undoDepth ?? 0) === 0} onClick={() => void handleUndo()}>↶</button>
-            <button type="button" className="tbi" title={t('重做 · Ctrl + Y')} disabled={!canEdit || busy || (health?.redoDepth ?? 0) === 0} onClick={() => void handleRedo()}>↷</button>
+            <button type="button" className="tbi" title={t('撤销 · Ctrl/⌘ + Z')} disabled={!canUndo} onClick={() => void handleUndo()}>↶</button>
+            <button type="button" className="tbi" title={t('重做 · Ctrl + Y')} disabled={!canRedo} onClick={() => void handleRedo()}>↷</button>
             <span className="tbi-sep" />
             <button type="button" className="tbi" title={t('放大')} onClick={() => applyZoom(zoom * 1.25)}>＋</button>
             <button type="button" className="tbi" title={t('缩小')} onClick={() => applyZoom(zoom / 1.25)}>−</button>
@@ -10353,6 +10395,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             className={`${relationTool ? 'linking' : ''}${panDrag ? ' panning' : ''}`.trim() || undefined}
             viewBox={viewBox}
             role="img"
+            tabIndex={-1}
             aria-label={t('模型画布，图形可拖拽；Ctrl/⌘ 或 Shift+点选图形与连线，空白处拖拽框选；拖动图框边缘、中键拖动或双指滚动平移，捏合或 Ctrl/⌘+滚轮缩放')}
             onPointerDown={handleCanvasPointerDown}
             onDoubleClick={handleCanvasDoubleClick}
@@ -10470,7 +10513,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 resizeLabel={pick('调整引用图形尺寸', 'Resize reference symbol')}
                 canMove={canEditCanvas && !busy && position.style.positionLocked !== 'on'}
                 bounds={canvas} toPoint={toSvgPoint} onSelect={() => selectInstance(id, position.element.id)}
-                onCommit={({ x, y, w, h }) => void runCommand('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h })}
+                onCommit={({ x, y, w, h }) => void saveCanvasMove('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h }, {})}
                 render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById },
                   interfaceNamePlacements.get(shape.element.id) ?? 'below', { selected })} />)}
             {!!libraryTraceTargets.length && <LibraryTraceOverlay
@@ -10552,6 +10595,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 <rect key={'legal-target-' + item.element.id} x={item.x - 3} y={item.y - 3}
                   width={item.w + 6} height={item.h + 6} rx={5} fill="none" stroke="#12866f"
                   strokeDasharray="4 4" vectorEffect="non-scaling-stroke" pointerEvents="none" data-export="omit" />)}
+              {drag?.guides?.map(({ axis, at, start, end }) => (
+                <line key={axis} data-alignment-guide={axis} data-export="omit" pointerEvents="none"
+                  x1={axis === 'x' ? at : start} x2={axis === 'x' ? at : end}
+                  y1={axis === 'y' ? at : start} y2={axis === 'y' ? at : end}
+                  stroke="var(--accent-text)" strokeWidth={1.25} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+              ))}
               {marquee && (
               <rect
                 x={Math.min(marquee.startX, marquee.x)}

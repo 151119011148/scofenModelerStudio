@@ -9,9 +9,28 @@ const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../../frontend/src/diagramSpacing.ts', import.meta.url))],
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
-const { spreadDiagram, placeRelationshipLabels, routeIntersectsRect } = await import(
+const { alignDrag, spreadDiagram, placeRelationshipLabels, routeIntersectsRect } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 )
+
+test('drag snaps to edges and fractional centers and spans both shapes with the guides', () => {
+  const box = { x: 90, y: 40, w: 119, h: 49 }
+  const reference = { x: 300, y: 150, w: 120, h: 57 }
+  const result = alignDrag(box, [reference], { x: 213, y: 112 }, { x: -90, y: -40 }, { x: 800, y: 600 }, 6)
+  assert.deepEqual(result.delta, { x: 211, y: 110 })
+  assert.deepEqual(result.guides, [{ axis: 'x', at: 420, start: 144, end: 213 },
+    { axis: 'y', at: 150, start: 294, end: 426 }])
+  const center = alignDrag(box, [reference], { x: 210.5, y: 114 }, { x: -90, y: -40 }, { x: 800, y: 600 }, 6)
+  assert.deepEqual(center.delta, { x: 210.5, y: 114 })
+  assert.equal(center.guides[0].at, 360)
+})
+
+test('drag drops the guide outside the tolerance and rejects snapping past document limits', () => {
+  const box = { x: 80, y: 120, w: 60, h: 40 }
+  const reference = { x: 100, y: 200, w: 60, h: 40 }
+  const result = alignDrag(box, [reference], { x: 17, y: 67 }, { x: -80, y: -120 }, { x: 18, y: 1000 }, 6)
+  assert.deepEqual(result, { delta: { x: 17, y: 67 }, guides: [] })
+})
 
 test('spacing keeps mapped pairs aligned and opens room for fields and labels', () => {
   const units = [0, 1, 2].flatMap(row => [0, 1].map(column => ({

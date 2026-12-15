@@ -3,6 +3,44 @@ import { routeMidpoint, type RoutePoint, type RouteRect } from './notation'
 
 type PositionedUnit = RouteRect & { id: string; height?: number }
 
+export type AlignmentGuide = { axis: 'x' | 'y'; at: number; start: number; end: number }
+
+export function alignDrag(bounds: RouteRect, references: readonly RouteRect[], delta: RoutePoint,
+  min: RoutePoint, max: RoutePoint, tolerance: number) {
+  function match(axis: 'x' | 'y', span: 'w' | 'h', across: 'x' | 'y', depth: 'w' | 'h') {
+    let best: { reference: RouteRect; shift: number; at: number; distance: number; gap: number } | undefined
+    for (const reference of references) {
+      const start = bounds[across] + delta[across]
+      const gap = Math.max(reference[across] - start - bounds[depth], start - reference[across] - reference[depth], 0)
+      for (const fraction of [0, 0.5, 1]) {
+        const at = reference[axis] + reference[span] * fraction
+        const shift = at - (bounds[axis] + bounds[span] * fraction)
+        const distance = Math.abs(shift - delta[axis])
+        if (shift < min[axis] || shift > max[axis] || distance > tolerance) continue
+        if (!best || distance < best.distance || (distance === best.distance && gap < best.gap)) {
+          best = { reference, shift, at, distance, gap }
+        }
+      }
+    }
+    return best
+  }
+
+  const horizontal = match('x', 'w', 'y', 'h')
+  const vertical = match('y', 'h', 'x', 'w')
+  const snapped = {
+    x: horizontal?.shift ?? Math.max(min.x, Math.min(max.x, Math.round(delta.x))),
+    y: vertical?.shift ?? Math.max(min.y, Math.min(max.y, Math.round(delta.y))),
+  }
+  const guides: AlignmentGuide[] = []
+  if (horizontal) guides.push({ axis: 'x', at: horizontal.at,
+    start: Math.min(bounds.y + snapped.y, horizontal.reference.y) - tolerance,
+    end: Math.max(bounds.y + snapped.y + bounds.h, horizontal.reference.y + horizontal.reference.h) + tolerance })
+  if (vertical) guides.push({ axis: 'y', at: vertical.at,
+    start: Math.min(bounds.x + snapped.x, vertical.reference.x) - tolerance,
+    end: Math.max(bounds.x + snapped.x + bounds.w, vertical.reference.x + vertical.reference.w) + tolerance })
+  return { delta: snapped, guides }
+}
+
 /** Open space between occupied rows and columns without changing their order or alignment. */
 export function spreadDiagram(units: PositionedUnit[], bounds: { maxX: number; maxY: number }): Placement[] {
   function spread(axis: 'x' | 'y', size: 'w' | 'h', limit: number, desired: number) {
