@@ -404,6 +404,28 @@ public class ModelController {
         Map<String, Object> payload = request.payload() == null ? Map.of() : request.payload();
         Command command = new Command(request.type(), payload, request.baseRevision(), clientCmdId);
         CommandExecutor runtime = forProject(projectId);
+        if ("PASTE_MODEL".equals(command.type())) {
+            if (!(payload.get("operations") instanceof List<?> rows) || rows.isEmpty() || rows.size() > 20_000) {
+                throw new ValidationException("无效的模型粘贴内容");
+            }
+            var allowed = java.util.Set.of("CREATE_ELEMENTS", "CREATE_RELATIONSHIP", "CREATE_DIAGRAM",
+                    "SET_DIAGRAM_CONTENT", "SET_DIAGRAM_STYLE", "CREATE_NOTATION_INSTANCE", "UPDATE_PROPERTY");
+            List<Command> operations = new ArrayList<>();
+            for (var item : rows) {
+                if (!(item instanceof Map<?, ?> row) || !(row.get("type") instanceof String type) || !allowed.contains(type)
+                        || !(row.get("payload") instanceof Map<?, ?> nested)) {
+                    throw new ValidationException("模型粘贴包含不支持的操作");
+                }
+                Map<String, Object> body = new LinkedHashMap<>();
+                nested.forEach((key, value) -> body.put(String.valueOf(key), value));
+                if (type.equals("UPDATE_PROPERTY") && (!(body.get("key") instanceof String key)
+                        || !(key.startsWith("route:") || key.startsWith("style:")))) {
+                    throw new ValidationException("引用粘贴只允许复制图上的连线表示");
+                }
+                operations.add(Command.of(type, 0, clientCmdId + ":" + operations.size(), body));
+            }
+            return runtime.executeBatch(sessionId, command.baseRevision(), clientCmdId, operations);
+        }
         if ("SET_ASSOCIATION_ENDS".equals(command.type())) {
             return runtime.executeBatch(sessionId, command.baseRevision(), clientCmdId, associationUpdates(payload, runtime.snapshot()));
         }

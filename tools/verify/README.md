@@ -6,6 +6,8 @@
 
 | 脚本 | 覆盖 |
 | --- | --- |
+| **model-clipboard-e2e.mjs** | 创建独立测试项目，实测元素/包及其子元素与所属图的深复制、内部引用、颜色尺寸和折线、连续粘贴命名和偏移、Ctrl+C/V/D、引用图形、一步撤销重做、原生文本复制粘贴与刷新保存。使用 APP_URL、CDP_PORT、SCOFEN_PASSWORD，截图目录可通过 SCOFEN_SHOTS 指定；运行于测试服务，不操作已有项目 |
+| **model-clipboard.test.mjs** | 无需启动服务器，运行 node --test tools/verify/model-clipboard.test.mjs；验证剪贴板快照、深拷贝引用重连、重名处理、样式和路径偏移、引用图形与字面值保留 |
 | `xmi-e2e.mjs` | XMI 导入导出：登录 → 「文件」菜单四个入口 → 导出三种格式 → 导入对话框 → 选文件 → 导入 → 撤销 → 无侧车导入（服务端按主图归属重排十图，含扩展图）。末尾会自动撤销，把线上项目恢复干净 |
 | `root-package-e2e.mjs` | 项目根 Package + 可创建 Model 节点：登录 → 检查模型树根 → 「模型」菜单新建对话框 → 类型下拉选 MODEL → 创建 → 树上出现新节点 → 撤销恢复 → XMI 根标签为 `uml:Package` |
 | `reconnect-e2e.mjs` | 初始化失败自愈：用 CDP `Network.setBlockedURLs` 阻断所有 `/api` 请求后刷新，验证出现连接失败横幅、不再用「该父类型不允许再包含子元素」伪装成元模型规则；解除阻断后分别验证自动退避重试与「立即重试」按钮都能让页面恢复 |

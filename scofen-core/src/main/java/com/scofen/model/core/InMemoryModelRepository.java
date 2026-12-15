@@ -823,7 +823,7 @@ public final class InMemoryModelRepository {
                     Relationship relationship = new Relationship(id, cmd.str("type"),
                             cmd.str("sourceId"), cmd.str("targetId"),
                             orEmpty(cmd.str("name")), orEmpty(cmd.str("documentation")),
-                            cmd.strList("stereotypes"), null,
+                            cmd.strList("stereotypes"), blankToNull(cmd.str("ownerId")),
                             strMap(cmd.payload(), "taggedValues"),
                             objectMap(cmd.payload(), "properties"));
                     relationships.put(id, relationship);
@@ -857,8 +857,9 @@ public final class InMemoryModelRepository {
                 case "CREATE_DIAGRAM" -> {
                     String id = cmd.str("id");
                     DiagramKind kind = DiagramKind.fromCode(cmd.str("kind"));
-                    Diagram diagram = Diagram.of(id, kind, cmd.str("name"), blankToNull(cmd.str("ownerId")),
-                            cmd.strList("elementIds"), blankToNull(cmd.str("customTypeId")));
+                    Diagram diagram = new Diagram(id, kind, cmd.str("name"), blankToNull(cmd.str("ownerId")),
+                            cmd.strList("elementIds"), cmd.strList("relationshipIds"), Map.of(),
+                            blankToNull(cmd.str("customTypeId")), cmd.strList("hiddenRelationshipIds"));
                     diagrams.put(id, diagram);
                     changes.add(new Change("add", "diagram", id, null, diagram));
                     affected.add(id);
