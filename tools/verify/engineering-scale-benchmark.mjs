@@ -50,7 +50,7 @@ try{
  const largeRelations=(await api('model')).relationships.filter(r=>r.id.startsWith('scale-rel-')&&Number(r.sourceId.slice(12))<500&&Number(r.targetId.slice(12))<500).map(r=>r.id)
  assert(largeRelations.length>=150)
  await transaction([{type:'CREATE_DIAGRAM',payload:{id:'scale-large',kind:'bdd',name:'单张五百节点规模图',ownerId:root,elementIds:Array.from({length:500},(_,i)=>'scale-block-'+i),relationshipIds:largeRelations}}])
- await measure('browserOpen500',async()=>{await page.call('Page.navigate',{url:APP+'?project='+project+'&kind=diagram&object=scale-large});assert(await waitFor(page,'document.querySelectorAll("svg [data-element-id]").length>=500',600,50));await run(()=>document.querySelector('.project-dialog > header button')?.click());await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))})
+ await measure('browserOpen500',async()=>{await page.call('Page.navigate',{url:APP+'?project='+project+'&kind=diagram&object=scale-large'});assert(await waitFor(page,'document.querySelectorAll("svg [data-element-id]").length>=500',600,50));await run(()=>document.querySelector('.project-dialog > header button')?.click());await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))})
  await measuredLayout('browserLayout500','scale-large',500)
  await telemetry()
  const reportTemplate=await api('project/engineering/reports',{id:'',name:'一万元素规模交付',title:'规模交付',queryId:'',columns:['name','type','ownerId','documentation'],sections:['elements','trace','diagrams'],diagrams:['scale-large'],orientation:'landscape'})
