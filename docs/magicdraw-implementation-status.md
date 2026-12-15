@@ -79,4 +79,4 @@
 - engineering-delivery-e2e.mjs：实际下载DOCX/XLSX、冻结查询和数据、中文分页图册与基线链接、选区SVG、内容尺寸与标签复位通过。
 - 新增核心3项固定模块/类型/升级/Profile测试、web3项Office内容/类型/安全字符串测试与只读保护测试通过。最近完整Maven构建：web108项，0失败，8项真实数据库环境跳过；其后语义与编辑增强正在新一轮检查中。
 - 性能条件、原始样本与限制见 [本地基准](performance/magicdraw-local-2026-12-15.json)。本机内存模式不是生产数据库SLA；5次打开/排布属于探索性样本。
-- G23/G24是下一批实现重点；M0要求的真实MagicDraw输入及跨工具往返仍未取得，不能宣称产品对等或互操作验收完成。
+- G23/G24是下一批实现重点。已取得NIST公开的真实MagicDraw输入及许可，固定版本与当前失败基线见 [外部交换语料](external-exchange-corpus.md)；尚未取得MagicDraw客户端读回结果，不能宣称互操作验收完成。
