@@ -11,6 +11,12 @@ import java.io.*;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 class ProjectReportsTest {
+    @Test void engineeringDeliveryExcludesTheWholeBuiltinMetamodelButKeepsUserProfiles() {
+        var elements=new ArrayList<>(model().elements());elements.add(ModelElement.of(ExtensionLibrary.UML_PROFILE_ID,"Profile","内置UML","root"));elements.add(ModelElement.of("mc-CLASS","Metaclass","内置Class",ExtensionLibrary.UML_PROFILE_ID));elements.add(ModelElement.of("my-profile","Profile","领域Profile","root"));elements.add(ModelElement.of("my-stereotype","Stereotype","领域构造型","my-profile"));
+        var snapshot=new ModelSnapshot(17,elements,List.of(),model().diagrams(),List.of());String id=UUID.randomUUID().toString();records.save("p","baseline",id,new ProjectWorkflow.Baseline(new ProjectWorkflow.BaselineInfo(id,"冻结工程",17,"author","2026-12-15T00:00:00Z","",""),snapshot,List.of(),List.of(),Map.of()));
+        var data=reports.data("p",new ProjectReports.Export(id,"acceptance",List.of()),"http://localhost/");
+        assertThat(data.rows()).extracting(ProjectReports.Row::id).containsExactly("root","block","my-profile","my-stereotype");
+    }
     final ProjectRecords records=new ProjectRecords(new StaticListableBeanFactory().getBeanProvider(JdbcTemplate.class));
     final ProjectWorkflow workflow=new ProjectWorkflow(records);final ProjectReports reports=new ProjectReports(records,workflow,new ProjectStyles(records),new ProjectChecks(records));
     ModelSnapshot model(){return new ModelSnapshot(17,List.of(ModelElement.of("root","Package","中文项目",null),ModelElement.of("block","Block","安全控制器","root").withProperty("isAbstract",true).withTaggedValues(Map.of("score","42"))),List.of(),List.of(new Diagram("d",DiagramKind.BDD,"中文架构图","root",List.of("block"),List.of())),List.of());}

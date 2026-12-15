@@ -70,5 +70,11 @@
     "Local repeatable fixture, not a production SLA.",
     "Five browser-open/layout samples are exploratory, not statistically stable P95.",
     "Database, slower network, large single diagrams and delivery export are separate measurements."
-  ]
+  ],
+  "methodReview": {
+    "at": "2026-12-15",
+    "browserOpen": "Historical helper includes a fixed 1800ms navigation wait; not an end-user open latency.",
+    "browserLayout33": "Historical timing ended when the dialog closed, before asynchronous persistence completed; not a completed-layout latency.",
+    "use": "Keep raw historical values for provenance only. Use the later MySQL result with observed diagram rendering and persisted model revision for current timings."
+  }
 }
