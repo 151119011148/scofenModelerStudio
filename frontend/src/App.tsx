@@ -1340,8 +1340,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return { left: 244, tool: 198 }
     }
   })
-  /** 正在拖拽的分隔条（null 表示未拖拽）。 */
-  const [dockDrag, setDockDrag] = useState<'left' | 'tool' | 'props' | null>(null)
+  const [dockDrag, setDockDrag] = useState<{
+    kind: 'left' | 'tool' | 'props'; pointerId: number; start: number; size: number
+  } | null>(null)
+  const dockViewport = useRef<{ svg: SVGSVGElement; screenOrigin: RoutePoint; viewportOrigin: RoutePoint; scale: number } | null>(null)
   /**
    * 属性面板高度（px）。null 表示未自定义，走样式表默认（高度上限 52%）。
    * 拖拽上下分隔条后固定为像素值，刷新后恢复。
@@ -1360,13 +1362,12 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [menubarOpen, setMenubarOpen] = useState<string | null>(null)
   /** 画布缩放与平移：viewBox 只取其中一块视口，pointer 坐标由 getScreenCTM 自动换算。 */
   const [zoom, setZoom] = useState(1)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [pan, setPan] = useState<RoutePoint & { anchored?: boolean }>({ x: 0, y: 0 })
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null)
   const [panDrag, setPanDrag] = useState<{
     startX: number
     startY: number
-    panX: number
-    panY: number
+    origin: typeof pan
   } | null>(null)
 
   // ── B2 导航与性能：全局搜索 / 小地图 / 模型树虚拟化 ──
@@ -1432,19 +1433,34 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   setProjectId(activeProjectId)
 
   const svgRef = useRef<SVGSVGElement | null>(null)
-  useEffect(() => {
+  const measureViewport = useCallback(() => {
     const svg = svgRef.current
     if (!svg) return
-    const measure = ({ width, height }: { width: number; height: number }) => {
-      if (width <= 0 || height <= 0) return
-      setViewportSize(previous => previous?.width === width && previous.height === height ? previous : { width, height })
+    const { left, top, width, height } = svg.getBoundingClientRect()
+    if (width <= 0 || height <= 0) return
+    setViewportSize(previous => previous?.width === width && previous.height === height ? previous : { width, height })
+    const anchor = dockViewport.current
+    if (anchor?.svg === svg) {
+      const x = (left - anchor.screenOrigin.x) / anchor.scale
+      const y = (top - anchor.screenOrigin.y) / anchor.scale
+      const moved = left !== anchor.viewportOrigin.x || top !== anchor.viewportOrigin.y
+      setPan(previous => (!moved && !previous.anchored) || (previous.anchored && previous.x === x && previous.y === y)
+        ? previous : { x, y, anchored: true })
     }
-    measure(svg.getBoundingClientRect())
-    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect))
+  }, [])
+  useLayoutEffect(() => {
+    // Synchronize the SVG viewBox with the new grid size before the browser paints the frame.
+    measureViewport()
+    if (!dockDrag) dockViewport.current = null
+  }, [dockDrag, dockWidths, toolboxCollapsed, measureViewport])
+  useLayoutEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+    measureViewport()
+    const observer = new ResizeObserver(measureViewport)
     observer.observe(svg)
     return () => observer.disconnect()
-  }, [activeViewId])
-  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  }, [activeDiagramId, activeViewId, measureViewport])
   /** 左栏容器：属性面板上下拖拽时以它为高度基准（底边固定）。 */
   const leftDockRef = useRef<HTMLDivElement | null>(null)
   const menubarRef = useRef<HTMLElement | null>(null)
@@ -1686,16 +1702,18 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 左栏宽度落 localStorage：刷新后保持上次拖到的位置。 */
   useEffect(() => {
+    if (dockDrag) return
     try {
       window.localStorage.setItem('scofen.modeler.dock.left', String(Math.round(dockWidths.left)))
       window.localStorage.setItem('scofen.modeler.dock.tool', String(Math.round(dockWidths.tool)))
     } catch {
       // 隐私模式 / 禁用存储时忽略。
     }
-  }, [dockWidths])
+  }, [dockWidths, dockDrag])
 
   /** 属性面板高度同样落 localStorage；恢复默认（null）时清掉键。 */
   useEffect(() => {
+    if (dockDrag) return
     try {
       if (propsHeight == null) {
         window.localStorage.removeItem('scofen.modeler.dock.props')
@@ -1705,7 +1723,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     } catch {
       // 隐私模式 / 禁用存储时忽略。
     }
-  }, [propsHeight])
+  }, [propsHeight, dockDrag])
 
   /** 搜索输入防抖：停顿后才全量打分，连续敲键不触发中间态渲染。 */
   useEffect(() => {
@@ -1761,56 +1779,69 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return () => window.removeEventListener('resize', onResize)
   }, [propsHeightFixed])
 
-  /**
-   * 拖拽分隔条调整列宽 / 属性面板高度。
-   *
-   * <p>用 window 级 pointermove / pointerup 而不是给手柄加 pointer capture：
-   * 指针一旦移出手柄（7px 宽）就会丢失事件，拖拽会卡住。</p>
-   *
-   * <p>纵向吸附与横向不同：属性面板高度 = 容器底边到指针的垂直距离，
-   * 这样按下瞬间不会因为「指针不在手柄正中」而跳一下。上限给模型树留 132px，
-   * 保证树至少还能显示几行。</p>
-   */
-  useEffect(() => {
-    if (!dockDrag) {
-      return
+  const startDockResize = (event: ReactPointerEvent<HTMLDivElement>, kind: NonNullable<typeof dockDrag>['kind']) => {
+    if (event.button !== 0 || !event.isPrimary || dockDrag) return
+    event.preventDefault()
+    const vertical = kind === 'props'
+    const size = vertical ? event.currentTarget.parentElement?.getBoundingClientRect().height : dockWidths[kind]
+    if (size === undefined) return
+    const svg = svgRef.current
+    const matrix = svg?.getScreenCTM()
+    if (!vertical && svg && matrix && matrix.a > 0) {
+      const { left, top } = svg.getBoundingClientRect()
+      dockViewport.current = { svg, scale: matrix.a, screenOrigin: { x: matrix.e, y: matrix.f },
+        viewportOrigin: { x: left, y: top } }
     }
-    const vertical = dockDrag === 'props'
-    document.body.classList.add(vertical ? 'row-resizing' : 'col-resizing')
+    setDockDrag({ kind, pointerId: event.pointerId, start: vertical ? event.clientY : event.clientX, size })
+  }
+
+  useLayoutEffect(() => {
+    if (!dockDrag) return
+    const { kind, pointerId, start, size } = dockDrag
+    const cursor = kind === 'props' ? 'row-resizing' : 'col-resizing'
+    document.body.classList.add(cursor)
+    let frame = 0
+    let position = start
+    const applySize = () => {
+      if (kind === 'props') {
+        const max = Math.max(PROPS_MIN, (leftDockRef.current?.clientHeight ?? size) - 132)
+        setPropsHeight(clamp(Math.round(size + start - position), PROPS_MIN, max))
+      } else {
+        const min = kind === 'left' ? DOCK_LEFT_MIN : DOCK_TOOL_MIN
+        const max = kind === 'left' ? DOCK_LEFT_MAX : DOCK_TOOL_MAX
+        const width = clamp(Math.round(size + position - start), min, max)
+        setDockWidths(previous => width === previous[kind] ? previous : { ...previous, [kind]: width })
+      }
+    }
+    const pointerPosition = (event: PointerEvent) => kind === 'props' ? event.clientY : event.clientX
     const onMove = (event: PointerEvent) => {
-      if (vertical) {
-        const rect = leftDockRef.current?.getBoundingClientRect()
-        if (!rect) {
-          return
-        }
-        const max = Math.max(PROPS_MIN, rect.height - 132)
-        setPropsHeight(Math.min(max, Math.max(PROPS_MIN, rect.bottom - event.clientY)))
-        return
-      }
-      const originX = workspaceRef.current?.getBoundingClientRect().left ?? 0
-      const pointer = event.clientX - originX
-      if (dockDrag === 'left') {
-        setDockWidths((previous) => ({
-          ...previous,
-          left: Math.min(DOCK_LEFT_MAX, Math.max(DOCK_LEFT_MIN, pointer)),
-        }))
-        return
-      }
-      // 工具箱的左边界 = 左栏宽 + 1px 分隔线，宽度取指针到该边界的距离。
-      setDockWidths((previous) => ({
-        ...previous,
-        tool: Math.min(DOCK_TOOL_MAX, Math.max(DOCK_TOOL_MIN, pointer - previous.left - 1)),
-      }))
+      if (event.pointerId !== pointerId) return
+      position = pointerPosition(event)
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        applySize()
+      })
     }
-    const onUp = () => setDockDrag(null)
+    const onUp = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return
+      const moved = position !== start || pointerPosition(event) !== start || frame !== 0
+      position = pointerPosition(event)
+      if (moved) applySize()
+      setDockDrag(null)
+    }
+    const cancel = (event: PointerEvent) => { if (event.pointerId === pointerId) setDockDrag(null) }
+    const onBlur = () => setDockDrag(null)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointercancel', cancel)
+    window.addEventListener('blur', onBlur)
     return () => {
-      document.body.classList.remove('row-resizing', 'col-resizing')
+      cancelAnimationFrame(frame)
+      document.body.classList.remove(cursor)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointercancel', cancel)
+      window.removeEventListener('blur', onBlur)
     }
   }, [dockDrag])
 
@@ -6199,8 +6230,20 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [drawingBounds, canvas.maxX, canvas.maxY, viewportWidth, viewportHeight, zoom],
   )
 
-  const clampedPan = clampPan(pan.x, pan.y)
+  // Dragging a divider clips the viewport without recentering the diagram.
+  const clampedPan = pan.anchored ? pan : clampPan(pan.x, pan.y)
   const viewBox = edgeDrag?.viewBox ?? `${clampedPan.x} ${clampedPan.y} ${viewWidth} ${viewHeight}`
+
+  const panFrom = useCallback((origin: typeof pan, dx: number, dy: number): typeof pan => {
+    const x = origin.x + dx
+    const y = origin.y + dy
+    const limited = clampPan(x, y)
+    if (!origin.anchored) return limited
+    // An anchored view can be beyond the usual limits. Move toward them without jumping.
+    const nextX = clamp(limited.x, Math.min(origin.x, x), Math.max(origin.x, x))
+    const nextY = clamp(limited.y, Math.min(origin.y, y), Math.max(origin.y, y))
+    return { x: nextX, y: nextY, anchored: nextX !== limited.x || nextY !== limited.y }
+  }, [clampPan])
 
   const applyZoom = (next: number) => {
     if (!Number.isFinite(next)) return
@@ -6222,10 +6265,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const x = pixelsToUnits(dx)
     const y = pixelsToUnits(dy)
     setPan((current) => {
-      const actual = clampPan(current.x, current.y)
-      return clampPan(actual.x + x, actual.y + y)
+      const actual = current.anchored ? current : clampPan(current.x, current.y)
+      return panFrom(actual, x, y)
     })
-  }, [clampPan, pixelsToUnits])
+  }, [clampPan, panFrom, pixelsToUnits])
 
   /** 小地图点击 / 拖动：把视口中心移到落点对应的模型坐标（仍走夹紧）。 */
   const minimapJump = useCallback((clientX: number, clientY: number) => {
@@ -6323,7 +6366,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       (onFrame || (onBackground && (presentation || event.pointerType === 'touch'))))) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
-    setPanDrag({ startX: event.clientX, startY: event.clientY, panX: clampedPan.x, panY: clampedPan.y })
+    setPanDrag({ startX: event.clientX, startY: event.clientY, origin: clampedPan })
   }
 
   const framePanHandle = ({ x, y, w, h }: RouteRect) => (
@@ -6462,7 +6505,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (panDrag) {
       const dx = event.clientX - panDrag.startX
       const dy = event.clientY - panDrag.startY
-      setPan(clampPan(panDrag.panX - pixelsToUnits(dx), panDrag.panY - pixelsToUnits(dy)))
+      setPan(panFrom(panDrag.origin, -pixelsToUnits(dx), -pixelsToUnits(dy)))
       return
     }
     if (shapeResize ? shapeResize.pointerId !== event.pointerId
@@ -8959,7 +9002,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
       <div
         className={`workspace ${toolboxCollapsed ? 'toolbox-collapsed' : ''}${presentation ? ' presenting' : ''}`}
-        ref={workspaceRef}
         style={{
           '--dock-left': `${Math.round(dockWidths.left)}px`,
           '--dock-tool': `${Math.round(dockWidths.tool)}px`,
@@ -8967,29 +9009,23 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       >
         {/* 列宽拖拽手柄：贴在两列分隔线上（窄屏媒体查询会隐藏）。 */}
         <div
-          className={`dock-resizer left${dockDrag === 'left' ? ' dragging' : ''}`}
+          className={`dock-resizer left${dockDrag?.kind === 'left' ? ' dragging' : ''}`}
           style={{ left: `${Math.round(dockWidths.left)}px` }}
           role="separator"
           aria-orientation="vertical"
           aria-label={t('拖动调整模型树宽度')}
           data-dock-resizer="left"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            setDockDrag('left')
-          }}
+          onPointerDown={event => startDockResize(event, 'left')}
         />
         {!toolboxCollapsed && (
           <div
-            className={`dock-resizer tool${dockDrag === 'tool' ? ' dragging' : ''}`}
+            className={`dock-resizer tool${dockDrag?.kind === 'tool' ? ' dragging' : ''}`}
             style={{ left: `${Math.round(dockWidths.left + 1 + dockWidths.tool)}px` }}
             role="separator"
             aria-orientation="vertical"
             aria-label={t('拖动调整工具箱宽度')}
             data-dock-resizer="tool"
-            onPointerDown={(event) => {
-              event.preventDefault()
-              setDockDrag('tool')
-            }}
+            onPointerDown={event => startDockResize(event, 'tool')}
           />
         )}
         {/* 完整空间面板按需从左侧展开；平时只保留顶栏的项目选择器，不占画布宽度 */}
@@ -9345,16 +9381,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         >
           {/* 上下分隔把手：拖拽调整属性窗口高度，双击恢复默认 */}
           <div
-            className={`props-grip${dockDrag === 'props' ? ' dragging' : ''}`}
+            className={`props-grip${dockDrag?.kind === 'props' ? ' dragging' : ''}`}
             role="separator"
             aria-orientation="horizontal"
             aria-label={t('拖动调整属性窗口高度')}
             title={t('上下拖动调整属性窗口高度，双击恢复默认')}
             data-dock-resizer="props"
-            onPointerDown={(event) => {
-              event.preventDefault()
-              setDockDrag('props')
-            }}
+            onPointerDown={event => startDockResize(event, 'props')}
             onDoubleClick={() => setPropsHeight(null)}
           />
           <div className="props-head">
