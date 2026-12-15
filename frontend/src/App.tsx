@@ -59,6 +59,7 @@ import type {
 import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
+import { captureModelClipboard, clipboardSymbols, planModelPaste, type ModelClipboard } from './modelClipboard'
 import { alignDrag, placeRelationshipLabels, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
 import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
@@ -810,14 +811,6 @@ interface MarqueeState {
   y: number
 }
 
-/** 画布剪贴板：复制时冻结元素 / 批内关系 / 记法，粘贴时整体重建为新 id 的副本。 */
-interface ClipboardSnapshot {
-  diagramId: string
-  elements: ModelElement[]
-  relationships: Relationship[]
-  notations: { elementId: string; x: number; y: number; w: number; h: number }[]
-}
-
 type CanvasNodeRenderer = (position: CanvasPosition, selected: boolean, multiSelected: boolean,
   isLinkSource: boolean, dragging: boolean, interfaceNamePlacement: InterfaceNamePlacement) => ReactNode
 
@@ -1085,7 +1078,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setPrimaryDiagramId(id)
   }, [])
   const [marquee, setMarquee] = useState<MarqueeState | null>(null)
-  const [clipboard, setClipboard] = useState<ClipboardSnapshot | null>(null)
+  const [clipboard, setClipboard] = useState<ModelClipboard | null>(null)
+  const pasteSequence = useRef(0)
+  const lastPastedRoots = useRef(new Set<string>())
   // 方向键微调：先本地偏移实时预览，停顿 350ms 后一条 SET_NOTATIONS 落库（一次 bursts 一步撤销）。
   const [nudge, setNudge] = useState<{ dx: number; dy: number } | null>(null)
   const nudgeTimer = useRef<number | null>(null)
@@ -5104,161 +5099,131 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
   }, [activeDiagramId, activeProjectId, activeViewId])
 
-  /** 冻结当前选择为剪贴板快照：含选中元素的后代（深拷贝语义）与两端都在批内的关系。 */
-  const buildSnapshot = (): ClipboardSnapshot | null => {
-    const onCanvas = notationPositions.filter((item) =>
-      (selectionSet.has(item.element.id) || movableSelection.has(item.element.id))
-      && !isBackdropShape(shapeOf(item.element.type)))
-    if (onCanvas.length === 0) {
-      return null
-    }
-    const full = new Set(onCanvas.map((item) => item.element.id))
-    for (const id of [...full]) {
-      for (const child of descendants(id)) {
-        full.add(child)
-      }
-    }
-    const elements = [...full]
-      .map((id) => elementById.get(id))
-      .filter((element): element is ModelElement => element !== undefined)
-    const relationships = currentDiagramRelationships.filter((relation) =>
-      full.has(relation.sourceId) && full.has(relation.targetId))
-    const notations = onCanvas.map((item) => ({ elementId: item.element.id, x: item.x, y: item.y, w: item.w, h: item.h }))
-    return { diagramId: activeDiagramId, elements, relationships, notations }
+  const buildSnapshot = (target?: { elementId?: string; diagramId?: string; canvas?: boolean }): ModelClipboard | null => {
+    const fromCanvas = target?.canvas ?? canvasSelection.current
+    const diagramId = target?.diagramId ?? (!fromCanvas ? selectedDiagramId : null)
+    const elementIds = target?.diagramId ? [] : target?.elementId
+      ? fromCanvas && selectionSet.has(target.elementId) ? [...selectionSet] : [target.elementId]
+      : fromCanvas ? [...selectionSet] : selectedId ? [selectedId] : []
+    if (elementIds.some(id => isProjectRoot(elementById.get(id) ?? null))) return null
+    const notationIds = fromCanvas ? model.notations.filter(n => n.diagramId === activeDiagramId &&
+      elementIds.includes(n.elementId) && (activeInstanceId ? n.id === activeInstanceId : !isNotationInstance(n.id))).map(n => n.id) : undefined
+    const snapshot = captureModelClipboard(model, { projectId: activeProjectId, source: fromCanvas ? 'canvas' : diagramId ? 'diagram' : 'tree',
+      elementIds, diagramId: diagramId ?? activeDiagramId, notationIds, excludedIds: projectRootId ? [projectRootId] : [] })
+    if (snapshot && propCatalog) snapshot.literalPropertyKeys = Object.fromEntries(
+      [...snapshot.elements, ...snapshot.relationships].map(object => {
+        const entry = 'sourceId' in object ? propCatalog.relationships?.[object.type] : propCatalog.types[codeOf(object.type)]
+        return [object.id, entry?.properties.filter(spec => !spec.referencesElement).map(spec => spec.key) ?? []]
+      }),
+    )
+    return snapshot
   }
 
-  const copySelection = () => {
-    const snapshot = buildSnapshot()
+  const canCopyModel = canvasSelection.current ? selectionSet.size > 0 : !!selected && !isProjectRoot(selected) || !!selectedDiagram
+  const copySelection = (target?: { elementId?: string; diagramId?: string; canvas?: boolean }) => {
+    const snapshot = buildSnapshot(target)
     if (!snapshot) {
-      say('请先在画布上选中图形（泳道 / 生命线是垫底形状，不随图形复制）')
+      say(pick('请先选择要复制的元素、包或图', 'Select an element, package or diagram to copy'))
       return
     }
     setClipboard(snapshot)
-    say('已复制 {count} 个图形 · Ctrl/⌘+V 粘贴为副本', { count: snapshot.notations.length })
+    pasteSequence.current = 0
+    lastPastedRoots.current.clear()
+    setMenu(null)
+    say(pick('已复制 {count} 个元素（含子元素）和 {diagrams} 张图', 'Copied {count} elements, including children, and {diagrams} diagrams'),
+      { count: snapshot.elements.length, diagrams: snapshot.diagrams.length })
   }
 
-  /**
-   * 粘贴为副本：一条 PASTE_ELEMENTS 原子落库（元素 + 图归属 + 记法 + 批内关系），一步撤销。
-   * 新 id 避开原对象；同命名空间重名自动加「副本 / 副本 2」；引用属性随 id 映射重写；
-   * 手动走线 route: 不复制（副本按新位置自动路由）。跨图粘贴只放置当前图允许的类型。
-   */
-  const pasteFrom = async (snapshot: ClipboardSnapshot) => {
-    if (!canEdit) {
-      say('当前角色为只读，无法编辑模型')
+  const pasteFrom = async (snapshot: ModelClipboard, target: {
+    ownerId?: string | null; canvas?: boolean; reference?: boolean; point?: { x: number; y: number }
+  } = {}) => {
+    if (!canEdit || busy) {
+      if (!canEdit) say('当前角色为只读，无法编辑模型')
       return
     }
-    if (busy || snapshot.elements.length === 0) {
+    const onCanvas = target.canvas ?? (canvasSelection.current ||
+      snapshot.source === 'canvas' && !!activeDiagramId && !activeViewId && !selectedId)
+    if (onCanvas && (!activeDiagramObj || !canEditCanvas)) {
+      say(pick('请先打开可编辑的图', 'Open an editable diagram first'))
       return
     }
-    const stamp = Date.now().toString(36)
-    const idMap = new Map<string, string>()
-    snapshot.elements.forEach((element, index) => {
-      idMap.set(element.id, `e-${stamp}-${index}-${Math.random().toString(36).slice(2, 6)}`)
-    })
-    const remap = (value: unknown): unknown => {
-      if (typeof value === 'string') {
-        return idMap.get(value) ?? value
-      }
-      if (Array.isArray(value)) {
-        return value.map(remap)
-      }
-      return value
+    if (target.reference && snapshot.projectId !== activeProjectId) {
+      say(pick('引用图形需要与原模型位于同一项目，请使用粘贴为副本', 'Reference symbols require the same project. Paste a clone instead.'))
+      return
     }
-    const usedNames = new Set(model.elements.map((element) => `${element.ownerId ?? ''}\u0000${element.name}`))
-    const suffix = locale === 'zh' ? '副本' : 'copy'
-    const rows = snapshot.elements.map((element) => {
-      const base = `${element.name} ${suffix}`
-      let name = base
-      let seq = 2
-      while (usedNames.has(`${element.ownerId ?? ''}\u0000${name}`)) {
-        name = `${base} ${seq}`
-        seq += 1
-      }
-      usedNames.add(`${element.ownerId ?? ''}\u0000${name}`)
-      const properties = Object.fromEntries(
-        Object.entries(element.properties ?? {})
-          .filter(([key]) => !key.startsWith('route:') && !key.startsWith('autoRoute:'))
-          .map(([key, value]) => [key, remap(value)]),
-      )
-      return {
-        id: idMap.get(element.id) as string,
-        type: element.type,
-        name,
-        // 后代的所有者也要 remap，否则副本的子块会挂回原件下面。
-        ownerId: (remap(element.ownerId) as string | null) ?? '',
-        stereotypes: element.stereotypes,
-        documentation: element.documentation,
-        taggedValues: element.taggedValues,
-        properties,
-      }
-    })
-    // 只放置当前图允许的类型；跨图粘贴保留语义，不硬塞不兼容的图形。
-    const allowed = activeSpec?.allowedTypes ?? []
-    const targetDiagramId = activeDiagramId
-    const notations = targetDiagramId
-      ? snapshot.notations
-        .filter((item) => {
-          const element = snapshot.elements.find((candidate) => candidate.id === item.elementId)
-          return element ? allowed.includes(codeOf(element.type)) : false
-        })
-        .map((item) => ({
-          elementId: idMap.get(item.elementId) as string,
-          x: clamp(Math.round(item.x + 24), 0, canvas.maxX),
-          y: clamp(Math.round(item.y + 24), 0, canvas.maxY),
-          width: item.w,
-          height: item.h,
-        }))
-      : []
-    const relationships = snapshot.relationships
-      .filter((relation) => !targetDiagramId || (activeSpec?.allowedRelationships ?? []).includes(relation.type))
-      .map((relation, index) => ({
-        id: `rel-${stamp}-${index}-${Math.random().toString(36).slice(2, 6)}`,
-        type: relation.type,
-        sourceId: idMap.get(relation.sourceId) as string,
-        targetId: idMap.get(relation.targetId) as string,
-        name: relation.name,
-        documentation: relation.documentation,
-        stereotypes: relation.stereotypes,
-        properties: Object.fromEntries(
-          Object.entries(relation.properties ?? {})
-            .filter(([key]) => !key.startsWith('route:') && !key.startsWith('autoRoute:'))
-            .map(([key, value]) => [key, remap(value)]),
-        ),
-      }))
-    const ok = await runCommand('PASTE_ELEMENTS', {
-      diagramId: targetDiagramId,
-      elements: rows,
-      relationships,
-      notations,
-    })
-    if (ok) {
-      const newIds = notations.map((item) => item.elementId)
-      if (newIds.length > 0) {
-        selectCanvasPicks(newIds.map(id => ({ kind: 'element', id })))
-      }
-      say('已粘贴 {count} 个副本{relations}', {
-        count: rows.length,
-        relations: relationships.length > 0 ? t('（含 {count} 条关系）', { count: relationships.length }) : '',
-      })
+    let ownerId = target.ownerId
+    if (ownerId === undefined) {
+      ownerId = onCanvas ? activeDiagramObj?.ownerId ?? projectRootId
+        : selectedId ? snapshot.rootIds.includes(selectedId) || lastPastedRoots.current.has(selectedId) ? elementById.get(selectedId)?.ownerId ?? projectRootId
+          : namespaceHostId(selectedId) : selectedDiagram?.ownerId ?? projectRootId
     }
+    const offset = { x: 24 * (pasteSequence.current + 1), y: 24 * (pasteSequence.current + 1) }
+    const symbols = clipboardSymbols(snapshot)
+    if (onCanvas) {
+      const roots = new Set(symbols.length ? symbols.map(n => n.elementId) : snapshot.rootIds)
+      const incompatible = snapshot.elements.filter(e => roots.has(e.id) && !activeSpec?.allowedTypes.includes(codeOf(e.type)))
+      if (incompatible.length) {
+        say(pick('目标图不支持这些图形，请在模型树中粘贴：{names}', 'These symbols are unsupported by this diagram. Paste in the tree: {names}'),
+          { names: incompatible.map(e => typeLabel(e.type)).filter((name, i, all) => all.indexOf(name) === i).join('、') })
+        return
+      }
+      if (symbols.length) {
+        const left = Math.min(...symbols.map(n => n.x)), top = Math.min(...symbols.map(n => n.y))
+        const right = Math.max(...symbols.map(n => n.x + n.width)), bottom = Math.max(...symbols.map(n => n.y + n.height))
+        if (right - left > canvas.maxX || bottom - top > canvas.maxY) {
+          say(pick('复制的图形超出画布可用范围', 'The copied symbols exceed the canvas bounds'))
+          return
+        }
+        offset.x = clamp(target.point ? target.point.x - left : offset.x, -left, canvas.maxX - right)
+        offset.y = clamp(target.point ? target.point.y - top : offset.y, -top, canvas.maxY - bottom)
+      }
+    }
+    try {
+      const plan = planModelPaste(snapshot, model, { ownerId: ownerId ?? projectRootId,
+        diagramId: onCanvas ? activeDiagramId : undefined, reference: target.reference,
+        rootOwners: onCanvas && snapshot.projectId === activeProjectId && snapshot.sourceDiagramId === activeDiagramId
+          ? Object.fromEntries(snapshot.elements.filter(e => snapshot.rootIds.includes(e.id)).map(e => [e.id, e.ownerId])) : undefined,
+        suffix: pick('副本', 'copy'), offset })
+      if (!plan.operations.length) return
+      setMenu(null)
+      const ok = await runCommand('PASTE_MODEL', { operations: plan.operations })
+      if (!ok) return
+      pasteSequence.current += 1
+      lastPastedRoots.current = new Set(plan.rootIds)
+      if (onCanvas) selectCanvasPicks(plan.placedIds.map(id => ({ kind: 'element', id })))
+      else if (snapshot.source === 'diagram' && plan.diagramIds.length) {
+        jumpToDiagram(plan.diagramIds[0], 'new')
+        setSelectedId(null)
+        setSelectedRelationId(null)
+        setSelectedDiagramId(plan.diagramIds[0])
+      } else if (plan.rootIds.length) {
+        setLeftTab('project')
+        setSelectedId(plan.rootIds[0])
+        setSelectedDiagramId(null)
+        setSelectedRelationId(null)
+        setTreeElementSelectionId(plan.rootIds[0])
+        setExpanded(previous => new Set([...previous, ...(ownerId ? [ownerId] : []), ...plan.rootIds]))
+      }
+      say(target.reference ? pick('已粘贴 {count} 个引用图形', 'Pasted {count} reference symbols')
+        : pick('已粘贴 {count} 个模型副本（含子元素），支持一步撤销', 'Pasted {count} model elements, including children. Undo in one step.'),
+        { count: target.reference ? plan.placedIds.length : plan.elementCount })
+    } catch (error) { say(errorMessage(error)) }
   }
 
-  const pasteClipboard = () => {
+  const pasteClipboard = (target?: Parameters<typeof pasteFrom>[1]) => {
     if (!clipboard) {
-      say('剪贴板为空：先选中图形按 Ctrl/⌘+C')
+      say(pick('剪贴板为空，请先复制模型或图形', 'Copy model elements or symbols first'))
       return
     }
-    void pasteFrom(clipboard)
+    void pasteFrom(clipboard, target)
   }
 
   const duplicateSelection = () => {
     const snapshot = buildSnapshot()
-    if (!snapshot) {
-      say('请先在画布上选中图形')
-      return
-    }
-    void pasteFrom(snapshot)
+    if (snapshot) void pasteFrom(snapshot)
+    else say(pick('请先选择要复制的元素、包或图', 'Select an element, package or diagram first'))
   }
+
 
   const selectAllInDiagram = () => {
     const picks: CanvasPick[] = positions
@@ -5488,7 +5453,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         copySelection()
       } else if (key === 'v') {
         event.preventDefault()
-        pasteClipboard()
+        pasteClipboard(event.shiftKey ? { canvas: true, reference: true } : undefined)
       } else if (key === 'd') {
         event.preventDefault()
         duplicateSelection()
@@ -8608,9 +8573,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           disabled: !canRedo,
         },
         'separator',
-        { label: '复制选中图形', hint: 'Ctrl/⌘ + C', run: copySelection, disabled: !canEdit || alignableCount === 0 },
+        { label: pick('复制模型 / 图形', 'Copy model / symbols'), hint: 'Ctrl/⌘ + C', run: () => copySelection(), disabled: !canCopyModel },
         { label: '粘贴为副本', hint: 'Ctrl/⌘ + V', run: pasteClipboard, disabled: !canEdit || busy || !clipboard },
-        { label: '创建副本', hint: 'Ctrl/⌘ + D', run: duplicateSelection, disabled: !canEdit || busy || alignableCount === 0 },
+        { label: pick('粘贴为引用图形', 'Paste reference symbols'), hint: 'Ctrl/⌘ + Shift + V',
+          run: () => pasteClipboard({ canvas: true, reference: true }), disabled: !canEditCanvas || busy || !clipboard },
+        { label: '创建副本', hint: 'Ctrl/⌘ + D', run: duplicateSelection, disabled: !canEdit || busy || !canCopyModel },
         { label: '全选当前图图形', hint: 'Ctrl/⌘ + A', run: selectAllInDiagram, disabled: !activeDiagramObj },
         'separator',
         { label: '重命名选中对象', hint: 'F2', run: renameSelection, disabled: !canEdit || !selected && !selectedDiagram },
@@ -10676,7 +10643,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   <span className="multi-sep" aria-hidden="true" />
                 </>
               )}
-              {selectionSet.size > 0 && <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={copySelection}>{t('复制')}</button>}
+              {selectionSet.size > 0 && <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={() => copySelection()}>{t('复制')}</button>}
               <button type="button" disabled={busy || !canEditCanvas} onClick={() => removeFromDiagram(activePicks)}>{pick('从图中移除', 'Remove from diagram')}</button>
               <button type="button" disabled={busy || !canEditCanvas || !movableSelection.size} onClick={() => setLayoutDialog('selection')}>{pick('排布选区', 'Layout selection')}</button>
               {relationSelectionSet.size > 0 && <button type="button" disabled={busy || !canEditCanvas || Boolean(seqLayout)}
@@ -10988,6 +10955,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     ? menuReferenceDetails?.name ?? t('引用目标')
                     : t(menuTab ? '标签页' : '项目根')}</span>
           </div>
+          {(menuElement || menuDiagram || menuTarget?.kind === 'root') && <>
+            {(menuElement && !isProjectRoot(menuElement) || menuDiagram || menu?.fromCanvas && selectionSet.size > 0) &&
+              <button type="button" onClick={() => copySelection(menuDiagram ? { diagramId: menuDiagram.id, canvas: false }
+                : { elementId: menuElement?.id, canvas: menu?.fromCanvas })}>
+                {pick('复制模型 / 图形', 'Copy model / symbols')}
+              </button>}
+            <button type="button" disabled={!canEdit || busy || !clipboard || !!menu?.fromCanvas && !canEditCanvas}
+              onClick={() => pasteClipboard({ canvas: menu?.fromCanvas ?? false,
+                ownerId: menu?.fromCanvas ? undefined : menuElement ? namespaceHostId(menuElement.id) : menuDiagram?.ownerId ?? projectRootId,
+                point: menu?.fromCanvas && menuTarget?.kind === 'root' ? toSvgPoint(menu.x, menu.y) : undefined })}>
+              {pick('粘贴为副本', 'Paste as clone')}
+            </button>
+            {menu?.fromCanvas && <button type="button" disabled={!canEditCanvas || busy || !clipboard}
+              onClick={() => pasteClipboard({ canvas: true, reference: true,
+                point: menuTarget?.kind === 'root' ? toSvgPoint(menu.x, menu.y) : undefined })}>
+              {pick('粘贴为引用图形', 'Paste reference symbols')}
+            </button>}
+          </>}
           {menuTab && <>
             {menuTab.kind === 'diagram' && <button type="button" onClick={() => {
               setTabs(previous => togglePin(previous, menuTab))

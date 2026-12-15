@@ -362,6 +362,9 @@ public final class ValidationEngine {
                 for (Map<String, Object> row : rows) {
                     String id = rowString(row, "id");
                     require(id, "id");
+                    if (pending.containsKey(id) || repository.elementExists(id)) {
+                        throw new ValidationException("Element already exists: " + id);
+                    }
                     String typeName = rowString(row, "type");
                     require(typeName, "type");
                     String name = rowString(row, "name");
@@ -369,15 +372,24 @@ public final class ValidationEngine {
                     ElementType child = ElementType.fromAny(typeName)
                             .orElseThrow(() -> new ValidationException("Unknown element type: " + typeName));
                     assertNameFormat(name);
-                    assertContainment(repository, pending, rowString(row, "ownerId"), child);
-                    assertNameIsUnique(repository, pending, rowString(row, "ownerId"), name, null);
                     ModelElement element = new ModelElement(id, typeName, name,
                             rowStringList(row, "stereotypes"), blankToNull(rowString(row, "ownerId")),
                             rowString(row, "documentation") == null ? "" : rowString(row, "documentation"),
                             rowStringMap(row, "taggedValues"), blankToNull(rowString(row, "xmiId")),
                             rowObjectMap(row, "properties"));
-                    assertElementProperties(repository, pending, element);
                     pending.put(id, element);
+                }
+                for (ModelElement element : pending.values()) {
+                    assertContainment(repository, pending, element.ownerId(), ElementType.fromAny(element.type()).orElseThrow());
+                    assertNameIsUnique(repository, pending, element.ownerId(), element.name(), element.id());
+                    assertElementProperties(repository, pending, element);
+                    Set<String> ancestors = new HashSet<>();
+                    String owner = element.id();
+                    while (owner != null) {
+                        if (!ancestors.add(owner)) throw new ValidationException("Containment cycle is not allowed");
+                        ModelElement parent = pending.get(owner);
+                        owner = parent != null ? parent.ownerId() : repository.findElement(owner).map(ModelElement::ownerId).orElse(null);
+                    }
                 }
             }
             case "PASTE_ELEMENTS" -> {
@@ -736,6 +748,9 @@ public final class ValidationEngine {
             }
             case "CREATE_DIAGRAM" -> {
                 require(cmd.str("id"), "id");
+                if (repository.findDiagram(cmd.str("id")).isPresent()) {
+                    throw new ValidationException("Diagram already exists: " + cmd.str("id"));
+                }
                 require(cmd.str("name"), "name");
                 require(cmd.str("kind"), "kind");
                 DiagramKind kind;
@@ -769,6 +784,12 @@ public final class ValidationEngine {
                     ModelElement element = repository.findElement(ref)
                             .orElseThrow(() -> new ValidationException("Diagram references missing element: " + ref));
                     ElementType.fromAny(element.type()).ifPresent(type -> assertDiagramAllows(kind, type));
+                }
+                for (String ref : java.util.stream.Stream.concat(cmd.strList("relationshipIds").stream(),
+                        cmd.strList("hiddenRelationshipIds").stream()).toList()) {
+                    if (repository.findRelationship(ref).isEmpty()) {
+                        throw new ValidationException("Diagram references missing relationship: " + ref);
+                    }
                 }
             }
             case "ADD_TO_DIAGRAM" -> {
