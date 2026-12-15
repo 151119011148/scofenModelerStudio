@@ -7,7 +7,7 @@ import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } 
 import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
 import { t } from './i18n'
-import { bddFieldText, compartmentAllows } from './fieldStacks'
+import { bddFieldText, blockMemberRows, compartmentAllows } from './fieldStacks'
 import { isGridColumn, SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
 
 interface NodeContext {
@@ -317,13 +317,17 @@ export function renderDiagramNode(
     !compartments && !compartmentRow && !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
   const showLabel = shape === 'pseudostate'
   // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
+  const members = shape === 'block' && !compartments && !shapeVariant
+    ? blockMemberRows(element, childrenByOwner, elementById, style.compartments)
+    : shape === 'package' ? children.map(child => ({ id: child.id, text: child.name })) : []
   const showCompartment =
-    !compartments && !compartmentRow && !shapeVariant && !isPort && (shape === 'block' || shape === 'package') && children.length > 0
+    !compartments && !compartmentRow && !shapeVariant && members.length > 0
   const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
   const memberStep = smallFontSize + 2
   const memberY = memberDivider + memberStep + 2
-  const memberCapacity = Math.max(0, Math.min(4, 1 + Math.floor((bh - 5 - memberY) / memberStep)))
-  const memberCount = children.length > memberCapacity ? Math.max(0, memberCapacity - 1) : children.length
+  const fittingRows = Math.max(0, 1 + Math.floor((bh - 5 - memberY) / memberStep))
+  const memberCapacity = shape === 'package' ? Math.min(4, fittingRows) : fittingRows
+  const memberCount = members.length > memberCapacity ? Math.max(0, memberCapacity - 1) : members.length
   // 有隔间的形状名字只能占隔间线以上一行；其余按框高折行，末行省略，杜绝标签跨框。
   const nameLines = wrapLabel(
     element.name,
@@ -347,7 +351,7 @@ export function renderDiagramNode(
   const interfaceNameOnLeft = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Left')
   const interfaceNameAbove = interfaceNamePlacement === 'above' || interfaceNamePlacement.startsWith('upper')
 
-  const fieldText = compartmentRow ? bddFieldText(element, elementById) : ''
+  const fieldText = compartmentRow ? bddFieldText(element, elementById, childrenByOwner) : ''
 
   return (
     <g
@@ -490,18 +494,18 @@ export function renderDiagramNode(
       {showCompartment && (
         <>
           <line x1={bx + 6} y1={by + memberDivider} x2={bx + bw - 6} y2={by + memberDivider} stroke={look.dividerColor} strokeWidth={1} />
-          {children.slice(0, memberCount).map((child, index) => (
-            <text key={child.id} x={labelX} y={by + memberY + index * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-              <title>{child.name}</title>
-              {wrapLabel(child.name, Math.max(1, bw - 24), smallFontSize, 1)[0]}
+          {members.slice(0, memberCount).map((member, index) => (
+            <text key={member.id} x={labelX} y={by + memberY + index * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
+              <title>{member.text}</title>
+              {wrapLabel(member.text, Math.max(1, bw - 24), smallFontSize, 1)[0]}
             </text>
           ))}
-          {children.length > memberCount && memberCapacity > 0 && (
+          {members.length > memberCount && (memberCapacity > 0 ? (
             <text x={labelX} y={by + memberY + memberCount * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-              <title>{children.slice(memberCount).map(child => child.name).join('\n')}</title>
-              … {children.length - memberCount}
+              <title>{members.slice(memberCount).map(member => member.text).join('\n')}</title>
+              … {members.length - memberCount}
             </text>
-          )}
+          ) : <title>{members.map(member => member.text).join('\n')}</title>)}
         </>
       )}
       {/* 枚举：字面量列在隔间线下方。 */}

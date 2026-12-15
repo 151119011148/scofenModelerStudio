@@ -2,7 +2,7 @@ import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './
 import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
   normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
-import { numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
+import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { METRICS } from './shapeStyle'
 
@@ -175,7 +175,7 @@ export function diagramNotationInstances(elements: readonly ModelElement[], nota
   return notations.flatMap(({ id, elementId, diagramId: owner, x, y, width, height, style }) => {
     const element = byId.get(elementId)
     if (owner !== diagramId || !element || !isNotationInstance(id)) return []
-    const position: CanvasPosition = { element, x, y, w: width, h: height, style: style ?? {} }
+    const position: CanvasPosition = { element, x, y, w: width, h: height, style: nodeNotationStyle(element.type, style ?? {}) }
     return [{ id, position }]
   })
 }
@@ -203,7 +203,7 @@ export function diagramPositions(visibleElements: ModelElement[], notations: Not
       w: glyph?.w ?? oldW,
       h: glyph?.h ?? oldH,
       // 记法样式（字号 / 颜色 / 线型）由服务端保存，渲染时逐节点取出。
-      style: notation?.style ?? {},
+      style: nodeNotationStyle(element.type, notation?.style ?? {}),
     }
   // 垫底形状（泳道、生命线）先画：SVG 后画的盖在先画的上面，不透明底必须垫在动作/消息之下。
   }).sort((a, b) => paintOrder(a.element, a.style) - paintOrder(b.element, b.style))

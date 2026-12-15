@@ -1,6 +1,8 @@
 import type { LayoutInput, Placement } from './layout'
-import { normalizeTypeKey, type RouteRect } from './notation'
-import type { ModelElement } from './types'
+import { normalizeTypeKey, textWidth, type RouteRect } from './notation'
+import type { ModelElement, StyleMap } from './types'
+import { numberValue } from './diagramStyle'
+import { METRICS } from './shapeStyle'
 
 type PositionedElement = RouteRect & { element: Pick<ModelElement, 'id' | 'type' | 'ownerId'> }
 export type FieldStack = { header: PositionedElement; rows: PositionedElement[]; bounds: RouteRect }
@@ -13,6 +15,7 @@ const COMPARTMENT_BY_TYPE: Record<string, string> = {
   valueproperty: '值属性',
   flowproperty: '流属性',
   constraintproperty: '约束属性',
+  constraintparameter: '约束参数',
   port: '端口',
   flowport: '流端口',
   operation: '操作',
@@ -31,24 +34,91 @@ export function compartmentAllows(mode: string | undefined, type: string): boole
   return mode === category
 }
 
-export function bddFieldText(element: ModelElement, elements: ReadonlyMap<string, ModelElement>): string {
-  const props = element.properties ?? {}
-  const value = (key: string) => {
-    const input = props[key]
-    return typeof input === 'number' || typeof input === 'boolean' || typeof input === 'string'
-      ? String(input).trim() : ''
+function fieldValue(element: ModelElement, key: string): string {
+  const input = element.properties?.[key]
+  return typeof input === 'number' || typeof input === 'boolean' || typeof input === 'string'
+    ? String(input).trim() : ''
+}
+
+function ownedMembers(
+  owner: ModelElement,
+  keys: readonly string[],
+  childrenByOwner: ReadonlyMap<string, ModelElement[]>,
+  elements: ReadonlyMap<string, ModelElement>,
+): ModelElement[] {
+  const members = new Map((childrenByOwner.get(owner.id) ?? []).map(child => [child.id, child]))
+  for (const key of keys) {
+    const stored = owner.properties?.[key]
+    const ids = Array.isArray(stored) ? stored : [stored]
+    for (const id of ids) {
+      const member = typeof id === 'string' ? elements.get(id) : undefined
+      if (member) members.set(member.id, member)
+    }
   }
-  const typeName = elements.get(value('type'))?.name
+  return [...members.values()]
+}
+
+function fieldTypeAndMultiplicity(element: ModelElement, elements: ReadonlyMap<string, ModelElement>): string {
+  const value = (key: string) => fieldValue(element, key)
+  const type = value('type')
+  const typeName = elements.get(type)?.name ?? type
   const lower = value('lowerValue') || value('lower')
   const upper = value('upperValue') || value('upper')
   const multiplicity = lower || upper ? (lower || '1') === (upper || '1')
     ? ` [${lower || upper}]` : ` [${lower || '1'}..${upper || '1'}]` : ''
+  return (typeName ? ' : ' + typeName : '') + multiplicity
+}
+
+export function bddFieldText(
+  element: ModelElement,
+  elements: ReadonlyMap<string, ModelElement>,
+  childrenByOwner?: ReadonlyMap<string, ModelElement[]>,
+): string {
+  const value = (key: string) => fieldValue(element, key)
   const markers: Record<string, string> = { public: '+ ', private: '− ', protected: '# ', package: '~ ' }
   const visibility = markers[value('visibility')]
   const direction = value('direction')
-  const prefix = (visibility ?? '') + (direction ? direction + ' ' : '') + (props.isDerived === true ? '/' : '')
+  const prefix = (visibility ?? '') + (direction ? direction + ' ' : '') + (element.properties?.isDerived === true ? '/' : '')
+  const typeAndMultiplicity = fieldTypeAndMultiplicity(element, elements)
+  if (normalizeTypeKey(element.type ?? '') === 'operation') {
+    const parameters = childrenByOwner
+      ? ownedMembers(element, ['ownedParameter'], childrenByOwner, elements)
+        .filter(parameter => normalizeTypeKey(parameter.type) === 'parameter')
+      : []
+    // Imported operation names can already contain the complete source signature.
+    if (element.name.includes('(')) return prefix + element.name
+    const result = parameters.find(parameter => fieldValue(parameter, 'direction') === 'return')
+    const signature = parameters.filter(parameter => fieldValue(parameter, 'direction') !== 'return')
+      .map(parameter => bddFieldText(parameter, elements)).join(', ')
+    const returnType = result ? fieldTypeAndMultiplicity(result, elements) : ''
+    return prefix + element.name + '(' + signature + ')' + (returnType || typeAndMultiplicity)
+  }
   const initial = value('defaultValue')
-  return prefix + element.name + (typeName ? ' : ' + typeName : '') + multiplicity + (initial ? ' = ' + initial : '')
+  return prefix + element.name + typeAndMultiplicity + (initial ? ' = ' + initial : '')
+}
+
+export function blockMemberRows(
+  block: ModelElement,
+  childrenByOwner: ReadonlyMap<string, ModelElement[]>,
+  elements: ReadonlyMap<string, ModelElement>,
+  mode?: string,
+): { id: string; text: string }[] {
+  return ownedMembers(block, ['ownedAttribute', 'ownedPort', 'ownedOperation', 'ownedReception',
+    'ownedPart', 'ownedReference', 'ownedValue', 'ownedConstraint', 'ownedParameter'], childrenByOwner, elements)
+    .filter(member => bddCompartmentOf(member.type) && compartmentAllows(mode, member.type))
+    .map(member => ({ id: member.id, text: bddFieldText(member, elements, childrenByOwner) }))
+}
+
+export function blockMemberSize(
+  name: string, rows: readonly { text: string }[], style: StyleMap,
+): { w: number; h: number } {
+  const fontSize = numberValue(style, 'fontSize', 12)
+  const rowFont = Math.max(8, fontSize - 2)
+  const width = rows.reduce((max, row) => Math.max(max, textWidth(row.text, rowFont)), textWidth(name, fontSize))
+  return {
+    w: Math.min(1800, Math.max(100, Math.ceil(width + 36))),
+    h: Math.min(1800, Math.max(60, Math.ceil(METRICS.dividerOffset + (rowFont + 2) * rows.length + 7))),
+  }
 }
 
 export function isBddFieldOwner(type: string): boolean {

@@ -68,7 +68,7 @@ import { useDiagramRoutes } from './useDiagramRoutes'
 import { portContract } from './modelSemantics'
 import { captureModelClipboard, clipboardSymbols, planModelPaste, type ModelClipboard } from './modelClipboard'
 import { alignDrag, placeRelationshipLabels, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
-import { bddCompartmentOf, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
+import { bddCompartmentOf, blockMemberRows, blockMemberSize, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
 import { renderDiagramNode } from './DiagramNode'
@@ -130,7 +130,7 @@ import {
 } from './workspaceTabs'
 import {
   colorOr, dashArray, frameEnabledOf, frameStyleOf,
-  numberValue, relationStyleOf, shapeOptions, shapeVariantOf,
+  nodeNotationStyle, numberValue, relationStyleOf, shapeOptions, shapeVariantOf,
 } from './diagramStyle'
 
 const EMPTY_MODEL: ModelSnapshot = {
@@ -4272,11 +4272,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           const notation = notationBy.get(`${diagram.id}|${id}`)
           const size = input.sizeOf?.(id) ?? sizeOf(id)
           const style = { ...projectStyles.nodes[id], ...notation?.style }
-          const childCount = childrenByOwner.get(id)?.length ?? 0
-          const fontSize = numberValue(style, 'fontSize', 12)
-          const height = shapeOf(element.type) === 'block' && childCount && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
-            ? Math.max(size.h, METRICS.dividerOffset + 15 + Math.min(childCount, 4) * (Math.max(8, fontSize - 2) + 2))
-            : undefined
+          const members = shapeOf(element.type) === 'block' && !stackHeaders.has(id) && !shapeVariantOf(element.type, style)
+            ? blockMemberRows(element, childrenByOwner, elementsById, style.compartments) : []
+          const height = members.length ? Math.max(size.h, blockMemberSize(element.name, members, style).h) : undefined
           return { id, x: notation?.x ?? 36 + (index % 3) * 196,
             y: notation?.y ?? 36 + Math.floor(index / 3) * 128, ...size, height }
         }), bounds) : specialized ?? result?.placements ?? autoLayout(input).placements)
@@ -4643,13 +4641,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return
     }
     const ok = await runCommandDeferred('SET_NOTATION_STYLE', () => {
-      const existingStyles = keepShape || replace
-        ? new Map(modelRef.current.notations.map(({ id, style }) => [id, style]))
-        : null
+      const existingNotations = new Map(modelRef.current.notations.map(notation => [notation.id, notation]))
       return {
         items: styleTargetIds.map((id) => {
-          const previous = existingStyles?.get(id)
+          const notation = existingNotations.get(id)
+          const previous = notation?.style
+          const type = notation && elementById.get(notation.elementId)?.type
+          const legacyColors = type && previous && nodeNotationStyle(type, previous) !== previous
           return { notationId: id, style: {
+            ...(!replace && legacyColors ? { fill: '', stroke: '' } : {}),
             ...patch,
             ...(keepShape && previous?.shapeVariant ? { shapeVariant: previous.shapeVariant } : {}),
             ...(replace && previous?.swimlaneAxis ? { swimlaneAxis: previous.swimlaneAxis } : {}),
@@ -5360,6 +5360,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const sizeSelectionToContent = () => {
     if (!canEditCanvas || busy || !activeDiagramId || activeInstanceId) return
     const items = notationPositions.filter(item => movableSelection.has(item.element.id) && !positionById.get(item.element.id)?.compartmentRow && !isBackdropShape(shapeOf(item.element.type)) && !controlSizeOf(item.element.type) && !['port', 'flowport', 'actor', 'interface'].includes(shapeOf(item.element.type))).flatMap(item => {
+      const position = positionById.get(item.element.id) ?? item
+      if (shapeOf(item.element.type) === 'block' && !position.compartments && !shapeVariantOf(item.element.type, position.style)) {
+        const members = blockMemberRows(item.element, childrenByOwner, elementById, position.style.compartments)
+        if (members.length) {
+          const { w, h } = blockMemberSize(item.element.name, members, position.style)
+          return [{ diagramId: activeDiagramId, elementId: item.element.id, x: item.x, y: item.y, width: w, height: h }]
+        }
+      }
       const rows = positions.filter(p => p.element.id === item.element.id || p.compartmentRow?.ownerId === item.element.id)
       const boxes = rows.flatMap(row => [...(svgRef.current?.querySelectorAll<SVGGraphicsElement>(`[data-element-id="${CSS.escape(row.element.id)}"] text`) ?? [])].map(text => text.getBBox())).filter(b => b.width > 0)
       if (!boxes.length) return []
@@ -10154,7 +10162,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   ? `${t('关系')} · ${selectedRelation?.name || (selectedRelation ? relationLabel(selectedRelation.type) : '')}`
                   : selected?.name ?? (styleTargetIds.length > 1 ? t('{count} 个图形', { count: styleTargetIds.length }) : '')}
                 selectionCount={selectedRelationId ? 1 : styleTargetIds.length}
-                nodeStyle={selectionNotation?.style ?? {}}
+                nodeStyle={nodeNotationStyle(selected?.type ?? '', selectionNotation?.style ?? {})}
                 lineStyle={currentLineStyle}
                 automaticDirectRouting={!!selectedRelation && usesDirectUseCaseDefault(activeDiagramKind, selectedRelation.type)}
                 lineRoutingDisabled={!selectedRelation || selectedRelation.sourceId === selectedRelation.targetId

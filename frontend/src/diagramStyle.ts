@@ -1,4 +1,13 @@
 import type { Diagram, Relationship, StyleCatalog, StyleMap } from './types'
+import { normalizeTypeKey } from './notation'
+
+export function nodeNotationStyle(type: string, style: StyleMap): StyleMap {
+  // Older Block notations saved the former default palette as a color override.
+  if (normalizeTypeKey(type) !== 'block' || style.fill?.toLowerCase() !== '#e8f1fb'
+    || style.stroke?.toLowerCase() !== '#496982') return style
+  const { fill: _fill, stroke: _stroke, ...overrides } = style
+  return overrides
+}
 
 type ShapeVariant = 'layer' | 'container' | 'rectangle' | 'rounded' | 'database'
 type ShapeOption = { value: ShapeVariant; label: string }
