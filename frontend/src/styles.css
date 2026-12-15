@@ -2449,17 +2449,19 @@ body.col-resizing * { cursor: col-resize !important; }
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   border: none;
   background: transparent;
   border-radius: 5px;
   padding: 4px 6px;
-  font-size: 12.5px;
+  font-size: var(--workbench-font);
+  line-height: 1.35;
   color: var(--text-2);
   text-align: left;
 }
 .chart-row:hover:not(:disabled) { background: var(--surface-2); color: var(--accent-text); border: none; }
 .chart-row.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.chart-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-row-count { font-family: var(--mono); font-size: 10px; color: var(--text-3); }
 /* 图表页签里折叠分组下的图行：相对分组头缩进（对齐 chevron 10 + 间距 6 + 图标半格），
    读起来是「组头 → 组员」的层级，而不是与组头平级的一列。 */
