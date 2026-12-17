@@ -30,12 +30,12 @@ export interface StylePanelProps {
   selectionLabel: string
   selectionCount: number
   numberTargetKey: string
-  /** 选中目标类别：决定「图形样式」还是「连线样式」可编辑。 */
-  targetKind: 'elements' | 'relation' | 'none'
+  hasNodes: boolean
+  hasLines: boolean
   nodeStyle: StyleMap
-  lineStyle: StyleMap
-  lineRoutingDisabled?: boolean
-  automaticDirectRouting?: boolean
+  lineStyle?: StyleMap
+  lineStyleOverridden: boolean
+  routing?: { mode: string | null; auto: boolean; overridden: boolean }
   frameStyle: StyleMap
   onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void | Promise<void>
   onApplyLine: (patch: StyleMap, replace?: boolean) => void | Promise<void>
@@ -164,8 +164,8 @@ function StyleRange({ id, scope, field, min, max, value, disabled, onCommit }: {
 export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
-    selectionLabel, selectionCount, numberTargetKey, targetKind, gantt,
-    nodeStyle, lineStyle, lineRoutingDisabled, automaticDirectRouting, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
+    selectionLabel, selectionCount, numberTargetKey, hasNodes, hasLines, gantt,
+    nodeStyle, lineStyle = EMPTY, lineStyleOverridden, routing, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
   void locale
@@ -173,8 +173,7 @@ export function StylePanel(props: StylePanelProps) {
   const readonly = !canEdit
   /** 该分区与当前选中对象不匹配时不可调（选了连线却在调图形样式）。 */
   const scopeMismatch = (scope: Scope): boolean =>
-    (scope === 'node' && targetKind !== 'elements')
-    || (scope === 'line' && targetKind !== 'relation')
+    (scope === 'node' && !hasNodes) || (scope === 'line' && !hasLines)
   const scopeDisabled = (scope: Scope): boolean => readonly || scopeMismatch(scope)
   const stylesByScope: Record<Scope, StyleMap> = { node: nodeStyle, line: lineStyle, frame: frameStyle }
   const applyByScope: Record<Scope, (patch: StyleMap, replace?: boolean) => void | Promise<void>> = {
@@ -216,12 +215,11 @@ export function StylePanel(props: StylePanelProps) {
     timer.current = window.setTimeout(flush, 220)
   }
 
-  /** 预设 / 重置是整包替换：先冲掉待提交的增量，再发一条 replace 命令。 */
+  /** 预设 / 重置替换本分区样式，有待提交的其他分区样式先写入。 */
   const replaceAll = (scope: Scope, style: StyleMap, keepShape = false) => {
     if (scopeDisabled(scope)) return
-    if (timer.current !== null) window.clearTimeout(timer.current)
-    timer.current = null
     pending.current[scope] = {}
+    if (timer.current !== null) flush()
     if (scope === 'node') onApplyNode(style, true, keepShape)
     else applyByScope[scope](style, true)
   }
@@ -299,14 +297,21 @@ export function StylePanel(props: StylePanelProps) {
       )
     }
     if (field.kind === 'enum') {
-      if (field.key === 'lineRouting' && lineRoutingDisabled) return null
-      const auto = field.key === 'lineRouting' && automaticDirectRouting
-      const active = current || (field.key === 'lineRouting' && !auto ? 'orthogonal' : '')
-      const options = auto ? [{ value: '', label: '自动走线' }, ...(field.options ?? [])] : (field.options ?? [])
+      const isRouting = field.key === 'lineRouting'
+      if (isRouting && !routing) return null
+      const active = isRouting ? routing?.mode : current
+      const options = isRouting && routing?.auto
+        ? [{ value: '', label: '自动走线' }, ...(field.options ?? [])] : (field.options ?? [])
+      const apply = (value: string) => {
+        const patch = patchOf(field.key, value)
+        if (isRouting) void onApplyLine(patch)
+        else schedule(scope, patch)
+      }
       return (
         <div className="sp-row" key={field.key}>
           <span className="sp-label">{t(field.label)}</span>
-          <div className="sp-enum" role="group" aria-label={t(field.label)}>
+          <div className="sp-enum" role="group" aria-label={t(field.label)}
+            title={isRouting && active === null ? pick('所选连线的走线方式不同', 'Selected connectors use different routing modes') : undefined}>
             {options.map((option) => (
               <button
                 key={option.value}
@@ -317,17 +322,17 @@ export function StylePanel(props: StylePanelProps) {
                 data-style-key={field.key}
                 data-style-scope={scope}
                 disabled={fieldDisabled}
-                onClick={() => schedule(scope, patchOf(field.key, option.value))}
+                onClick={() => apply(option.value)}
               >{t(option.label)}</button>
             ))}
-            {current !== '' && (
+            {(isRouting ? routing?.overridden : current !== '') && (
               <button
                 type="button"
                 className="sp-clear"
                 title={t('恢复默认')}
                 disabled={fieldDisabled}
                 data-style-clear={field.key}
-                onClick={() => schedule(scope, patchOf(field.key, ''))}
+                onClick={() => apply('')}
               >×</button>
             )}
           </div>
@@ -429,7 +434,7 @@ export function StylePanel(props: StylePanelProps) {
           type="button"
           className="sp-reset"
           data-style-reset={scope}
-          disabled={scopeDisabled(scope) || Object.keys(stylesByScope[scope] ?? {}).length === 0}
+          disabled={scopeDisabled(scope) || (scope === 'line' ? !lineStyleOverridden : !Object.keys(stylesByScope[scope]).length)}
           onClick={() => replaceAll(scope, {})}
         >{t('重置全部')}</button>
       </div>
@@ -468,9 +473,9 @@ export function StylePanel(props: StylePanelProps) {
         {busy && <span className="sp-writing" data-style-writing="true">{t('写入中…')}</span>}
       </div>
 
-      {targetKind === 'elements' && renderSection('node', '图形样式', NODE_STYLE_GROUPS, NODE_PRESETS,
+      {hasNodes && renderSection('node', '图形样式', NODE_STYLE_GROUPS, NODE_PRESETS,
         '样式保存在服务端记法对象上，可撤销、随图导出。')}
-      {targetKind === 'none' && (
+      {!hasNodes && !hasLines && (
         <p className="sp-hint">{t('在画布上选中一个图形或一条连线，即可调整字号、颜色与线型；图框样式始终可编辑。')}</p>
       )}
 

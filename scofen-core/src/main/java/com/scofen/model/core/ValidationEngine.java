@@ -658,6 +658,25 @@ public final class ValidationEngine {
                     assertStylePatch(row.get("style"));
                 }
             }
+            case "SET_RELATION_STYLE" -> {
+                String diagramId = cmd.str("diagramId");
+                require(diagramId, "diagramId");
+                repository.findDiagram(diagramId)
+                        .orElseThrow(() -> new ValidationException("Unknown diagram: " + diagramId));
+                assertDiagramUnfrozen(repository, diagramId);
+                if (!(cmd.payload().get("items") instanceof List<?> items)
+                        || items.isEmpty() || items.size() > NOTATION_BATCH_MAX) {
+                    throw new ValidationException("Invalid relationship style batch size");
+                }
+                Set<String> seen = new HashSet<>();
+                for (Object item : items) {
+                    if (!(item instanceof Map<?, ?> row) || !(row.get("relationId") instanceof String id)
+                            || !seen.add(id) || repository.findRelationship(id).isEmpty()) {
+                        throw new ValidationException("Invalid or duplicate relationship in style batch");
+                    }
+                    assertStylePatch(row.get("style"));
+                }
+            }
             case "SET_DIAGRAM_STYLE" -> {
                 var styles = NotationStyle.fromPropertyValue(cmd.payload().get("style"));
                 if (!(styles.size() == 1 && styles.containsKey("frozen") && !Boolean.TRUE.equals(cmd.payload().get("replace")))) {

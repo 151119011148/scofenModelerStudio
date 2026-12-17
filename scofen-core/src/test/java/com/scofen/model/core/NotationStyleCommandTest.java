@@ -174,6 +174,42 @@ class NotationStyleCommandTest {
     }
 
     @Test
+    void batchRoutingPreservesPerRelationStylesAndManualRoutesThroughUndo() {
+        cmd("CREATE_RELATIONSHIP", Map.of("id", "other", "type", "connector",
+                "sourceId", "peer", "targetId", "part"));
+        cmd("CREATE_RELATIONSHIP", Map.of("id", "unselected", "type", "connector",
+                "sourceId", "part", "targetId", "peer"));
+        var route = List.of(Map.of("x", 120, "y", 60), Map.of("x", 120, "y", 120), Map.of("x", 200, "y", 120));
+        cmd("UPDATE_PROPERTY", Map.of("id", "rel", "key", "route:d-ibd", "value", route));
+        var initial = Map.of("lineRouting", "orthogonal", "lineColor", "#c05621");
+        cmd("UPDATE_PROPERTY", Map.of("id", "rel", "key", "style:d-ibd", "value", initial));
+        var items = List.of(Map.of("relationId", "rel", "style", Map.of("lineRouting", "straight")),
+                Map.of("relationId", "other", "style", Map.of("lineRouting", "straight")));
+        var payload = Map.<String, Object>of("diagramId", "d-ibd", "items", items);
+        ModelSnapshot before = executor.snapshot();
+
+        Patch patch = cmd("SET_RELATION_STYLE", payload);
+        assertThat(patch.revision()).isEqualTo(before.revision() + 1);
+        assertThat(patch.changes()).extracting(Change::id).containsExactly("rel", "other");
+        assertThat(relationProperties("rel")).containsEntry("route:d-ibd", route)
+                .containsEntry("style:d-ibd", Map.of("lineRouting", "straight", "lineColor", "#c05621"));
+        assertThat(relationProperties("other")).containsEntry("style:d-ibd", Map.of("lineRouting", "straight"));
+        assertThat(relationProperties("unselected")).doesNotContainKey("style:d-ibd");
+
+        executor.undo(SESSION);
+        assertThat(executor.snapshot().relationships()).isEqualTo(before.relationships());
+        executor.redo(SESSION);
+        assertThat(relationProperties("rel")).containsEntry("route:d-ibd", route)
+                .containsEntry("style:d-ibd", Map.of("lineRouting", "straight", "lineColor", "#c05621"));
+        assertThat(relationProperties("other")).containsEntry("style:d-ibd", Map.of("lineRouting", "straight"));
+    }
+
+    private Map<String, Object> relationProperties(String id) {
+        return executor.snapshot().relationships().stream()
+                .filter(relation -> relation.id().equals(id)).findFirst().orElseThrow().properties();
+    }
+
+    @Test
     void snapshotRoundTripKeepsDiagramAndNotationStyles() {
         String id = notation("n-d-ibd-part").id();
         cmd("SET_NOTATION_STYLE", Map.of("items", List.of(item(id, Map.of("fontSize", "17")))));

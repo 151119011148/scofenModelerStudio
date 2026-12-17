@@ -4534,8 +4534,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    * 发一条写命令；载荷在**出队那一刻**才构造。
    *
    * <p>需要「读最新状态再算载荷」的写操作必须走这里：载荷在入队时构造的话，
-   * 用的可能是上一条命令落地前的旧值。典型例子是连线样式——服务端
-   * UPDATE_PROPERTY 是整包覆盖，用旧样式算出的载荷会把排队中前一条命令的结果抹掉。</p>
+   * 用的可能是上一条命令落地前的旧值。样式命令在这里过滤已经生效的修改。</p>
    */
   const runCommandDeferred = async (
     type: string,
@@ -4605,10 +4604,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return result
   }, [styleTargetIds, model.notations, elementById, codeOf])
 
-  const currentLineStyle = useMemo(
-    () => relationStyleOf(selectedRelation, activeDiagramId),
-    [selectedRelation, activeDiagramId],
-  )
+  const selectedLines = useMemo(() => currentDiagramRelationships
+    .filter(({ id }) => relationSelectionSet.has(id) && (renderedRoutes.has(id) || seqMessageIds.has(id)))
+    .map(relation => ({
+      relation,
+      style: relationStyleOf(relation, activeDiagramId),
+      routable: relation.sourceId !== relation.targetId && renderedRoutes.has(relation.id),
+      auto: usesDirectUseCaseDefault(activeDiagramKind, relation.type),
+    })), [currentDiagramRelationships, relationSelectionSet, renderedRoutes, seqMessageIds, activeDiagramId, activeDiagramKind])
+  const activeLine = selectedLines.find(({ relation }) => relation.id === selectedRelationId) ?? selectedLines[0]
+  const routableLines = selectedLines.filter(({ routable }) => routable)
+  const routingModes = new Set(routableLines.map(({ style, auto }) => style.lineRouting || (auto ? '' : 'orthogonal')))
 
   const applyNodeStyle = async (patch: StyleMap, replace = false, keepShape = false): Promise<void> => {
     if (styleTargetIds.length === 0) {
@@ -4647,26 +4653,26 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }
 
   const applyLineStyle = async (patch: StyleMap, replace = false): Promise<void> => {
-    if (!selectedRelationId || !activeDiagramId) {
-      say('请先选中一条连线')
-      return
-    }
-    const relationId = selectedRelationId
+    if (!activeDiagramId || !selectedLines.length) return
     const diagramId = activeDiagramId
-    // 关系 properties 是整包写入：把增量合并进现有样式，空串键先剔除。
-    // 合并必须在**出队那一刻**基于最新的关系样式算——若在这里算，
-    // 排队中前一条连线样式命令的结果会被这一条整包覆盖掉（丢改动）。
-    const ok = await runCommandDeferred('UPDATE_PROPERTY', () => {
-      const relation = modelRef.current.relationships.find((item) => item.id === relationId)
-      const current = relationStyleOf(relation, diagramId)
-      const merged: StyleMap = replace ? { ...patch } : { ...current, ...patch }
-      for (const key of Object.keys(merged)) {
-        if (merged[key] === '') delete merged[key]
-      }
-      const key = `style:${diagramId}`
-      return Object.keys(merged).length === 0
-        ? { id: relationId, key, remove: true }
-        : { id: relationId, key, value: merged }
+    const { lineRouting, ...otherStyles } = patch
+    const targets = new Map(selectedLines.map(({ relation, routable }) => [
+      relation.id, routable && lineRouting !== undefined ? patch : otherStyles,
+    ]))
+    const ok = await runCommandDeferred('SET_RELATION_STYLE', () => {
+      const items = modelRef.current.relationships.flatMap(relation => {
+        const style = targets.get(relation.id)
+        if (!style) return []
+        const current = relationStyleOf(relation, diagramId)
+        const merged = replace ? { ...style } : { ...current, ...style }
+        for (const key of Object.keys(merged)) {
+          if (merged[key] === '') delete merged[key]
+        }
+        if (Object.keys(current).length === Object.keys(merged).length
+          && Object.entries(merged).every(([key, value]) => current[key] === value)) return []
+        return [{ relationId: relation.id, style }]
+      })
+      return items.length ? { diagramId, items, ...(replace ? { replace: true } : {}) } : null
     })
     if (ok) say('已应用连线样式')
   }
@@ -10147,17 +10153,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   selected: ganttRows.find(row => row.notation && row.element.id === selectedId),
                   onGroupColors: ganttRows.some(row => row.notation) ? applyGanttPalette : undefined,
                 }}
-                targetKind={selectedRelationId ? 'relation' : styleTargetIds.length > 0 ? 'elements' : 'none'}
-                selectionLabel={selectedRelationId
-                  ? `${t('关系')} · ${selectedRelation?.name || (selectedRelation ? relationLabel(selectedRelation.type) : '')}`
-                  : selected?.name ?? (styleTargetIds.length > 1 ? t('{count} 个图形', { count: styleTargetIds.length }) : '')}
-                selectionCount={selectedRelationId ? 1 : styleTargetIds.length}
-                numberTargetKey={JSON.stringify([canvasScope, selectedRelationId, styleTargetIds])}
+                hasNodes={styleTargetIds.length > 0}
+                hasLines={selectedLines.length > 0}
+                selectionLabel={selected?.name || (activeLine
+                  ? `${t('关系')} · ${activeLine.relation.name || relationLabel(activeLine.relation.type)}`
+                  : styleTargetIds.length > 1 ? t('{count} 个图形', { count: styleTargetIds.length }) : '')}
+                selectionCount={styleTargetIds.length + selectedLines.length}
+                numberTargetKey={JSON.stringify([canvasScope, styleTargetIds, [...relationSelectionSet]])}
                 nodeStyle={nodeNotationStyle(selected?.type ?? '', selectionNotation?.style ?? {})}
-                lineStyle={currentLineStyle}
-                automaticDirectRouting={!!selectedRelation && usesDirectUseCaseDefault(activeDiagramKind, selectedRelation.type)}
-                lineRoutingDisabled={!selectedRelation || selectedRelation.sourceId === selectedRelation.targetId
-                  || !renderedRoutes.has(selectedRelation.id)}
+                lineStyle={activeLine?.style}
+                lineStyleOverridden={selectedLines.some(({ style }) => Object.keys(style).length > 0)}
+                routing={routableLines.length ? {
+                  mode: routingModes.size === 1 ? routingModes.values().next().value ?? '' : null,
+                  auto: routableLines.some(({ auto }) => auto),
+                  overridden: routableLines.some(({ style }) => !!style.lineRouting),
+                } : undefined}
                 frameStyle={frameStyle}
                 onApplyNode={applyNodeStyle}
                 onApplyLine={applyLineStyle}

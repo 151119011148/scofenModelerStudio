@@ -789,6 +789,27 @@ public final class InMemoryModelRepository {
                     inverse = Command.of("SET_NOTATION_STYLE", revision, "notation-style:inverse",
                             Map.of("items", List.copyOf(inverseItems), "replace", Boolean.TRUE));
                 }
+                case "SET_RELATION_STYLE" -> {
+                    String diagramId = cmd.str("diagramId");
+                    String key = NotationStyle.PROPERTY_PREFIX + diagramId;
+                    boolean replace = Boolean.TRUE.equals(cmd.payload().get("replace"));
+                    List<Map<String, Object>> inverseItems = new ArrayList<>();
+                    for (Map<String, Object> row : cmd.mapList("items")) {
+                        String id = str(row, "relationId");
+                        Relationship before = relationships.get(id);
+                        Map<String, String> previous = NotationStyle.fromPropertyValue(before.property(key));
+                        Map<String, String> patch = NotationStyle.fromPropertyValue(row.get("style"));
+                        Map<String, String> style = NotationStyle.merge(previous, patch, replace);
+                        Relationship after = before.withProperty(key, style.isEmpty() ? null : style);
+                        relationships.put(id, after);
+                        changes.add(new Change("update", "relationship", id, before, after));
+                        affected.add(id);
+                        inverseItems.add(Map.of("relationId", id, "style", previous));
+                    }
+                    affected.add(diagramId);
+                    inverse = Command.of("SET_RELATION_STYLE", revision, "relation-style:inverse",
+                            Map.of("diagramId", diagramId, "items", List.copyOf(inverseItems), "replace", true));
+                }
                 case "SET_DIAGRAM_STYLE" -> {
                     String id = cmd.str("diagramId");
                     Diagram before = requireDiagram(id);
