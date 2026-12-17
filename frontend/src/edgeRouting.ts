@@ -27,7 +27,7 @@ type Candidate = { points: RoutePoint[]; hits: number; joins: number; spacing: n
 
 // Leave room for the arrowhead before an elbow, and for reading a line beside a shape.
 export const ROUTE_SHAPE_CLEARANCE = 26
-const LANE_GAP = 22
+export const LANE_GAP = 22
 const ANCHOR_GAP = 7
 const noRoute: Candidate = { points: [], hits: Infinity, joins: Infinity, spacing: Infinity, crossings: Infinity, score: Infinity }
 const SIDES: Side[] = ['top', 'right', 'left', 'bottom']

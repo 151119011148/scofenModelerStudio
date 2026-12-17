@@ -84,7 +84,7 @@ import {
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
 import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, layoutSelectedSwimlanes, type LayoutInput } from './layout'
-import { layoutBddHierarchy } from './bddLayout'
+import { layoutBddHierarchy, layoutRequirementHierarchy } from './hierarchyLayout'
 import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
 import type { LayoutChoice as StandardLayoutChoice } from './layout'
@@ -4277,7 +4277,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           continue
         }
         const layered = strategy === 'auto' || strategy === 'layered'
-        const hierarchy = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input) : null
+        const hierarchy = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input)
+          : layered && diagram.kind === 'req' ? layoutRequirementHierarchy(input) : null
         const specialized = hierarchy ?? (layered && diagram.kind === 'uc' ? layoutUseCases(input) : null)
         if (layered && !specialized && !hasSwimlanes && !engine) {
           const { createLayeredLayout } = await import('./elkLayout')

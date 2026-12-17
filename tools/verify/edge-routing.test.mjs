@@ -12,7 +12,7 @@ const source = await build({
       export { clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
-      export { layoutBddHierarchy } from './bddLayout'
+      export { layoutBddHierarchy, layoutRequirementHierarchy } from './hierarchyLayout'
       export { autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes } from './layout'
       export { solveParametricDiagram } from './parametricSolver'
       export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } from './notation'`,
@@ -21,7 +21,7 @@ const source = await build({
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, routeClearsObstacles,
   actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
-  diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy,
+  diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy, layoutRequirementHierarchy,
   autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes, solveParametricDiagram,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
@@ -180,6 +180,59 @@ test('use-case layout aligns use cases and separates participants with shared as
   assert.equal(layoutUseCases({ ...input, bounds: { maxX: 200, maxY: 200 } }), null)
 })
 
+test('requirement fan-out centers the parent above all eight derived requirements and keeps the reading note below', () => {
+  const root = { id: 'overall', type: 'Requirement', name: 'N1-G1 平台与插件总体需求' }
+  const children = Array.from({ length: 8 }, (_, i) =>
+    ({ id: 'plt-' + i, type: 'Requirement', name: 'PLT-0' + (i + 1) }))
+  const note = { id: 'notes', type: 'Comment', name: '阅读说明' }
+  const elements = [root, ...children, note]
+  const relationships = [...children].reverse().map(child =>
+    ({ id: child.id, type: 'deriveReqt', sourceId: child.id, targetId: root.id }))
+  const sizeOf = () => ({ w: 350, h: 190 })
+  const input = { diagramKind: 'req', elements, relationships, sizeOf, bounds: { maxX: 10000, maxY: 10000 } }
+  const placements = layoutRequirementHierarchy(input)
+  const [parent, ...branches] = placements.slice(0, -1)
+  assert.deepEqual(branches.map(branch => branch.elementId), children.map(child => child.id))
+  assert.equal(new Set(branches.map(branch => branch.y)).size, 1)
+  assert(branches[0].y > parent.y + sizeOf().h)
+  assert.equal(parent.x, (branches[0].x + branches.at(-1).x) / 2)
+  assert(placements.at(-1).y > branches[0].y + sizeOf().h)
+
+  const nodes = placements.map(({ elementId, x, y }) => box(elementId, x, y, sizeOf().w, sizeOf().h))
+  const edges = diagramEdgesFor(relationships, 'requirements', nodes, 'req')
+  assert(edges.every(edge => edge.preferredAxis === 'vertical'))
+  const routes = routeDiagramEdges(nodes, edges)
+  assert.equal(routes.size, 8)
+  assert([...routes.values()].every(route =>
+    route[0].y === branches[0].y && route.at(-1).y === parent.y + sizeOf().h), JSON.stringify([...routes]))
+  assert.equal(new Set([...routes.values()].map(route => route.at(-1).x)).size, 8)
+})
+
+test('requirement trees use ownership and derivation levels, and respect explicit direction', () => {
+  const elements = [
+    { id: 'root-a', name: 'A' },
+    { id: 'root-b', name: 'B' },
+    { id: 'child', name: 'A1', ownerId: 'root-a' },
+    { id: 'detail', name: 'A1.1' },
+  ].map(element => ({ ...element, type: 'Requirement' }))
+  const relationships = [{ id: 'derive', type: 'deriveReqt', sourceId: 'detail', targetId: 'child' }]
+  const input = { diagramKind: 'req', elements, relationships, nodeSize: { width: 160, height: 80 },
+    bounds: { maxX: 2000, maxY: 2000 } }
+  const byId = placements => new Map(placements.map(item => [item.elementId, item]))
+  const down = byId(layoutRequirementHierarchy(input))
+  assert.equal(down.get('root-a').y, down.get('root-b').y)
+  assert(down.get('root-a').y < down.get('child').y)
+  assert(down.get('child').y < down.get('detail').y)
+  const right = byId(layoutRequirementHierarchy({ ...input, direction: 'right' }))
+  assert(right.get('root-a').x < right.get('child').x)
+  assert(right.get('child').x < right.get('detail').x)
+  const up = byId(layoutRequirementHierarchy({ ...input, direction: 'up' }))
+  assert(up.get('root-a').y > up.get('child').y)
+  assert(up.get('child').y > up.get('detail').y)
+  assert.equal(layoutRequirementHierarchy({ ...input, direction: 'down', bounds: { maxX: 100, maxY: 2000 } }), null)
+  assert.equal(layoutRequirementHierarchy({ ...input, relationships: [...relationships,
+    { id: 'shared', type: 'deriveReqt', sourceId: 'detail', targetId: 'root-b' }] }), null)
+})
 test('BDD fan-out prefers the facing top edges of a row and a straight vertical branch', () => {
   const nodes = [box('parent', 420, 50, 220, 68),
     ...Array.from({ length: 5 }, (_, i) => box('child-' + i, 70 + i * 185, 285, 150, 64))]

@@ -2,7 +2,7 @@ import Elk, { type ElkNode } from 'elkjs/lib/elk-api'
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker'
 import { ROUTE_SHAPE_CLEARANCE } from './edgeRouting'
 import { compareLayoutNames, diagramLayoutEdges, isBehaviorLayout, isLayoutEntry, type LayoutInput, type Placement } from './layout'
-import { relationshipCaption, simplifyRoute, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { isRequirementHierarchyRelation, relationshipCaption, shapeOf, simplifyRoute, textWidth, wrapLabel, type RoutePoint } from './notation'
 
 interface LayeredResult {
   placements: Placement[]
@@ -47,7 +47,11 @@ export function createLayeredLayout() {
           }
         })
       const reversed = new Set<string>()
-      const edges = diagramLayoutEdges(input)
+      const layoutEdges = diagramLayoutEdges(input)
+      const requirements = new Set(input.elements.filter(element => shapeOf(element.type) === 'requirement').map(element => element.id))
+      const preferTopDown = kind === 'req' && layoutEdges.some(({ from, to, type }) =>
+        from !== to && requirements.has(from) && requirements.has(to) && isRequirementHierarchyRelation(type))
+      const edges = layoutEdges
         .sort((a, b) => (a.relation?.id ?? a.to).localeCompare(b.relation?.id ?? b.to))
         .map(({ from, to, type, tier, relation }) => {
           if (relation && from !== relation.sourceId) reversed.add(relation.id)
@@ -111,6 +115,7 @@ export function createLayeredLayout() {
           const id = edge.id.slice('edge:'.length)
           routes.set(id, reversed.has(id) ? route.reverse() : route)
         }
+        if (preferTopDown && direction === 'down') return { placements, routes }
         const width = Math.max(result.width ?? 1, 1)
         const height = Math.max(result.height ?? 1, 1)
         const score = routeConflictCost(routes) + Math.abs(Math.log(width / height)) * 2

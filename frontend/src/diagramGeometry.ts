@@ -1,5 +1,5 @@
 import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './types'
-import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, nearestRouteAnchor,
+import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, isRequirementHierarchyRelation, nearestRouteAnchor,
   normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
 import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
@@ -219,8 +219,10 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
   const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
   const neighbors = new Map<string, Set<string>>()
   const structural = (type: string) => ['association', 'containment', 'composition', 'aggregation', 'generalization'].includes(normalizeRelKey(type))
-  if (kind === 'bdd') for (const { sourceId, targetId, type } of visibleRelations) {
-    if (sourceId === targetId || !structural(type)) continue
+  const rankRelation = (type: string) => kind === 'bdd' ? structural(type) : isRequirementHierarchyRelation(type)
+  const hasRanks = kind === 'bdd' || kind === 'req'
+  if (hasRanks) for (const { sourceId, targetId, type } of visibleRelations) {
+    if (sourceId === targetId || !rankRelation(type)) continue
     for (const [id, peer] of [[sourceId, targetId], [targetId, sourceId]]) {
       const peers = neighbors.get(id) ?? new Set<string>()
       peers.add(peer)
@@ -244,7 +246,7 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
       ? reattachRoute(stored, source, target) : stored
     const lineRouting = relationStyleOf(relation, activeDiagramId).lineRouting
     let preferredAxis: DiagramEdge['preferredAxis']
-    if (kind === 'bdd' && structural(relation.type) && relation.sourceId !== relation.targetId) {
+    if (hasRanks && rankRelation(relation.type) && relation.sourceId !== relation.targetId) {
       const sameRank = (axis: 'x' | 'y', span: 'w' | 'h') =>
         (target[axis] >= source[axis] + source[span] + 12 || source[axis] >= target[axis] + target[span] + 12)
         && (hasAlignedPeer(relation.sourceId, relation.targetId, target, axis, span)

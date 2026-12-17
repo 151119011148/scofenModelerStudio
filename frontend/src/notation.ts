@@ -80,6 +80,10 @@ const RELATIONSHIP_STYLES: Record<string, RelStyle> = {
   manifestation: { color: '#4a5568', dashed: true, arrow: 'hollow', label: 'manifest' },
 }
 
+export function isRequirementHierarchyRelation(type: string): boolean {
+  return ['containment', 'derivereqt', 'generalization', 'refine', 'copy'].includes(normalizeRelKey(type))
+}
+
 export function normalizeRelKey(type: string): string {
   return type.toLowerCase().replace(/[^a-z]/g, '')
 }
