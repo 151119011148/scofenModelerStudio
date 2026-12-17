@@ -71,28 +71,26 @@ public class ProjectRegistry {
     }
 
     public CommandExecutor resolve(String projectId) {
-        if (isPrimary(projectId)) {
-            return primary;
-        }
+        String id = ProjectAccess.projectId(projectId);
         // 未知项目一律拒绝：否则任何还带着旧项目头的请求（已删项目的 WS 重连、
         // 浏览器里的历史请求）都能凭空造出一个「野生运行时」并整包写回库，
         // 删掉的项目就会以「新建项目」的名字复活。
-        if (directory.findProject(projectId).isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "项目不存在：" + projectId);
+        if (directory.findProject(id).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "项目不存在：" + id);
         }
-        return runtimes.computeIfAbsent(projectId, this::create);
+        return isPrimary(id) ? primary : runtimes.computeIfAbsent(id, this::create);
     }
 
     /** 只取已打开的运行时，用于目录统计，避免因浏览列表而生成一堆空模型。 */
     public CommandExecutor peek(String projectId) {
         if (isPrimary(projectId)) {
-            return primary;
+            return directory.findProject(WorkspaceDirectory.CURRENT_PROJECT_ID).isPresent() ? primary : null;
         }
         return runtimes.get(projectId);
     }
 
     public boolean isOpened(String projectId) {
-        return isPrimary(projectId) || runtimes.containsKey(projectId);
+        return peek(projectId) != null;
     }
 
     /**

@@ -65,8 +65,13 @@ public class RepositoryConfiguration {
      * 所有写入仍走 CommandExecutor，保证种子数据与用户编辑同一条协议。
      */
     @Bean
-    public ApplicationRunner sampleModel(CommandExecutor executor, PersistenceServiceFactory factory) {
+    public ApplicationRunner sampleModel(CommandExecutor executor, PersistenceServiceFactory factory,
+                                         WorkspaceDirectory directory) {
         return args -> {
+            // 新库由目录初始化示例。已有目录移除示例后，不能再通过快照写入重建项目。
+            if (directory.findProject(WorkspaceDirectory.CURRENT_PROJECT_ID).isEmpty()) {
+                return;
+            }
             PersistenceService persistence = factory.forProject(WorkspaceDirectory.CURRENT_PROJECT_ID);
             // 持久化模式：若已有快照则直接回载，跳过种子（做到重启不丢）
             if (persistence.isEnabled()) {

@@ -72,9 +72,10 @@ public class WorkspaceController {
             @RequestAttribute(AuthController.PRINCIPAL_ATTRIBUTE) Principal principal) {
         String active = ProjectAccess.projectId(activeProjectId);
         if (directory.findProject(active).isEmpty() || (access != null && !access.grant(active, principal).canView())) {
-            active = access == null ? WorkspaceDirectory.CURRENT_PROJECT_ID : directory.spaces().stream()
+            active = directory.spaces().stream()
                     .flatMap(space -> directory.projects(space.code()).stream())
-                    .map(WorkspaceDirectory.Project::id).filter(id -> access.grant(id, principal).canView())
+                    .map(WorkspaceDirectory.Project::id)
+                    .filter(id -> access == null || access.grant(id, principal).canView())
                     .findFirst().orElse("");
         }
         CommandExecutor activeExecutor = active.isBlank() ? null : projects == null ? executor : projects.resolve(active);
