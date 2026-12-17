@@ -467,13 +467,16 @@ export function textWidth(text: string, fontSize: number, latinWidth = 0.62): nu
 export function wrapLabel(text: string, maxWidth: number, fontSize: number, maxLines: number, latinWidth = 0.62): string[] {
   const lines: string[] = []
   let current = ''
+  let width = 0
   for (const ch of text) {
-    if (current && textWidth(current + ch, fontSize, latinWidth) > maxWidth) {
+    const glyphWidth = (ch.codePointAt(0) ?? 0) > 0x2e7f ? fontSize : fontSize * latinWidth
+    if (current && width + glyphWidth > maxWidth) {
       lines.push(current)
-      current = ch
-    } else {
-      current += ch
+      current = ''
+      width = 0
     }
+    current += ch
+    width += glyphWidth
   }
   if (current) lines.push(current)
   if (lines.length === 0) lines.push('')

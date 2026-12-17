@@ -4,7 +4,7 @@ import type { CanvasPosition, InterfaceNamePlacement } from './diagramGeometry'
 import type { SeqLifeline } from './sequenceLayout'
 import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, textWidth, wrapLabel } from './notation'
 import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } from './diagramStyle'
-import { appearanceOf, INTERACTIVE, INK, METRICS, TEXT } from './shapeStyle'
+import { appearanceOf, INTERACTIVE, INK, METRICS, nodeCaptionLayout } from './shapeStyle'
 import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
 import { t } from './i18n'
 import { bddFieldText, blockMemberRows, compartmentAllows } from './fieldStacks'
@@ -322,29 +322,28 @@ export function renderDiagramNode(
     : shape === 'package' && !packageMembers ? children.map(child => ({ id: child.id, text: child.name })) : []
   const showCompartment =
     !compartments && !compartmentRow && !shapeVariant && members.length > 0
-  const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
+  const memberDivider = Math.min(Math.max(METRICS.dividerOffset, fontSize * 2 + 16), bh * 0.7)
   const memberStep = smallFontSize + 2
   const memberY = memberDivider + memberStep + 2
   const fittingRows = Math.max(0, 1 + Math.floor((bh - 5 - memberY) / memberStep))
   const memberCapacity = shape === 'package' ? Math.min(4, fittingRows) : fittingRows
   const memberCount = members.length > memberCapacity ? Math.max(0, memberCapacity - 1) : members.length
-  // 有隔间的形状名字只能占隔间线以上一行；其余按框高折行，末行省略，杜绝标签跨框。
-  const nameLines = wrapLabel(
+  const enumDividerY = by + bh * 0.55
+  const captionHeight = compartments?.headerHeight ?? (showCompartment ? memberDivider : isEnum ? enumDividerY - by : bh)
+  const caption = compartments || (showText && !isCentredShape) ? nodeCaptionLayout(captionHeight, fontSize) : null
+  const captionWidth = Math.max(1, bw - (compartments ? 18 : 24))
+  const nameLines = showText || compartments ? wrapLabel(
     element.name,
-    isUsecase ? Math.max(1, bw * 0.78) : bw - 24,
-    fontSize,
-    showCompartment ? 1 : Math.max(1, Math.floor((bh - 50) / (fontSize + 2)) + 1),
-  )
-  // 名称基线：用例 / 动作 / 对象节点按 UML 规范居中；类三栏固定在名称栏内。
-  const nameBaseline = isCentredShape
-    ? by + bh / 2 + fontSize / 3 - (isUsecase ? (nameLines.length - 1) * (fontSize + 2) / 2 : 0)
-    : isEnum ? by + 24 : by + TEXT.nameBaseline
+    isUsecase ? Math.max(1, bw * 0.78) : captionWidth,
+    caption?.fontSize ?? fontSize,
+    showCompartment || compartments ? 1 : caption?.maxLines ?? Math.max(1, Math.floor((bh - 50) / (fontSize + 2)) + 1),
+    caption ? 0.95 : undefined,
+  ) : []
+  const nameBaseline = by + bh / 2 + fontSize / 3 - (isUsecase ? (nameLines.length - 1) * (fontSize + 2) / 2 : 0)
   const variantLines = shapeVariant
     ? wrapLabel(element.name, Math.max(1, bw - (shapeVariant === 'database' ? 32 : 20)), fontSize,
       shapeVariant === 'container' || shapeVariant === 'layer' ? 1 : Math.max(1, Math.floor((bh - 6) / (fontSize + 2))))
     : []
-  // 枚举的字面量隔间线在 55% 高度处。
-  const enumDividerY = by + bh * 0.55
   const interfaceLabelSize = interfaceBox ? Math.min(fontSize, Math.max(3, (bh - interfaceBox.h) / 2 - 3)) : fontSize
   const interfaceSideRoom = interfaceBox ? (bw - interfaceBox.w) / 2 : 0
   const interfaceNameOnRight = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Right')
@@ -382,14 +381,6 @@ export function renderDiagramNode(
       {shapeSvg}
       {compartments && <>
         <title>{element.name}</title>
-        <text x={labelX} y={by + compartments.headerHeight * 0.33} textAnchor={labelAnchor}
-          dominantBaseline="central" className="node-type" style={smallTextStyle} fillOpacity={1}>
-          {wrapLabel(`«${info?.uml ?? element.type}»`, Math.max(1, bw - 18), smallFontSize, 1)[0]}
-        </text>
-        <text x={labelX} y={by + compartments.headerHeight * 0.7} textAnchor={labelAnchor}
-          dominantBaseline="central" className="node-name" style={nameTextStyle} fillOpacity={1}>
-          {wrapLabel(element.name, Math.max(1, bw - 18), fontSize, 1)[0]}
-        </text>
         {compartments.sections.map(({ label, top, height }) => <g key={label} data-bdd-compartment={label} pointerEvents="none">
           <line x1={bx} y1={by + top} x2={bx + bw} y2={by + top}
             stroke={look.dividerColor} strokeWidth={1} />
@@ -457,12 +448,20 @@ export function renderDiagramNode(
           ))}
         </text>
       )}
-      {showText && !isCentredShape && (
-        <text x={labelX} y={by + TEXT.typeBaseline} textAnchor={labelAnchor} className="node-type" style={smallTextStyle} fillOpacity={1}>
-          {wrapLabel(`«${info?.uml ?? element.type}»`, bw - 24, smallFontSize, 1)[0]}
+      {caption && <>
+        {!compartments && nameLines.at(-1)?.endsWith('…') && <title>{element.name}</title>}
+        <text x={labelX} y={by + caption.typeY} textAnchor={labelAnchor} dominantBaseline="central"
+          className="node-type" style={{ ...smallTextStyle, fontSize: caption.typeFontSize }} fillOpacity={1}>
+          {wrapLabel(`«${info?.uml ?? element.type}»`, captionWidth, caption.typeFontSize, 1, 0.95)[0]}
         </text>
-      )}
-      {showText && (
+        <text x={labelX} y={by + caption.nameY} textAnchor={labelAnchor} dominantBaseline="central"
+          className="node-name" style={{ ...nameTextStyle, fontSize: caption.fontSize }} fillOpacity={1}>
+          {nameLines.map((line, index) => (
+            <tspan key={index} x={labelX} dy={index === 0 ? 0 : caption.lineHeight}>{line}</tspan>
+          ))}
+        </text>
+      </>}
+      {showText && isCentredShape && (
         <text x={labelX} y={nameBaseline} textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>
           {nameLines.map((line, index) => (
             <tspan key={index} x={labelX} dy={index === 0 ? 0 : fontSize + 2}>{line}</tspan>

@@ -161,12 +161,21 @@ export const METRICS = {
   packageTabPadX: 6,
 } as const
 
-/** 文字基线相对顶边的偏移。 */
-export const TEXT = {
-  /** 类型标签基线。 */
-  typeBaseline: 19,
-  /** 名称基线。 */
-  nameBaseline: 38,
-  /** 小字行高。 */
-  lineHeight: 15,
-} as const
+/** Fit separate type and name rows inside the shape or its heading compartment. */
+export function nodeCaptionLayout(height: number, requestedSize: number) {
+  const padding = Math.min(8, height * 0.12)
+  const gap = Math.min(6, height * 0.1)
+  const leading = 1.2
+  const typeRatio = 0.82
+  const fontSize = Math.min(requestedSize, (height - 2 * padding - gap) / (leading * (1 + typeRatio)))
+  const typeFontSize = Math.min(typeRatio * fontSize, Math.max(8, fontSize - 2))
+  const typeHeight = typeFontSize * leading
+  const lineHeight = fontSize * leading
+  const nameTop = padding + typeHeight + gap
+  return {
+    fontSize, typeFontSize, lineHeight,
+    typeY: padding + typeHeight / 2,
+    nameY: nameTop + lineHeight / 2,
+    maxLines: Math.max(1, Math.floor((height - padding - nameTop + 0.001) / lineHeight)),
+  }
+}

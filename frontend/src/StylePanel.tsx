@@ -29,6 +29,7 @@ export interface StylePanelProps {
   /** 当前选中对象的说明（元素名 / 关系名 / 多选数量）。 */
   selectionLabel: string
   selectionCount: number
+  numberTargetKey: string
   /** 选中目标类别：决定「图形样式」还是「连线样式」可编辑。 */
   targetKind: 'elements' | 'relation' | 'none'
   nodeStyle: StyleMap
@@ -36,19 +37,123 @@ export interface StylePanelProps {
   lineRoutingDisabled?: boolean
   automaticDirectRouting?: boolean
   frameStyle: StyleMap
-  onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void
-  onApplyLine: (patch: StyleMap, replace?: boolean) => void
-  onApplyFrame: (patch: StyleMap, replace?: boolean) => void
+  onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void | Promise<void>
+  onApplyLine: (patch: StyleMap, replace?: boolean) => void | Promise<void>
+  onApplyFrame: (patch: StyleMap, replace?: boolean) => void | Promise<void>
   onToggleFrame: (enabled: boolean) => void
 }
 
 const EMPTY: StyleMap = {}
 
+const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
+
+function StyleRange({ id, scope, field, min, max, value, disabled, onCommit }: {
+  id: string
+  scope: Scope
+  field: StyleField
+  min: number
+  max: number
+  value: number
+  disabled: boolean
+  onCommit: (value: string) => void | Promise<void>
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const pending = useRef<string | null>(null)
+  const pointer = useRef<number | null>(null)
+  const keyboard = useRef(false)
+  const version = useRef(0)
+  const timer = useRef<number | null>(null)
+  const latest = useRef(onCommit)
+  latest.current = onCommit
+
+  const clearTimer = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current)
+    timer.current = null
+  }
+  const commit = async () => {
+    clearTimer()
+    const value = pending.current
+    if (value === null) return
+    pending.current = null
+    const submitted = ++version.current
+    try {
+      await latest.current(value)
+    } finally {
+      if (version.current === submitted && pending.current === null) setDraft(null)
+    }
+  }
+  useEffect(() => () => {
+    clearTimer()
+    version.current += 1
+  }, [])
+
+  const finishPointer = (id: number) => {
+    if (pointer.current !== id) return
+    pointer.current = null
+    void commit()
+  }
+  const displayed = draft ?? value
+  return (
+    <>
+      <input
+        id={id}
+        className="sp-range"
+        type="range"
+        min={min}
+        max={max}
+        step={field.step ?? 1}
+        value={displayed}
+        data-style-key={field.key}
+        data-style-scope={scope}
+        disabled={disabled}
+        onPointerDown={event => {
+          if (event.button !== 0 || !event.isPrimary) return
+          clearTimer()
+          pointer.current = event.pointerId
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerUp={event => finishPointer(event.pointerId)}
+        onLostPointerCapture={event => finishPointer(event.pointerId)}
+        onPointerCancel={event => {
+          if (pointer.current !== event.pointerId) return
+          pointer.current = null
+          pending.current = null
+          setDraft(null)
+        }}
+        onKeyDown={event => {
+          if (!RANGE_KEYS.has(event.key)) return
+          clearTimer()
+          keyboard.current = true
+        }}
+        onKeyUp={event => {
+          if (!RANGE_KEYS.has(event.key)) return
+          keyboard.current = false
+          void commit()
+        }}
+        onBlur={() => {
+          pointer.current = null
+          keyboard.current = false
+          void commit()
+        }}
+        onChange={event => {
+          const next = event.currentTarget.value
+          pending.current = next
+          setDraft(next)
+          if (pointer.current !== null || keyboard.current) return
+          clearTimer()
+          timer.current = window.setTimeout(() => void commit(), 220)
+        }}
+      />
+      <output className="sp-value">{Number(displayed).toFixed(field.step && field.step < 1 ? 2 : 0)}</output>
+    </>
+  )
+}
+
 /**
  * 工具箱「样式」页签：图形样式编辑器。
  *
  * 面板只产生「样式补丁」，写入一律走 App 里的命令通道（服务端权威、可撤销、
- * 随 WS Patch 广播）。连续拖滑块 / 取色按 220ms 合并成一次命令，避免把一次调整
+ * 随 WS Patch 广播）。滑块拖动时只改显示值，松手后写入；连续取色按 220ms 合并成一次命令，避免把一次调整
  * 炸成几十个 revision。
  *
  * <p>关于 busy：命令在飞行时面板**不**把控件置灰。浏览器不会向 disabled 按钮派发
@@ -59,7 +164,7 @@ const EMPTY: StyleMap = {}
 export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
-    selectionLabel, selectionCount, targetKind, gantt,
+    selectionLabel, selectionCount, numberTargetKey, targetKind, gantt,
     nodeStyle, lineStyle, lineRoutingDisabled, automaticDirectRouting, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
@@ -72,7 +177,7 @@ export function StylePanel(props: StylePanelProps) {
     || (scope === 'line' && targetKind !== 'relation')
   const scopeDisabled = (scope: Scope): boolean => readonly || scopeMismatch(scope)
   const stylesByScope: Record<Scope, StyleMap> = { node: nodeStyle, line: lineStyle, frame: frameStyle }
-  const applyByScope: Record<Scope, (patch: StyleMap, replace?: boolean) => void> = {
+  const applyByScope: Record<Scope, (patch: StyleMap, replace?: boolean) => void | Promise<void>> = {
     node: onApplyNode, line: onApplyLine, frame: onApplyFrame,
   }
 
@@ -131,23 +236,12 @@ export function StylePanel(props: StylePanelProps) {
       const [min, max] = numberRange(catalog, field)
       const value = numberValue(gantt?.selected?.style ?? style, field.key, field.fallback ?? min)
       return (
-        <div className="sp-row" key={field.key}>
+        <div className="sp-row sp-number-row" key={field.key}>
           <label className="sp-label" htmlFor={keyId}>{t(field.label)}</label>
           <div className="sp-control">
-            <input
-              id={keyId}
-              className="sp-range"
-              type="range"
-              min={min}
-              max={max}
-              step={field.step ?? 1}
-              value={value}
-              data-style-key={field.key}
-              data-style-scope={scope}
-              disabled={fieldDisabled}
-              onChange={(event) => schedule(scope, patchOf(field.key, event.target.value))}
-            />
-            <output className="sp-value">{Number(value).toFixed(field.step && field.step < 1 ? 2 : 0)}</output>
+            <StyleRange key={numberTargetKey} id={keyId} scope={scope} field={field}
+              min={min} max={max} value={value} disabled={fieldDisabled}
+              onCommit={next => { if (!fieldDisabled) return applyByScope[scope](patchOf(field.key, next)) }} />
             <button
               type="button"
               className="sp-clear"

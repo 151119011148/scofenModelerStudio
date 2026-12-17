@@ -114,6 +114,7 @@ import TaggedValuesEditor from './TaggedValuesEditor'
 import TypedTagsEditor from './TypedTagsEditor'
 import CustomizationPanel from './CustomizationPanel'
 import { StylePanel } from './StylePanel'
+import { applyPatchChanges } from './modelPatch'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
@@ -240,15 +241,6 @@ const TREE_ROW_H = 28
 const SEARCH_DEBOUNCE_MS = 120
 const SEARCH_MAX_RESULTS = 50
 
-/** 服务端 Patch.changes 的一条明细（before/after 与快照条目同构）。 */
-interface PatchChange {
-  op: 'add' | 'update' | 'remove'
-  objectType: 'element' | 'relationship' | 'diagram' | 'notation'
-  id: string
-  before: unknown
-  after: unknown
-}
-
 /** 全局搜索的一条命中：元素 / 图 / 关系，sub 是类型或端点摘要。 */
 interface SearchResult {
   kind: 'element' | 'diagram' | 'relation'
@@ -256,58 +248,6 @@ interface SearchResult {
   name: string
   sub: string
   score: number
-}
-
-/**
- * 把命令返回的变更明细就地应用到快照，省掉一次全量 GET /api/model。
- *
- * <p>服务端按操作顺序逐条发出 add/update/remove，Map 的插入序与仓库一致，
- * 应用后的排列与下一次全量刷新相同。任何一条明细形状不符（未知类型、update
- * 找不到原对象、after 缺失）都返回 null，调用方退回全量刷新——增量是优化，
- * 正确性永远由权威快照兜底。</p>
- */
-function applyPatchChanges(base: ModelSnapshot, raw: unknown[]): ModelSnapshot | null {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return null
-  }
-  const tables: Record<PatchChange['objectType'], Map<string, unknown>> = {
-    element: new Map(base.elements.map((item) => [item.id, item])),
-    relationship: new Map(base.relationships.map((item) => [item.id, item])),
-    diagram: new Map(base.diagrams.map((item) => [item.id, item])),
-    notation: new Map(base.notations.map((item) => [item.id, item])),
-  }
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') {
-      return null
-    }
-    const change = item as Partial<PatchChange>
-    if (typeof change.id !== 'string' || !change.objectType || !(change.objectType in tables)) {
-      return null
-    }
-    const table = tables[change.objectType]
-    if (change.op === 'remove') {
-      table.delete(change.id)
-      continue
-    }
-    if (change.op !== 'add' && change.op !== 'update') {
-      return null
-    }
-    const value = change.after
-    if (!value || typeof value !== 'object' || (value as { id?: unknown }).id !== change.id) {
-      return null
-    }
-    if (change.op === 'update' && !table.has(change.id)) {
-      return null
-    }
-    table.set(change.id, value)
-  }
-  return {
-    revision: base.revision,
-    elements: [...tables.element.values()] as ModelSnapshot['elements'],
-    relationships: [...tables.relationship.values()] as ModelSnapshot['relationships'],
-    diagrams: [...tables.diagram.values()] as ModelSnapshot['diagrams'],
-    notations: [...tables.notation.values()] as ModelSnapshot['notations'],
-  }
 }
 
 /** 两栏拖拽宽度的边界：太窄放不下属性表，太宽会把画布挤没。 */
@@ -1290,7 +1230,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       .catch(reason => { if (active) setSharedStyleError(String(reason)) })
     return () => { active = false }
   }, [activeProjectId, overview])
-  const projectStyles = sharedStyleState?.project === activeProjectId && sharedStyleState.value.revision === model.revision
+  // Shared style rules depend on model objects and project records, independently of notation overrides.
+  const projectStyles = sharedStyleState?.project === activeProjectId
     ? sharedStyleState.value : EMPTY_STYLES
   useEffect(() => {
     if (!activeProjectId || !overview?.grant.canView) return
@@ -1299,7 +1240,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       if (active) { setSharedStyleState({ project: activeProjectId, value }); setSharedStyleError('') }
     }).catch(reason => { if (active) { setSharedStyleState(null); setSharedStyleError(String(reason)) } })
     return () => { active = false }
-  }, [activeProjectId, model.revision, overview])
+  }, [activeProjectId, model.elements, model.relationships, model.diagrams, overview])
   const [showLibraryTraces, setShowLibraryTraces] = useState(false)
   const [libraryTraces, setLibraryTraces] = useState<{ project: string; entries: LibraryElementTrace[] } | null>(null)
   const [libraryTraceError, setLibraryTraceError] = useState(false)
@@ -4587,7 +4528,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    */
   const runCommandDeferred = async (
     type: string,
-    buildPayload: () => Record<string, unknown>,
+    buildPayload: () => Record<string, unknown> | null,
   ): Promise<boolean> => {
     if (!canEdit) {
       say('当前角色为只读，无法编辑模型')
@@ -4599,9 +4540,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       try {
         // baseRevision 必须在出队时取：入队时取的可能是上一条命令落地前的旧版本号。
         const baseRevision = revisionRef.current
+        const payload = buildPayload()
+        if (!payload) return true
         attempt = {
           type,
-          payload: buildPayload(),
+          payload,
           baseRevision,
           clientCmdId: `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         }
@@ -4663,22 +4606,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const ok = await runCommandDeferred('SET_NOTATION_STYLE', () => {
       const existingNotations = new Map(modelRef.current.notations.map(notation => [notation.id, notation]))
-      return {
-        items: styleTargetIds.map((id) => {
-          const notation = existingNotations.get(id)
-          const previous = notation?.style
-          const type = notation && elementById.get(notation.elementId)?.type
-          const legacyColors = type && previous && nodeNotationStyle(type, previous) !== previous
-          return { notationId: id, style: {
-            ...(!replace && legacyColors ? { fill: '', stroke: '' } : {}),
-            ...patch,
-            ...(keepShape && previous?.shapeVariant ? { shapeVariant: previous.shapeVariant } : {}),
-            ...(replace && previous?.swimlaneAxis ? { swimlaneAxis: previous.swimlaneAxis } : {}),
-            ...(replace && previous?.positionLocked ? { positionLocked: previous.positionLocked } : {}),
-          } }
-        }),
-        ...(replace ? { replace: true } : {}),
-      }
+      const items = styleTargetIds.flatMap((id) => {
+        const notation = existingNotations.get(id)
+        const previous = notation?.style
+        const type = notation && elementById.get(notation.elementId)?.type
+        const legacyColors = type && previous && nodeNotationStyle(type, previous) !== previous
+        const style = {
+          ...(!replace && legacyColors ? { fill: '', stroke: '' } : {}),
+          ...patch,
+          ...(keepShape && previous?.shapeVariant ? { shapeVariant: previous.shapeVariant } : {}),
+          ...(replace && previous?.swimlaneAxis ? { swimlaneAxis: previous.swimlaneAxis } : {}),
+          ...(replace && previous?.positionLocked ? { positionLocked: previous.positionLocked } : {}),
+        }
+        if (!replace && notation && Object.entries(style).every(([key, value]) => (previous?.[key] ?? '') === value)) return []
+        return [{ notationId: id, style }]
+      })
+      return items.length ? { items, ...(replace ? { replace: true } : {}) } : null
     })
     if (ok) say('已应用图形样式')
   }
@@ -10202,15 +10145,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   ? `${t('关系')} · ${selectedRelation?.name || (selectedRelation ? relationLabel(selectedRelation.type) : '')}`
                   : selected?.name ?? (styleTargetIds.length > 1 ? t('{count} 个图形', { count: styleTargetIds.length }) : '')}
                 selectionCount={selectedRelationId ? 1 : styleTargetIds.length}
+                numberTargetKey={JSON.stringify([canvasScope, selectedRelationId, styleTargetIds])}
                 nodeStyle={nodeNotationStyle(selected?.type ?? '', selectionNotation?.style ?? {})}
                 lineStyle={currentLineStyle}
                 automaticDirectRouting={!!selectedRelation && usesDirectUseCaseDefault(activeDiagramKind, selectedRelation.type)}
                 lineRoutingDisabled={!selectedRelation || selectedRelation.sourceId === selectedRelation.targetId
                   || !renderedRoutes.has(selectedRelation.id)}
                 frameStyle={frameStyle}
-                onApplyNode={(patch, replace, keepShape) => void applyNodeStyle(patch, replace, keepShape)}
-                onApplyLine={(patch, replace) => void applyLineStyle(patch, replace)}
-                onApplyFrame={(patch, replace) => void applyFrameStyle(patch, replace)}
+                onApplyNode={applyNodeStyle}
+                onApplyLine={applyLineStyle}
+                onApplyFrame={applyFrameStyle}
                 onToggleFrame={(visible) => setFrameVisible(visible)}
               />
             </div>
