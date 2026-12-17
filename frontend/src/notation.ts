@@ -454,7 +454,7 @@ function attachMovedRun(point: RoutePoint, neighbor: RoutePoint, { rect, footpri
   return [end, corner, point]
 }
 
-/** 估算文本像素宽：CJK 全角按字号计，拉丁/数字按 0.62 倍，供换行与截断使用。 */
+/** 估算文本像素宽：CJK 全角按字号计，拉丁/数字按比例计。 */
 export function textWidth(text: string, fontSize: number, latinWidth = 0.62): number {
   let width = 0
   for (const ch of text) {
@@ -463,31 +463,47 @@ export function textWidth(text: string, fontSize: number, latinWidth = 0.62): nu
   return width
 }
 
-/** 把标签贪心折行到 maxWidth 内，最多 maxLines 行，超出末行加省略号，保证不溢出节点框。 */
-export function wrapLabel(text: string, maxWidth: number, fontSize: number, maxLines: number, latinWidth = 0.62): string[] {
+/** Preserve authored line breaks and all characters, including long identifiers without spaces. */
+export function wrapLabel(text: string, maxWidth: number, fontSize: number, latinWidth = 0.95): string[] {
   const lines: string[] = []
-  let current = ''
-  let width = 0
-  for (const ch of text) {
-    const glyphWidth = (ch.codePointAt(0) ?? 0) > 0x2e7f ? fontSize : fontSize * latinWidth
-    if (current && width + glyphWidth > maxWidth) {
-      lines.push(current)
-      current = ''
-      width = 0
+  for (const paragraph of text.split(/\r\n|[\n\r]/)) {
+    let current = ''
+    let width = 0
+    for (const token of paragraph.match(/\s+|[^\s/]+\/?|\/+?/gu) ?? []) {
+      const tokenWidth = textWidth(token, fontSize, latinWidth)
+      if (current && width + tokenWidth > maxWidth && tokenWidth <= maxWidth && token.trim()) {
+        lines.push(current)
+        current = ''
+        width = 0
+      }
+      for (const ch of token) {
+        const glyphWidth = textWidth(ch, fontSize, latinWidth)
+        if (current && width + glyphWidth > maxWidth) {
+          lines.push(current)
+          current = ''
+          width = 0
+        }
+        current += ch
+        width += glyphWidth
+      }
     }
-    current += ch
-    width += glyphWidth
-  }
-  if (current) lines.push(current)
-  if (lines.length === 0) lines.push('')
-  if (lines.length > maxLines) {
-    const kept = lines.slice(0, maxLines)
-    let last = kept[maxLines - 1]
-    while (last && textWidth(last + '…', fontSize, latinWidth) > maxWidth) last = last.slice(0, -1)
-    kept[maxLines - 1] = last + '…'
-    return kept
+    lines.push(current)
   }
   return lines
+}
+
+export function layoutLabel(text: string, maxWidth: number, fontSize: number, latinWidth = 0.95) {
+  const lines = wrapLabel(text, maxWidth, fontSize, latinWidth)
+  const step = Math.ceil(fontSize * 1.25)
+  return {
+    lines, step, height: lines.length * step,
+    width: lines.reduce((width, line) => Math.max(width, textWidth(line, fontSize, latinWidth)), 0),
+  }
+}
+
+export function layoutRelationshipLabel(text: string, fontSize: number, maxWidth = 220) {
+  const layout = layoutLabel(text, maxWidth, fontSize, 0.7)
+  return { ...layout, width: layout.width + 10, height: layout.height + 6 }
 }
 
 /**
@@ -570,10 +586,11 @@ export function actorBodyBox({ x, y, w, h }: RouteRect): RouteRect {
 
 export function actorCaption(box: RouteRect, body: RouteRect, name: string, requestedSize: number) {
   const top = body.y + body.h + 4
-  const fontSize = Math.min(requestedSize, Math.max(3, box.y + box.h - top))
-  const text = wrapLabel(name, Math.max(1, box.w - 6), fontSize, 1)[0]
-  const w = textWidth(text, fontSize)
-  return { text, fontSize, bounds: { x: box.x + (box.w - w) / 2, y: top, w, h: fontSize } }
+  const fontSize = requestedSize
+  const label = layoutLabel(name, Math.max(fontSize, box.w - 6), fontSize, 0.62)
+  const w = label.width
+  const visibleHeight = label.height - label.step + fontSize
+  return { ...label, fontSize, bounds: { x: box.x + (box.w - w) / 2, y: top, w, h: visibleHeight } }
 }
 
 export function actorParts({ x, y, w, h }: RouteRect) {

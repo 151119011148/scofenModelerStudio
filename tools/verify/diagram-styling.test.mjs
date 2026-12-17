@@ -8,14 +8,14 @@ const { build } = require('esbuild')
 const { renderToStaticMarkup } = require('react-dom/server')
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { renderDiagramNode } from './DiagramNode'; export { applyPatchChanges } from './modelPatch'; export { nodeCaptionLayout } from './shapeStyle'",
+    contents: "export { renderDiagramNode } from './DiagramNode'; export { applyPatchChanges } from './modelPatch'; export { fitDiagramText, layoutNodeHeading } from './diagramText'",
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
   },
   bundle: true, write: false, format: 'cjs', packages: 'external', platform: 'node', jsx: 'automatic',
 })
 const bundle = { exports: {} }
 new Function('require', 'module', 'localStorage', outputFiles[0].text)(require, bundle, { getItem: () => 'zh' })
-const { renderDiagramNode, applyPatchChanges, nodeCaptionLayout } = bundle.exports
+const { renderDiagramNode, applyPatchChanges, fitDiagramText, layoutNodeHeading } = bundle.exports
 
 test('a bulk font patch retains untouched model tables and the unchanged notations', () => {
   const base = {
@@ -60,11 +60,15 @@ test('35 px requirement and comment names have separate rows from their type lab
   }
 })
 
-test('caption layout fits both rows and wraps within short heading compartments', () => {
+test('short notations expand their heading instead of shrinking author-selected text', () => {
   for (const height of [22, 49, 60, 190]) {
-    const layout = nodeCaptionLayout(height, 48)
-    assert(layout.fontSize > 0 && layout.fontSize <= 48)
-    assert(layout.nameY - layout.fontSize / 2 > layout.typeY + layout.typeFontSize / 2)
-    assert(layout.nameY + (layout.maxLines - 1) * layout.lineHeight + layout.fontSize / 2 <= height)
+    const name = '很长的图形名字需要在缩小过的记法里全部显示'
+    const position = { element: { id: 'node', type: 'Requirement', name },
+      x: 0, y: 0, w: 180, h: height, style: { fontSize: '48' } }
+    const display = fitDiagramText('req', position, context)
+    const heading = layoutNodeHeading(display, context)
+    assert.equal(heading.font, 48)
+    assert.equal(heading.name.lines.join(''), name)
+    assert(heading.type.height + heading.name.height < display.h)
   }
 })

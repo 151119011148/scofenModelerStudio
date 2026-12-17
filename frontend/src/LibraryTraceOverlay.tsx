@@ -1,10 +1,10 @@
 import { routeDiagramEdges, type DiagramEdge, type RoutingNode } from './edgeRouting'
-import { arrowGeometry, wrapLabel, type RoutePoint } from './notation'
+import { arrowGeometry, layoutLabel, type RoutePoint } from './notation'
+import { SvgTextLines } from './SvgTextLines'
 import type { LibraryElementTrace } from './projectWorkflow'
 import { projectLink } from './projectWorkflow'
 
 const WIDTH = 230
-const HEIGHT = 50
 
 export function layoutLibraryTraceTargets(traces: LibraryElementTrace[], nodes: RoutingNode[]) {
   const byId = new Map(nodes.map(node => [node.id, node.rect]))
@@ -16,9 +16,12 @@ export function layoutLibraryTraceTargets(traces: LibraryElementTrace[], nodes: 
   const x = Math.max(...nodes.map(({ rect, footprint }) => (footprint ?? rect).x + (footprint ?? rect).w)) + 108
   let bottom = -Infinity
   const targets = items.map(({ item, y }) => {
-    const top = Math.max(y - HEIGHT / 2, bottom + 18)
-    bottom = top + HEIGHT
-    return { ...item, id: '\0library:' + item.trace.id, rect: { x, y: top, w: WIDTH, h: HEIGHT } }
+    const library = layoutLabel(item.libraryName, WIDTH - 20, 13)
+    const version = layoutLabel(item.versionName, WIDTH - 20, 10.5)
+    const height = Math.max(50, library.height + version.height + 20)
+    const top = Math.max(y - height / 2, bottom + 18)
+    bottom = top + height
+    return { ...item, library, version, id: '\0library:' + item.trace.id, rect: { x, y: top, w: WIDTH, h: height } }
   })
   const edges: DiagramEdge[] = targets.map(target =>
     ({ id: target.id, sourceId: target.trace.localElementId, targetId: target.id }))
@@ -43,7 +46,7 @@ export function LibraryTraceOverlay({ targets, label }: {
   label: string
 }) {
   return <g aria-label={label}>
-    {targets.map(({ id, rect, route, trace, libraryName, versionName }) => {
+    {targets.map(({ id, rect, route, trace, libraryName, versionName, library, version }) => {
       const { x, y, w, h } = rect
       const href = projectLink(trace.source, { type: 'element', id: trace.libraryElementId }, trace.baseline)
       return <g key={id} data-library-trace={trace.id}>
@@ -52,12 +55,10 @@ export function LibraryTraceOverlay({ targets, label }: {
           onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
           <rect {...{ x, y }} width={w} height={h} rx="5" fill="var(--canvas-paper, #fff)"
             stroke="var(--library-trace-color, #4859a7)" strokeWidth="1.2" strokeDasharray="5 3" />
-          <text x={x + 10} y={y + 19} fontSize="13" fill="var(--library-trace-color, #4859a7)">
-            {wrapLabel(libraryName, w - 20, 13, 1)[0]}
-          </text>
-          <text x={x + 10} y={y + 37} fontSize="10.5" fill="var(--library-trace-color, #4859a7)">
-            {wrapLabel(versionName, w - 20, 10.5, 1)[0]}
-          </text>
+          <SvgTextLines lines={library.lines} step={library.step} x={x + 10} y={y + 8 + library.step / 2}
+            dominantBaseline="central" fontSize="13" fill="var(--library-trace-color, #4859a7)" />
+          <SvgTextLines lines={version.lines} step={version.step} x={x + 10} y={y + 12 + library.height + version.step / 2}
+            dominantBaseline="central" fontSize="10.5" fill="var(--library-trace-color, #4859a7)" />
           <title>{libraryName} · {versionName}</title>
         </a>
       </g>

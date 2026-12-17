@@ -1,9 +1,10 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useI18n } from './i18n'
 import { requestId } from './projectWorkflow'
 import type { Diagram, ModelElement, Relationship } from './types'
-import { barLabel, DAY, dayNumber, GANTT_PALETTE, readDates, SCHEDULE_DATES, type Dates, type Row } from './ganttSchedule'
+import { DAY, dayNumber, GANTT_PALETTE, readDates, SCHEDULE_DATES, type Dates, type Row } from './ganttSchedule'
+import { textWidth } from './notation'
 import './gantt.css'
 
 const UAF_ROADMAP = 'ext-uaf-project-roadmap'
@@ -43,7 +44,28 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
   const [saving, setSaving] = useState(false)
   const [scale, setScale] = useState('auto')
   const [existing, setExisting] = useState('')
-  const rowById = new Map(rows.map((row, index) => [row.element.id, { ...row, index }]))
+  const names = useRef<HTMLDivElement>(null)
+  const [rowHeights, setRowHeights] = useState<Record<string, number>>({})
+  useLayoutEffect(() => {
+    const cells = Array.from(names.current?.querySelectorAll<HTMLElement>('.gantt-row') ?? [])
+    const measure = () => {
+      const heights = Object.fromEntries(cells.map(cell => [cell.dataset.elementId!, cell.offsetHeight]))
+      setRowHeights(previous => Object.keys(previous).length === cells.length
+        && Object.entries(heights).every(([id, height]) => previous[id] === height) ? previous : heights)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    cells.forEach(cell => observer.observe(cell))
+    return () => observer.disconnect()
+  }, [rows])
+  let trackHeight = 0
+  const trackRows = rows.map((row, index) => {
+    const height = rowHeights[row.element.id] || ROW
+    const center = trackHeight + height / 2
+    trackHeight += height
+    return { ...row, index, center, bottom: trackHeight }
+  })
+  const rowById = new Map(trackRows.map(row => [row.element.id, row]))
   const heading = diagram.customTypeId === UAF_ROADMAP
     ? pick('UAF Pj-Rm 项目路线图', 'UAF Pj-Rm Projects Roadmap')
     : pick('DoDAF PV-2 项目时间线', 'DoDAF PV-2 Project Timelines')
@@ -82,8 +104,8 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
     const rightApproach = left - x1 <= DEPENDENCY_CLEARANCE || obstacles.some(box =>
       middle > box.left - DEPENDENCY_CLEARANCE && middle < box.right + DEPENDENCY_CLEARANCE)
     const x2 = rightApproach ? right : left
-    const y1 = source.index * ROW + ROW / 2
-    const y2 = target.index * ROW + ROW / 2
+    const y1 = source.center
+    const y2 = target.center
     const conflict = dayNumber(source.dates.endDate) >= dayNumber(target.dates.startDate)
     const bend = rightApproach ? Math.max(x1, x2, ...obstacles.map(box => box.right)) + DEPENDENCY_CLEARANCE : middle
     return [{ id: relation.id, source: source.element.name, target: target.element.name, conflict,
@@ -248,11 +270,11 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
     {rows.length ? <>
       <div className="gantt-scroll" tabIndex={0} aria-label={pick('任务时间线', 'Task timeline')}>
         <div className="gantt-board" style={{ gridTemplateColumns: `var(--gantt-list-width) ${timelineWidth}px` }}>
-          <div className="gantt-list">
+          <div className="gantt-list" ref={names}>
             <div className="gantt-list-heading"><span>{pick('任务 / 里程碑', 'Task / milestone')}</span>
               <span>{pick('开始 / 结束', 'Start / finish')}</span></div>
             {rows.map(row => <div className={`gantt-row${selectedId === row.element.id ? ' selected' : ''}`}
-              key={row.element.id} style={{ height: ROW }} data-element-id={row.element.id}>
+              key={row.element.id} style={{ minHeight: ROW }} data-element-id={row.element.id}>
               <button type="button" className="gantt-task-name" onClick={() => onSelect?.(row.element.id)}
                 aria-label={row.element.name} title={row.element.documentation || row.element.name}
                 style={{ paddingInlineStart: 10 + row.depth * 15 }}>
@@ -279,15 +301,17 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
                 {dateText(start + index * tickDays).slice(5)}
               </time>)}
             </div>
-            <div className="gantt-lanes" style={{ height: ROW * rows.length }}>
+            <div className="gantt-lanes" style={{ height: trackHeight }}>
               <div aria-hidden="true" className="gantt-grid" style={{
-                left: ENDPOINT_PADDING, right: ENDPOINT_PADDING, backgroundSize: `${dayWidth * tickDays}px ${ROW}px`,
+                left: ENDPOINT_PADDING, right: ENDPOINT_PADDING, backgroundSize: `${dayWidth * tickDays}px 100%`,
               }} />
-              <svg className="gantt-arrows" width={timelineWidth} height={ROW * rows.length}
+              <svg className="gantt-arrows" width={timelineWidth} height={trackHeight}
                 aria-label={pick('任务依赖', 'Task dependencies')}>
                 <defs><marker id={arrow} markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
                   <path d="M0 0 L4 3 L0 6 Z" fill="context-stroke" />
                 </marker></defs>
+                {trackRows.map(row => <line key={row.element.id} x1={0} x2={timelineWidth}
+                  y1={row.bottom} y2={row.bottom} stroke="var(--line)" aria-hidden="true" />)}
                 {edges.map(edge => <path key={edge.id} className={edge.conflict ? 'conflict' : undefined}
                   d={edge.path} markerEnd={`url(#${arrow})`}>
                   <title>{edge.source} → {edge.target}</title>
@@ -295,7 +319,7 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
               </svg>
               {rows.map((row, index) => row.dates.actualStart && row.dates.actualEnd && <div key={'actual-' + row.element.id}
                 className="gantt-actual" title={pick('实际', 'Actual') + ' ' + row.dates.actualStart + ' – ' + row.dates.actualEnd}
-                style={{ top: index * ROW + ROW / 2 + 15, left: dateX(row.dates.actualStart),
+                style={{ top: trackRows[index].center + 15, left: dateX(row.dates.actualStart),
                   width: dateX(row.dates.actualEnd) - dateX(row.dates.actualStart) + dayWidth }} />)}
               {rows.map((row, index) => {
                 const left = dateX(row.dates.startDate)
@@ -304,7 +328,7 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
                 const background = cssColor(fill)
                 return <button type="button" key={row.element.id} data-element-id={row.element.id}
                   className={`gantt-bar${row.milestone ? ' milestone' : row.depth ? ' child' : ''}${selectedId === row.element.id ? ' selected' : ''}`}
-                  style={{ top: index * ROW + ROW / 2,
+                  style={{ top: trackRows[index].center,
                     backgroundColor: Number(fillOpacity) === 1 ? background
                       : `color-mix(in srgb, ${background} ${Number(fillOpacity) * 100}%, transparent)`,
                     borderColor: cssColor(stroke), color: cssColor(fontColor),
@@ -312,7 +336,8 @@ export function GanttView({ diagram, elements, rows, relationships, selectedId, 
                   onClick={() => onSelect?.(row.element.id)}
                   aria-label={row.element.name}
                   title={`${row.element.name} · ${row.dates.startDate}${row.milestone ? '' : ` — ${row.dates.endDate}`}`}>
-                  {!row.milestone && width >= 56 && <span>{barLabel(row.element.name, width)}</span>}
+                  {!row.milestone && !/[\r\n]/.test(row.element.name) && textWidth(row.element.name, 16, 0.95) + 12 <= width
+                    && <span>{row.element.name}</span>}
                 </button>
               })}
             </div>

@@ -310,7 +310,8 @@ const sceneExpr = `(()=>{const svg=document.querySelector('.canvas > svg')
    const pts=(l.getAttribute('points')||'').trim().split(/\\s+/).filter(Boolean).map(s=>s.split(',').map(Number))
    const self=l.tagName.toLowerCase()==='polyline'
    const y=self?pts[0][1]:num(l,'y1')
-   const texts=[...g.querySelectorAll('text')].map(t=>t.textContent.trim())
+   const texts=[...g.querySelectorAll('text')].flatMap(t=>t.childElementCount
+     ? [...t.querySelectorAll('tspan')].map(line=>line.textContent.trim()) : [t.textContent.trim()])
    const seqText=texts.find(t=>/^\\d+:/.test(t))||''
    return {self,y,x1:self?pts[0][0]:num(l,'x1'),
      x2:self?pts[1][0]:num(l,'x2'),backX:self?pts[pts.length-1][0]:null,

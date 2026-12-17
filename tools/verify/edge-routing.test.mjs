@@ -168,7 +168,10 @@ test('BDD field groups fit a shared outline and keep their original notation coo
   const detached = position('detached','Property',320,38,'block')
   const raw = [header, ...rows, detached]
   const stacks = fieldStacks('bdd', raw)
-  const display = compactBddFields(raw, stacks)
+  const display = compactBddFields(raw, stacks, {
+    codeOf: type => type, typeInfo: new Map(), childrenByOwner: new Map(),
+    elementById: new Map(raw.map(({ element }) => [element.id, element])),
+  })
   const block = display[0]
   assert.deepEqual(block.compartments.sections.map(section => section.label), ['属性','值属性'])
   const fields = display.filter(item => item.compartmentRow)

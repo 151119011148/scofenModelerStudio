@@ -1,5 +1,6 @@
 import type { Relationship } from './types'
-import { normalizeRelKey, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { layoutRelationshipLabel, normalizeRelKey, type RoutePoint } from './notation'
+import { EdgeTextLeader, SvgTextLines } from './SvgTextLines'
 
 const ENDS = ['source', 'target'] as const
 
@@ -15,33 +16,44 @@ export function associationEnds(relation: Relationship) {
   })
 }
 
-export function AssociationEndLabels({ ends, path, fontSize, color, paper }: {
+export function layoutAssociationEnds(ends: ReturnType<typeof associationEnds>, path: RoutePoint[], fontSize: number) {
+  return ends.flatMap(({ end, multiplicity, role }) => {
+    const atSource = end === 'source'
+    const point = atSource ? path[0] : path.at(-1)
+    if (!point) return []
+    const interior = atSource ? path.slice(1) : path.slice(0, -1).reverse()
+    const neighbor = interior.find(next => next.x !== point.x || next.y !== point.y)
+    if (!neighbor) return []
+    const dx = neighbor.x - point.x, dy = neighbor.y - point.y
+    const distance = Math.hypot(dx, dy)
+    const horizontal = Math.abs(dx) >= Math.abs(dy)
+    const label = layoutRelationshipLabel([multiplicity, role].filter(Boolean).join(' '), fontSize, 160)
+    const inset = Math.min(fontSize, distance / 3)
+    const x = point.x + (horizontal ? (dx > 0 ? inset : -inset - label.width) : atSource ? 6 : -6 - label.width)
+    const y = horizontal ? point.y + (atSource ? -label.height - 5 : 5)
+      : point.y + (dy < 0 ? -inset - label.height : inset)
+    return [{ end, label, x, y }]
+  })
+}
+
+export function AssociationEndLabels({ ends, path, fontSize, color, paper, positionOf }: {
   ends: ReturnType<typeof associationEnds>
   path: RoutePoint[]
   fontSize: number
   color: string
   paper: string
+  positionOf?: (end: 'source' | 'target') => RoutePoint | undefined
 }) {
-  return ends.map(({ end, multiplicity, role }) => {
-    const atSource = end === 'source'
-    const point = atSource ? path[0] : path.at(-1)
-    if (!point) return null
-    const interior = atSource ? path.slice(1) : path.slice(0, -1).reverse()
-    const neighbor = interior.find(next => next.x !== point.x || next.y !== point.y)
-    if (!neighbor) return null
-    const dx = neighbor.x - point.x, dy = neighbor.y - point.y
-    const distance = Math.hypot(dx, dy)
-    const horizontal = Math.abs(dx) >= Math.abs(dy)
-    const text = wrapLabel([multiplicity, role].filter(Boolean).join(' '), 126, fontSize, 1)[0]
-    const width = textWidth(text, fontSize)
-    const inset = Math.min(fontSize, distance / 3)
-    const x = point.x + (horizontal ? (dx > 0 ? inset : -inset - width) : atSource ? 6 : -6 - width)
-    const y = point.y + (horizontal ? (atSource ? -7 : fontSize + 7) : Math.sign(dy) * (inset + fontSize / 2))
+  return layoutAssociationEnds(ends, path, fontSize).map(({ end, label, x, y }) => {
+    const center = positionOf?.(end)
+    const left = center ? center.x - label.width / 2 : x
+    const top = center ? center.y - label.height / 2 : y
     return (
       <g key={end} data-association-end={end} pointerEvents="none">
-        <rect x={x - 3} y={y - fontSize} width={width + 6} height={fontSize + 4}
-          rx={2} fill={paper} opacity={0.95} />
-        <text x={x} y={y} fontSize={fontSize} fontWeight={600} fill={color}>{text}</text>
+        {center && <EdgeTextLeader route={path} box={{ x: left, y: top, w: label.width, h: label.height }} color={color} />}
+        <rect x={left} y={top} width={label.width} height={label.height} rx={2} fill={paper} opacity={0.95} />
+        <SvgTextLines lines={label.lines} step={label.step} x={left + 5} y={top + 3 + label.step / 2}
+          dominantBaseline="central" fontSize={fontSize} fontWeight={600} fill={color} />
       </g>
     )
   })

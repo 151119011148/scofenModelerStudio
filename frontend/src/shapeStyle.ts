@@ -165,22 +165,3 @@ export const METRICS = {
   /** 包标签页：名字写进标签页，宽度按名字长度自适应。 */
   packageTabPadX: 6,
 } as const
-
-/** Fit separate type and name rows inside the shape or its heading compartment. */
-export function nodeCaptionLayout(height: number, requestedSize: number) {
-  const padding = Math.min(8, height * 0.12)
-  const gap = Math.min(6, height * 0.1)
-  const leading = 1.2
-  const typeRatio = 0.82
-  const fontSize = Math.min(requestedSize, (height - 2 * padding - gap) / (leading * (1 + typeRatio)))
-  const typeFontSize = Math.min(typeRatio * fontSize, Math.max(8, fontSize - 2))
-  const typeHeight = typeFontSize * leading
-  const lineHeight = fontSize * leading
-  const nameTop = padding + typeHeight + gap
-  return {
-    fontSize, typeFontSize, lineHeight,
-    typeY: padding + typeHeight / 2,
-    nameY: nameTop + lineHeight / 2,
-    maxLines: Math.max(1, Math.floor((height - padding - nameTop + 0.001) / lineHeight)),
-  }
-}

@@ -81,7 +81,7 @@ test('includes explicit packaged references once and keeps the selected member f
   assert.equal(all.packageMembers.rows.length, members.length + 1)
   const hidden = { ...filtered, style: { compartments: 'none' } }
   assert.equal(fitPackageMembers('pkg', hidden, byOwner, byId), hidden)
-  assert.equal(fitPackageMembers('bdd', filtered, byOwner, byId), filtered)
+  assert.deepEqual(fitPackageMembers('bdd', filtered, byOwner, byId).packageMembers.rows.map(row => row.id), [extra.id])
 })
 
 test('renders the full package members in exported SVG, including a reference symbol', () => {

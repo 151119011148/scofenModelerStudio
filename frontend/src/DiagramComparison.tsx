@@ -6,14 +6,16 @@ import {
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
-import { fitPackageMembers, layoutPackageMembers } from './packageMembers'
+import { fitDiagramText, layoutDiagramText, layoutOuterNodeCaption } from './diagramText'
+import { EdgeTextLeader, SvgTextLines } from './SvgTextLines'
 import { isExtensionId } from './extensionIds'
 import { SwimlaneGrid } from './SwimlaneGrid'
 import { swimlaneLayoutOf } from './swimlanes'
 import { fieldStacks } from './fieldStacks'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
-import { colorOr, dashArray, frameEnabledOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
-import { arrowGeometry, isLaneMembershipRelation, relationshipCaption, relationshipStyle, routeMidpoint, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { associationLabelKey, layoutDiagramRelationLabels } from './diagramRelationLabels'
+import { colorOr, dashArray, frameEnabledOf, frameStyleOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
+import { arrowGeometry, isLaneMembershipRelation, layoutLabel, layoutRelationshipLabel, relationshipCaption, relationshipStyle, routeMidpoint, type RoutePoint } from './notation'
 import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
 import { CANVAS_GRADIENTS } from './shapeStyle'
 import { useDiagramRoutes } from './useDiagramRoutes'
@@ -52,18 +54,22 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
     const visible = elements.filter(element => ids.has(element.id))
     const rawPositions = diagramPositions(visible, snapshot?.notations ?? [], id, context.nodeSize)
     const kind = diagram?.kind ?? ''
-    const packageStyle = (position: CanvasPosition) => kind === 'pkg' && context.projectStyles?.nodes[position.element.id]
+    const symbolStyle = (position: CanvasPosition) => context.projectStyles?.nodes[position.element.id]
       ? { ...position, style: { ...context.projectStyles.nodes[position.element.id], ...position.style } } : position
+    const textContext = { ...context, childrenByOwner, elementById,
+      swimlaneLayout: kind === 'act' ? swimlaneLayoutOf(diagram?.style) : undefined }
+    const styled = rawPositions.map(symbolStyle)
     const instances = diagramNotationInstances(visible, snapshot?.notations ?? [], id).map(item => ({
-      ...item, position: fitPackageMembers(kind, packageStyle(item.position), childrenByOwner, elementById),
+      ...item, position: fitDiagramText(kind, symbolStyle(item.position), textContext),
     }))
-    const stacks = fieldStacks(diagram?.kind ?? '', rawPositions.filter(position =>
+    const stacks = fieldStacks(kind, styled.filter(position =>
       !shapeVariantOf(position.element.type, position.style)))
-    const positions = layoutPackageMembers(kind, compactBddFields(rawPositions, stacks).map(packageStyle),
-      childrenByOwner, elementById)
+    const positions = layoutDiagramText(kind, compactBddFields(styled, stacks, textContext), textContext, styled)
     const byId = new Map(positions.map(position => [position.element.id, position]))
+    const frameStyle = { ...context.projectStyles?.frames[id], ...frameStyleOf(diagram) }
     const sequence = diagram?.kind === 'seq'
-      ? layoutSequence(positions, relationships, { elements, interactionId: diagram.ownerId }) : null
+      ? layoutSequence(positions, relationships, { elements, interactionId: diagram.ownerId, diagramId: id,
+        frameStyle, edgeStyles: context.projectStyles?.edges }) : null
     const seqLifelineById = new Map(sequence?.lifelines.map(lifeline => [lifeline.element.id, lifeline]))
     const messageIds = new Set(sequence?.messages.map(message => message.relation.id))
     const relations = relationships.filter(relation => byId.has(relation.sourceId) && byId.has(relation.targetId)
@@ -71,13 +77,22 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
     const nodes = diagramRoutingNodes(diagram?.kind ?? '', positions)
     const ports = detachedDiagramPorts(positions, byId, ownershipLinksFor(byId, relationships))
     const routing = { nodes, edges: [...diagramEdgesFor(relations, id, nodes, diagram?.kind), ...ports] }
-    return { diagram, positions, instances, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner }
+    return { diagram, positions, instances, byId, sequence, seqLifelineById, relations, routing, ports, elementById, childrenByOwner,
+      frameStyle, edgeStyles: context.projectStyles?.edges }
 }
 
 function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string, context: DiagramViewContext) {
-  const data = useMemo(() => buildScene(snapshot, id, context), [snapshot, id, context.nodeSize, context.projectStyles])
+  const data = useMemo(() => buildScene(snapshot, id, context), [snapshot, id, context.nodeSize, context.projectStyles, context.typeInfo, context.codeOf])
   const { routes } = useDiagramRoutes(JSON.stringify([side, snapshot?.revision, id]), data.routing)
-  return useMemo(() => ({ ...data, routes }), [data, routes])
+  return useMemo(() => withRoutes(data, routes), [data, routes])
+}
+
+function withRoutes(data: ReturnType<typeof buildScene>, routes: Map<string, RoutePoint[]>) {
+  const obstacles = data.routing.nodes.filter(node => node.avoid)
+    .flatMap(node => [node.footprint ?? node.rect, ...(node.caption ? [node.caption] : [])])
+  const { positions: labelPositions, labels } = layoutDiagramRelationLabels(data.relations, routes, obstacles,
+    data.diagram?.id ?? null, data.diagram?.kind ?? '', data.edgeStyles)
+  return { ...data, routes, labels, labelPositions }
 }
 
 function pathForMessage(message: SeqMessage): RoutePoint[] {
@@ -147,7 +162,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   return { nodes, lines, counts, frame }
 }
 
-function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'routes' | 'relations' | 'diagram'>) {
+function boundsOf(scene: Scene) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   const point = (x: number, y: number) => {
     left = Math.min(left, x)
@@ -155,26 +170,49 @@ function boundsOf(scene: Pick<Scene, 'positions' | 'instances' | 'sequence' | 'r
     right = Math.max(right, x)
     bottom = Math.max(bottom, y)
   }
-  for (const { x, y, w, h } of [...scene.positions, ...scene.instances.map(item => item.position)]) {
+  const placements = interfaceNamePlacementsOf(scene.byId, scene.routes, scene.relations)
+  for (const position of [...scene.positions, ...scene.instances.map(item => item.position)]) {
+    const { x, y, w, h } = position
     point(x, y)
     point(x + w, y + h)
+    const caption = layoutOuterNodeCaption(position, placements.get(position.element.id))
+    if (caption) {
+      const bounds = caption.bounds
+      point(bounds.x, bounds.y)
+      point(bounds.x + bounds.w, bounds.y + bounds.h)
+    }
   }
   scene.routes.forEach(path => path.forEach(({ x, y }) => point(x, y)))
-  for (const relation of scene.relations) { const route = scene.routes.get(relation.id); if (!route?.length) continue; const mid = routeMidpoint(route), style = relationStyleOf(relation, scene.diagram?.id ?? ''); const x = mid.x + numberValue(style, 'labelOffsetX', 0), y = mid.y + numberValue(style, 'labelOffsetY', 0); point(x - 90, y - 30); point(x + 90, y + 20) }
+  for (const { id, width, height } of scene.labels) {
+    const center = scene.labelPositions.get(id)
+    if (!center) continue
+    point(center.x - width / 2, center.y - height / 2)
+    point(center.x + width / 2, center.y + height / 2)
+  }
   const sequence = scene.sequence
   if (sequence) {
     point(sequence.box.left, sequence.box.top)
     point(sequence.box.right, sequence.box.bottom)
     sequence.messages.forEach(message => pathForMessage(message).forEach(({ x, y }) => point(x, y)))
   }
-  return Number.isFinite(left)
-    ? { left: left - 32, top: top - 55, right: right + 32, bottom: bottom + 42 } : null
+  if (!Number.isFinite(left)) return null
+  const title = snapshotTitle(scene)
+  return { left: left - 32, top: top - Math.max(55, title.label.height + 42),
+    right: Math.max(right + 32, left + title.label.width + 6), bottom: bottom + 42 }
 }
 
-function Stroke({ relation, path, diagramId, diagramKind, change, message }: {
+function snapshotTitle(scene: Scene) {
+  const name = scene.frameStyle.frameTitle?.trim() || scene.diagram?.name || ''
+  const fontSize = Math.min(18, numberValue(scene.frameStyle, 'frameFontSize', 12.5))
+  return { label: layoutLabel(name, 600, fontSize), fontSize }
+}
+
+function Stroke({ relation, path, diagramId, diagramKind, change, message, sharedStyle, labelPositions }: {
   relation: Relationship; path: RoutePoint[]; diagramId: string; diagramKind?: string; change?: Change; message?: SeqMessage
+  sharedStyle?: Record<string, string>
+  labelPositions?: ReadonlyMap<string, RoutePoint>
 }) {
-  const style = relationStyleOf(relation, diagramId)
+  const style = { ...sharedStyle, ...relationStyleOf(relation, diagramId) }
   const messageStyle = message ? messageSortStyle(message.sort) : null
   const spec = relationshipStyle(relation.type, diagramKind)
   const color = colorOr(style, 'lineColor', messageStyle?.color ?? spec.color)
@@ -187,20 +225,26 @@ function Stroke({ relation, path, diagramId, diagramKind, change, message }: {
   const arrowStyle = messageStyle?.arrow ?? (ends.length ? 'none' : spec.arrow)
   const points = path.map(({ x, y }) => `${x},${y}`).join(' ')
   const center = routeMidpoint(path)
-  const mid = { x: center.x + numberValue(style, 'labelOffsetX', 0), y: center.y + numberValue(style, 'labelOffsetY', 0) }
+  const mid = labelPositions?.get(relation.id) ?? center
   const size = numberValue(style, 'labelFontSize', 10.5)
-  const label = wrapLabel(message ? `${message.seqNo}: ${message.label}`
-    : relationshipCaption(relation.type, relation.name, diagramKind ?? ''), 164, size, 1)[0]
-  const labelWidth = textWidth(label, size) + 8
+  const name = message ? '' : relationshipCaption(relation.type, relation.name, diagramKind ?? '')
+  const label = message?.caption ?? layoutRelationshipLabel(name, size)
+  const labelX = message?.caption?.x ?? mid.x - label.width / 2
+  const labelY = message?.caption?.y ?? mid.y - label.height / 2
   return <g data-preview-relation={relation.id} data-change={change}>
     {change && <polyline points={points} fill="none" stroke={CHANGE_COLORS[change]} strokeWidth={width + 5} opacity=".26" />}
     <polyline points={points} fill="none" stroke={color} strokeWidth={width} strokeDasharray={dash || undefined} />
     {arrowStyle === 'open' && <polyline points={`${arrow.v1} ${tip.x},${tip.y} ${arrow.v2}`} fill="none" stroke={color} strokeWidth={width} />}
     {(arrowStyle === 'filled' || arrowStyle === 'hollow') && <polygon points={arrow.points} fill={arrowStyle === 'filled' ? color : PAPER} stroke={color} strokeWidth={width} />}
-    <AssociationEndLabels ends={ends} path={path} fontSize={size} color={color} paper={PAPER} />
-    {label && <g>
-      <rect x={mid.x - labelWidth / 2} y={mid.y - size - 4} width={labelWidth} height={size + 4} rx="2" fill={PAPER} />
-      <text x={mid.x} y={mid.y - 4} textAnchor="middle" fontSize={size} fill={color}>{label}</text>
+    <AssociationEndLabels ends={ends} path={path} fontSize={size} color={color} paper={PAPER}
+      positionOf={end => labelPositions?.get(associationLabelKey(relation.id, end))} />
+    {(name || message?.caption) && <g>
+      {!message && <EdgeTextLeader route={path} color={color}
+        box={{ x: labelX, y: labelY, w: label.width, h: label.height }} />}
+      <rect x={labelX} y={labelY} width={label.width} height={label.height} rx="2" fill={PAPER} />
+      <SvgTextLines lines={label.lines} step={label.step} x={message?.caption?.textX ?? mid.x} y={labelY + 3 + label.step / 2}
+        textAnchor={message?.self ? 'start' : 'middle'} dominantBaseline="central"
+        fontFamily="monospace" fontSize={message?.caption?.fontSize ?? size} fill={color} />
     </g>}
     <title>{message?.label || relation.name || relation.type}</title>
   </g>
@@ -223,8 +267,7 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
   if (!diagram) return <div className="project-diagram-empty">{t('此版本没有这张图')}</div>
   if (!bounds) return <div className="project-diagram-empty">{t('当前图暂无元素')}</div>
   const frame = frameEnabledOf(diagram, context.frameDefaultOpen)
-  const frameTitle = diagram.style?.frameTitle?.trim() || diagram.name
-  const frameSize = numberValue(diagram.style ?? {}, 'frameFontSize', 12.5)
+  const { label: frameTitle, fontSize: frameSize } = snapshotTitle(scene)
   const frameBorder = colorOr(diagram.style ?? {}, 'frameBorder', '#727f8d')
   const changeOnSide = (map: ReadonlyMap<string, Change> | undefined, id: string) => {
     const change = map?.get(id)
@@ -263,18 +306,23 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       <rect x={bounds.left} y={bounds.top} width={bounds.right - bounds.left} height={bounds.bottom - bounds.top}
         fill={PAPER} stroke={frameBorder} strokeWidth={numberValue(diagram.style ?? {}, 'frameBorderWidth', 1)} />
       <text x={bounds.left + 10} y={bounds.top + 16} fontSize={frameSize} fill={colorOr(diagram.style ?? {}, 'frameKindColor', '#2c7a7b')}>{diagram.kind}</text>
-      <text x={bounds.left + 10} y={bounds.top + 34} fontSize={frameSize} fill={colorOr(diagram.style ?? {}, 'frameText', '#27364c')}>{frameTitle}</text>
+      <SvgTextLines lines={frameTitle.lines} step={frameTitle.step} x={bounds.left + 10} y={bounds.top + 34}
+        fontSize={frameSize} fill={colorOr(scene.frameStyle, 'frameText', '#27364c')} />
     </g>}
     {sequence?.frame && <g>
       <rect x={sequence.frame.x} y={sequence.frame.y} width={sequence.frame.width} height={sequence.frame.height} fill="none" stroke={frameBorder} />
-      <text x={sequence.frame.x + 9} y={sequence.frame.y + 17} fontSize="12">{sequence.frame.label}</text>
+      <SvgTextLines lines={sequence.frame.title.lines} step={sequence.frame.title.step}
+        x={sequence.frame.x + 9} y={sequence.frame.y + 5 + sequence.frame.title.step / 2}
+        dominantBaseline="central" fontSize={sequence.frame.titleSize} />
     </g>}
     {sequence?.fragments.map(fragment => <g key={fragment.element.id}>
       <rect x={fragment.x} y={fragment.y} width={fragment.width} height={fragment.height} fill="none" stroke={frameBorder} />
-      <text x={fragment.x + 8} y={fragment.y + 15} fontSize="11">{fragment.operator} {fragment.guards[0]}</text>
+      <SvgTextLines lines={fragment.title.lines} step={fragment.title.step} x={fragment.x + 8}
+        y={fragment.y + 3 + fragment.title.step / 2} dominantBaseline="central" fontSize={11} />
       {fragment.operandLines.map((y, index) => <g key={y}>
         <line x1={fragment.x} x2={fragment.x + fragment.width} y1={y} y2={y} stroke={frameBorder} strokeDasharray="4 3" />
-        <text x={fragment.x + 8} y={y + 14} fontSize="11">{fragment.guards[index + 1]}</text>
+        <SvgTextLines lines={fragment.guardLabels[index].lines} step={fragment.guardLabels[index].step}
+          x={fragment.x + 10} y={y + 4 + fragment.guardLabels[index].step / 2} dominantBaseline="central" fontSize={11} />
       </g>)}
     </g>)}
     {scene.ports.map(port => {
@@ -302,7 +350,8 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
     {sequence?.activations.map(a => <rect key={`${a.lifelineId}/${a.y}/${a.depth}`} x={a.x} y={a.y}
       width={a.width} height={a.height} fill="#ecf3fd" stroke={frameBorder} />)}
     {sequence?.messages.map(message => <Stroke key={message.relation.id} relation={message.relation} message={message}
-      path={pathForMessage(message)} diagramId={diagram.id} change={changeOnSide(changes?.lines, message.relation.id)} />)}
+      path={pathForMessage(message)} diagramId={diagram.id} sharedStyle={scene.edgeStyles?.[message.relation.id]}
+      change={changeOnSide(changes?.lines, message.relation.id)} />)}
     {scene.relations.map(relation => {
       const route = scene.routes.get(relation.id)
       const source = routingById.get(relation.sourceId)
@@ -312,7 +361,9 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       if (!route || route.length < 2 || !source || !target || !from || !to) return null
       const path = [clipDiagramEnd(from.element.type, route[0], route[1], source),
         ...route.slice(1, -1), clipDiagramEnd(to.element.type, route.at(-1)!, route.at(-2)!, target)]
-      return <Stroke key={relation.id} relation={relation} path={path} diagramId={diagram.id} diagramKind={diagram.kind} change={changeOnSide(changes?.lines, relation.id)} />
+      return <Stroke key={relation.id} relation={relation} path={path} diagramId={diagram.id} diagramKind={diagram.kind}
+        sharedStyle={scene.edgeStyles?.[relation.id]} labelPositions={scene.labelPositions}
+        change={changeOnSide(changes?.lines, relation.id)} />
     })}
   </svg>
 }
@@ -320,13 +371,13 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
 export function ExportDiagram({ snapshot, id, context }: {
   snapshot: ModelSnapshot; id: string; context: DiagramViewContext
 }) {
-  const scene = buildScene(snapshot, id, context)
-  const { nodes, edges } = scene.routing
-  const routes = routeDiagramEdges(nodes, edges)
-  const box = boundsOf({ ...scene, routes })
+  const data = buildScene(snapshot, id, context)
+  const { nodes, edges } = data.routing
+  const scene = withRoutes(data, routeDiagramEdges(nodes, edges))
+  const box = boundsOf(scene)
   if (!box) return null
   const viewBox = [box.left, box.top, box.right - box.left, box.bottom - box.top].join(' ')
-  return <DiagramSnapshot scene={{ ...scene, routes }}
+  return <DiagramSnapshot scene={scene}
     context={context} viewBox={viewBox} side="after" onPan={() => {}} />
 }
 

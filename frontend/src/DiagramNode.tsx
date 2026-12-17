@@ -2,14 +2,15 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import type { ElementTypeInfo, ModelElement } from './types'
 import type { CanvasPosition, InterfaceNamePlacement } from './diagramGeometry'
 import type { SeqLifeline } from './sequenceLayout'
-import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, wrapLabel } from './notation'
+import { actorBodyBox, controlGlyph, interfaceCircleBox, layoutLabel, shapeOf, SWIMLANE_HEADER } from './notation'
 import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } from './diagramStyle'
-import { appearanceOf, INTERACTIVE, INK, METRICS, nodeCaptionLayout } from './shapeStyle'
-import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, swimlaneGlyph } from './shapeGlyphs'
+import { appearanceOf, INTERACTIVE, INK, METRICS } from './shapeStyle'
+import { classifierGlyph, databaseGlyph, frameGlyph, glyphFor, packageGlyph, swimlaneGlyph } from './shapeGlyphs'
 import { packageTab } from './packageMembers'
 import { t } from './i18n'
-import { bddFieldText, blockMemberRows, compartmentAllows } from './fieldStacks'
 import { isGridColumn, SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
+import { headingFontSize, layoutFieldCaption, layoutNodeDetails, layoutNodeHeading, layoutNodeName, layoutOuterNodeCaption, nodeFontSize } from './diagramText'
+import { SvgTextLines } from './SvgTextLines'
 
 interface NodeContext {
   codeOf: (type: string) => string
@@ -32,18 +33,16 @@ interface NodeInteraction {
   onMenu?: (event: ReactMouseEvent, id: string) => void
 }
 
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-
 export function renderDiagramNode(
-  { element, x, y, w, h, style: localStyle, compartments, compartmentRow, packageMembers }: CanvasPosition,
+  position: CanvasPosition,
   { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout, sharedStyles }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
   { selected, multiSelected, isLinkSource, pickingSequenceEndpoint, dragging, onDown, onMenu }: NodeInteraction = {},
 ) {
+  const { element, x, y, w, h, style: localStyle, compartments, compartmentRow, packageMembers } = position
   const style = { ...sharedStyles?.[element.id], ...localStyle }
   const shape = shapeOf(element.type)
   const code = codeOf(element.type)
-  const info = typeInfo.get(code)
   const shapeVariant = shapeVariantOf(code, style)
   const isPort = !compartmentRow && (shape === 'port' || shape === 'flowport')
   // 生命线以图面计算为准：表头对齐到同一行，宽度取到放得下名字，竖线一直伸到共享底边。
@@ -54,7 +53,6 @@ export function renderDiagramNode(
   const by = isPort ? y + h / 2 - bh / 2 : lifeline?.y ?? y
   const interfaceBox = shape === 'interface' ? interfaceCircleBox({ x: bx, y: by, w: bw, h: bh }) : null
   const actorBox = shape === 'actor' ? actorBodyBox({ x: bx, y: by, w: bw, h: bh }) : null
-  const children = (childrenByOwner.get(element.id) ?? []).filter(child => compartmentAllows(style.compartments, child.type))
   // 默认外观来自统一字典（shapeStyle.ts），用户样式只覆盖差异项。
   const look = appearanceOf(shape)
   // 用户样式覆盖默认值；连线起点 / 选中态是临时交互色，优先级更高。
@@ -62,11 +60,11 @@ export function renderDiagramNode(
   const fill = isLinkSource ? INTERACTIVE.linkSourceFill : selected ? INTERACTIVE.selectedFill : colorOr(style, 'fill', defaultFill)
   const stroke = isLinkSource ? INTERACTIVE.linkSourceStroke : selected ? INTERACTIVE.selectedStroke : colorOr(style, 'stroke', look.stroke)
   const strokeW = isLinkSource || selected ? 2 : numberValue(style, 'strokeWidth', look.strokeWidth)
-  const isClass = shape === 'classifier' && !compartments
-  const requestedFontSize = numberValue(style, 'fontSize', 12)
-  const fontSize = isClass ? Math.min(requestedFontSize, bh * 0.21) : requestedFontSize
-  const actorName = actorBox && actorCaption({ x: bx, y: by, w: bw, h: bh }, actorBox, element.name, fontSize)
-  const smallFontSize = isClass ? fontSize * 0.82 : Math.max(8, fontSize - 2)
+  const isClass = shape === 'classifier' && !compartments && !shapeVariant
+  const captionPosition = { ...position, w: bw, h: bh, style }
+  const textContext = { codeOf, typeInfo, childrenByOwner, elementById }
+  const fontSize = nodeFontSize(captionPosition)
+  const smallFontSize = headingFontSize(fontSize)
   const fontColor = shapeVariant && (selected || isLinkSource) ? look.textColor : colorOr(style, 'fontColor', look.textColor)
   const fontWeight = style.fontWeight === 'bold' ? 700 : undefined
   // CSS 类里的 fill / font-size 会盖住 SVG presentation attribute，
@@ -84,49 +82,19 @@ export function renderDiagramNode(
   const labelX = centered ? bx + bw / 2 : alignX(style, bx, bw)
   const labelAnchor = centered ? 'middle' : alignAnchor(style)
 
-  const classMembers = (key: string, types: string[]) => {
-    if (!isClass) return []
-    const stored = element.properties?.[key]
-    const ids = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
-    for (const child of children) if (types.includes(codeOf(child.type).toUpperCase())) ids.push(child.id)
-    return [...new Set(ids)].flatMap((id) => {
-      const member = elementById.get(id)
-      return member && compartmentAllows(style.compartments, member.type) ? [member.name] : []
-    })
-  }
-  const attributes = classMembers('ownedAttribute', ['PROPERTY', 'PART', 'VALUE_PROPERTY', 'REFERENCE_PROPERTY', 'FLOW_PROPERTY', 'PORT', 'FLOW_PORT'])
-  const operations = classMembers('ownedOperation', ['OPERATION'])
-  const nameStep = fontSize + Math.min(2, bh * 0.05)
-  const maxHeader = bh * 0.68
-  const headerPadding = Math.min(6, bh * 0.06)
-  const classNames = isClass ? wrapLabel(element.name, Math.max(1, bw - 16), fontSize,
-    clamp(Math.floor((maxHeader - smallFontSize - 2 * headerPadding) / nameStep), 1, 3)) : []
-  const headerTextHeight = smallFontSize + classNames.length * nameStep
-  const header = Math.max(Math.min(bh * 0.49, 42), headerTextHeight + 2 * headerPadding)
-  const headerTop = by + (header - headerTextHeight) / 2
-  const body = bh - header
-  const attrWeight = clamp(attributes.length, 1, 4)
-  const opWeight = clamp(operations.length, 1, 4)
-  const attributeHeight = body * attrWeight / (attrWeight + opWeight)
-  const renderMembers = (names: string[], top: number, height: number) => {
-    if (!names.length || height < 5) return null
-    const padding = Math.min(2, height * 0.1)
-    const fontSize = Math.min(smallFontSize, (height - 2 * padding) / 1.18 - 0.01)
-    const memberStep = fontSize * 1.18
-    const count = Math.min(4, Math.floor((height - 2 * padding) / memberStep))
-    const hidden = names.length > count ? names.slice(count - 1) : []
-    const lines = hidden.length ? [...names.slice(0, count - 1), `… ${hidden.length}`] : names
-    return lines.map((name, index) => (
-      <text key={index} x={bx + METRICS.classPadX} y={top + padding + (index + 0.5) * memberStep}
-        dominantBaseline="central" className="node-child" style={{ ...smallTextStyle, fontSize }} fillOpacity={1}>
-        {hidden.length > 0 && index === lines.length - 1 && <title>{hidden.join('\n')}</title>}
-        {wrapLabel(name, Math.max(1, bw - 2 * METRICS.classPadX), fontSize, 1)[0]}
-      </text>
-    ))
-  }
+  const glyphKind = shape === 'control' ? controlGlyph(element.type) : null
+  const plainName = ['action', 'object', 'usecase'].includes(shape)
+  const outsideName = !!interfaceBox || !!actorBox || !!glyphKind || isPort || shape === 'pseudostate'
+  const insideHeading = !outsideName && !compartmentRow && !shapeVariant && !plainName
+    && !['frame', 'lifeline', 'package', 'swimlane'].includes(shape)
+  const heading = insideHeading || shape === 'lifeline' ? layoutNodeHeading(captionPosition, textContext) : undefined
+  const details = insideHeading ? layoutNodeDetails(captionPosition, textContext) : []
+  const headingHeight = heading?.height ?? 0
+  const classAttributesHeight = details[0]?.height ?? 12
 
   // 包标签页：名字写进标签页（UML 规范），标签页高度跟着字号走。
   const tab = shape === 'package' ? packageTab(bw, bh, element.name, fontSize, packageMembers) : undefined
+  const frameLabel = shape === 'frame' ? layoutNodeName(captionPosition, 0.85, 18, smallFontSize) : undefined
 
   let shapeSvg: ReactNode = null
   if (compartmentRow) {
@@ -181,24 +149,23 @@ export function renderDiagramNode(
       shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
       break
     case 'frame':
-      shapeSvg = glyphFor('frame', { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
+      shapeSvg = frameGlyph({ x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW },
+        frameLabel && { w: frameLabel.width + 14, h: frameLabel.height + 10 })
       break
     case 'swimlane': {
       const headerFill = isLinkSource ? '#d8efe9' : selected ? '#dbe7fb' : '#e8eef9'
       const bodyFill = isLinkSource ? '#f2fbf8' : selected ? '#f3f7fe' : colorOr(style, 'fill', '#fafdff')
-      const side = swimlaneLayout === 'horizontal' || (swimlaneLayout === 'grid' && !isGridColumn(style, bh))
+      const side = position.swimlaneHeader?.side
+        ?? (swimlaneLayout === 'horizontal' || (swimlaneLayout === 'grid' && !isGridColumn(style, bh)))
       const headerWidth = side ? Math.min(bw, SWIMLANE_SIDE_HEADER) : bw
-      const headerHeight = side ? bh : Math.min(bh, SWIMLANE_HEADER)
-      const labelSize = Math.min(fontSize, headerHeight * 0.66)
-      const lines = wrapLabel(element.name, Math.max(1, headerWidth - 12), labelSize, side ? 3 : 1)
+      const label = layoutLabel(element.name, Math.max(fontSize, headerWidth - 12), fontSize)
+      const headerHeight = side ? bh : position.swimlaneHeader?.height ?? Math.max(SWIMLANE_HEADER, label.height + 10)
       shapeSvg = <g data-swimlane-header={side ? 'side' : 'top'}>
         <title>{element.name}</title>
         {swimlaneGlyph({ x: bx, y: by, w: bw, h: bh }, { fill: bodyFill, stroke, strokeWidth: strokeW },
-          { headerFill, bodyFill, headerHeight: side ? SWIMLANE_SIDE_HEADER : SWIMLANE_HEADER, side })}
-        {lines.map((line, index) => <text key={index} x={bx + headerWidth / 2}
-          y={by + headerHeight / 2 + (index - (lines.length - 1) / 2) * (labelSize + 2)}
-          dominantBaseline="central" textAnchor="middle" className="node-name"
-          style={{ ...nameTextStyle, fontSize: labelSize }} pointerEvents="none">{line}</text>)}
+          { headerFill, bodyFill, headerHeight: side ? SWIMLANE_SIDE_HEADER : headerHeight, side })}
+        <SvgTextLines lines={label.lines} step={label.step} x={bx + headerWidth / 2} y={by + (headerHeight - label.height + label.step) / 2}
+          dominantBaseline="central" textAnchor="middle" className="node-name" style={nameTextStyle} pointerEvents="none" />
       </g>
       break
     }
@@ -217,8 +184,13 @@ export function renderDiagramNode(
             <path className="seq-created-mark" d={`M${bx - 8},${by + 4} l8,6 -8,6 z`}
               fill="#2f855a" stroke="none" pointerEvents="none" />
           )}
-          <text x={axisX} y={by + 17} textAnchor="middle" className="node-type" style={smallTextStyle}>«{info?.uml ?? 'Lifeline'}»</text>
-          <text x={axisX} y={by + 34} textAnchor="middle" className="node-name" style={nameTextStyle}>{wrapLabel(element.name, bw - 10, fontSize, 1)[0]}</text>
+          {heading && <>
+            <SvgTextLines lines={heading.type.lines} step={heading.type.step} x={axisX} y={by + 4 + heading.type.step / 2}
+              className="node-type" dominantBaseline="central" textAnchor="middle" style={smallTextStyle} />
+            <SvgTextLines lines={heading.name.lines} step={heading.name.step} x={axisX}
+              y={by + 7 + heading.type.height + heading.name.step / 2}
+              className="node-name" dominantBaseline="central" textAnchor="middle" style={nameTextStyle} />
+          </>}
           {/* 销毁消息打到的那一行：虚线到此为止，按 UML 画一个大 X 作终止符。 */}
           {lifeline?.destroyedAt !== undefined && (
             <g className="seq-destroy" stroke="#c53030" strokeWidth={2}>
@@ -299,55 +271,19 @@ export function renderDiagramNode(
     }
     case 'classifier':
       shapeSvg = classifierGlyph({ x: bx, y: by, w: bw, h: bh },
-        { fill, stroke, strokeWidth: strokeW, divider: look.dividerColor }, { header, attributes: header + attributeHeight })
+        { fill, stroke, strokeWidth: strokeW, divider: look.dividerColor },
+        { header: headingHeight, attributes: headingHeight + classAttributesHeight })
       break
     default:
       shapeSvg = glyphFor(shape, { x: bx, y: by, w: bw, h: bh }, { fill, stroke, strokeWidth: strokeW })
   }
 
-  const glyphKind = shape === 'control' ? controlGlyph(element.type) : null
-  const isContainer = shape === 'frame'
-  const isUsecase = shape === 'usecase'
-  const isEnum = shape === 'enumeration'
-  const isCentredShape = isUsecase || shape === 'action' || shape === 'object'
-  const showText =
-    !compartments && !compartmentRow && !isClass && !interfaceBox && !shapeVariant && !isPort && shape !== 'pseudostate' && shape !== 'actor' && shape !== 'swimlane' && shape !== 'lifeline' && !glyphKind && !isContainer && shape !== 'package'
-  const showLabel = shape === 'pseudostate'
-  // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
-  const members = shape === 'block' && !compartments && !shapeVariant
-    ? blockMemberRows(element, childrenByOwner, elementById, style.compartments)
-    : shape === 'package' && !packageMembers ? children.map(child => ({ id: child.id, text: child.name })) : []
-  const showCompartment =
-    !compartments && !compartmentRow && !shapeVariant && members.length > 0
-  const memberDivider = Math.min(Math.max(METRICS.dividerOffset, fontSize * 2 + 16), bh * 0.7)
-  const memberStep = smallFontSize + 2
-  const memberY = memberDivider + memberStep + 2
-  const fittingRows = Math.max(0, 1 + Math.floor((bh - 5 - memberY) / memberStep))
-  const memberCapacity = shape === 'package' ? Math.min(4, fittingRows) : fittingRows
-  const memberCount = members.length > memberCapacity ? Math.max(0, memberCapacity - 1) : members.length
-  const enumDividerY = by + bh * 0.55
-  const captionHeight = compartments?.headerHeight ?? (showCompartment ? memberDivider : isEnum ? enumDividerY - by : bh)
-  const caption = compartments || (showText && !isCentredShape) ? nodeCaptionLayout(captionHeight, fontSize) : null
-  const captionWidth = Math.max(1, bw - (compartments ? 18 : 24))
-  const nameLines = showText || compartments ? wrapLabel(
-    element.name,
-    isUsecase ? Math.max(1, bw * 0.78) : captionWidth,
-    caption?.fontSize ?? fontSize,
-    showCompartment || compartments ? 1 : caption?.maxLines ?? Math.max(1, Math.floor((bh - 50) / (fontSize + 2)) + 1),
-    caption ? 0.95 : undefined,
-  ) : []
-  const nameBaseline = by + bh / 2 + fontSize / 3 - (isUsecase ? (nameLines.length - 1) * (fontSize + 2) / 2 : 0)
-  const variantLines = shapeVariant
-    ? wrapLabel(element.name, Math.max(1, bw - (shapeVariant === 'database' ? 32 : 20)), fontSize,
-      shapeVariant === 'container' || shapeVariant === 'layer' ? 1 : Math.max(1, Math.floor((bh - 6) / (fontSize + 2))))
-    : []
-  const interfaceLabelSize = interfaceBox ? Math.min(fontSize, Math.max(3, (bh - interfaceBox.h) / 2 - 3)) : fontSize
-  const interfaceSideRoom = interfaceBox ? (bw - interfaceBox.w) / 2 : 0
-  const interfaceNameOnRight = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Right')
-  const interfaceNameOnLeft = interfaceSideRoom >= 45 && interfaceNamePlacement.endsWith('Left')
-  const interfaceNameAbove = interfaceNamePlacement === 'above' || interfaceNamePlacement.startsWith('upper')
-
-  const fieldText = compartmentRow ? bddFieldText(element, elementById, childrenByOwner) : ''
+  const variantLabel = shapeVariant
+    ? layoutNodeName(captionPosition, 1, shapeVariant === 'database' ? 32 : 20) : undefined
+  const plainLabel = plainName && !shapeVariant ? layoutNodeName(captionPosition, shape === 'usecase' ? 0.74 : 1) : undefined
+  const fieldLabel = compartmentRow ? layoutFieldCaption(captionPosition, textContext, compartmentRow.fontSize) : undefined
+  const exterior = layoutOuterNodeCaption({ ...position, style }, interfaceNamePlacement)
+  let detailTop = headingHeight
 
   return (
     <g
@@ -386,149 +322,66 @@ export function renderDiagramNode(
             fillOpacity={0.82}>{t(label)}</text>
         </g>)}
       </>}
-      {compartmentRow && <>
-        <title>{fieldText}</title>
-        <text x={bx + 9} y={by + bh / 2} dominantBaseline="central" className="node-child"
-          data-bdd-field={element.id} style={{ ...nameTextStyle, fontSize: compartmentRow.fontSize }} fillOpacity={1}
-          pointerEvents="none">
-          {wrapLabel(fieldText, Math.max(1, bw - 18), compartmentRow.fontSize, 1)[0]}
-        </text>
+      {fieldLabel && compartmentRow && (
+        <SvgTextLines lines={fieldLabel.lines} step={fieldLabel.step} x={bx + 9}
+          y={by + (bh - fieldLabel.height + fieldLabel.step) / 2} dominantBaseline="central"
+          className="node-child" data-bdd-field={element.id}
+          style={{ ...nameTextStyle, fontSize: compartmentRow.fontSize }} fillOpacity={1} pointerEvents="none" />
+      )}
+      {insideHeading && heading && <>
+        <SvgTextLines lines={heading.type.lines} step={heading.type.step} x={labelX}
+          y={by + 7 + heading.type.step / 2} textAnchor={labelAnchor} dominantBaseline="central"
+          className="node-type" style={smallTextStyle} fillOpacity={1} />
+        <SvgTextLines lines={heading.name.lines} step={heading.name.step} x={labelX}
+          y={by + 11 + heading.type.height + heading.name.step / 2} textAnchor={labelAnchor} dominantBaseline="central"
+          className="node-name" style={nameTextStyle} fillOpacity={1} />
       </>}
-      {interfaceBox && (
-        <>
-          <title>{element.name}</title>
-          <text
-            x={interfaceNameOnRight ? interfaceBox.x + interfaceBox.w + 5
-              : interfaceNameOnLeft ? interfaceBox.x - 5 : interfaceBox.x + interfaceBox.w / 2}
-            y={interfaceNameAbove ? interfaceBox.y - 3 - interfaceLabelSize / 2
-              : interfaceBox.y + interfaceBox.h + 3 + interfaceLabelSize / 2}
-            textAnchor={interfaceNameOnRight ? 'start' : interfaceNameOnLeft ? 'end' : 'middle'}
-            dominantBaseline="central"
-            className="node-name"
-            style={{ ...nameTextStyle, fontSize: interfaceLabelSize }}
-            fillOpacity={1}
-          >{wrapLabel(element.name, Math.max(1, interfaceNameOnRight || interfaceNameOnLeft ? interfaceSideRoom - 5 : bw - 12),
-            interfaceLabelSize, 1)[0]}</text>
-        </>
+      {details.map(({ rows, height, font }, group) => {
+        const top = by + detailTop
+        detailTop += height
+        let rowY = top + 6
+        return <g key={group}>
+          {!isClass && <line x1={bx + 6} y1={top} x2={bx + bw - 6} y2={top}
+            stroke={look.dividerColor} strokeWidth={1} />}
+          {rows.map(({ id, lines, step, height }) => {
+            const y = rowY + step / 2
+            rowY += height
+            return <SvgTextLines key={id} lines={lines} step={step} x={bx + METRICS.classPadX} y={y}
+              className="node-child" dominantBaseline="central" data-diagram-member={id}
+              style={{ ...smallTextStyle, fontSize: font }} fillOpacity={1} />
+          })}
+        </g>
+      })}
+      {variantLabel && (
+        <SvgTextLines lines={variantLabel.lines} step={variantLabel.step} x={labelX}
+          y={shapeVariant === 'container' || shapeVariant === 'layer'
+            ? by + 6 + variantLabel.step / 2 : by + (bh - variantLabel.height + variantLabel.step) / 2}
+          dominantBaseline="central" textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1} />
       )}
-      {isClass && (
-        <>
-          <title>{element.name}</title>
-          <text x={labelX} y={headerTop + smallFontSize / 2} dominantBaseline="central" textAnchor={labelAnchor}
-            className="node-type" style={smallTextStyle} fillOpacity={1}>
-            {wrapLabel(`«${info?.uml ?? element.type}»`, Math.max(1, bw - 16), smallFontSize, 1)[0]}
-          </text>
-          {classNames.map((line, index) => (
-            <text key={index} x={labelX} y={headerTop + smallFontSize + (index + 0.5) * nameStep}
-              dominantBaseline="central" textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>{line}</text>
-          ))}
-          {renderMembers(attributes, by + header, attributeHeight)}
-          {renderMembers(operations, by + header + attributeHeight, body - attributeHeight)}
-        </>
+      {plainLabel && (
+        <SvgTextLines lines={plainLabel.lines} step={plainLabel.step} x={labelX}
+          y={by + (bh - plainLabel.height + plainLabel.step) / 2}
+          textAnchor={labelAnchor} dominantBaseline="central" className="node-name" style={nameTextStyle} fillOpacity={1} />
       )}
-      {variantLines.length > 0 && (
-        <text x={labelX}
-          y={shapeVariant === 'container' ? by + Math.min(bh / 2, fontSize + 6)
-            : by + bh / 2 - ((variantLines.length - 1) * (fontSize + 2)) / 2}
-          dominantBaseline="central" textAnchor={labelAnchor}
-          className="node-name" style={nameTextStyle} fillOpacity={1}>
-          {variantLines.map((line, index) => (
-            <tspan key={index} x={labelX} dy={index === 0 ? 0 : fontSize + 2}>{line}</tspan>
-          ))}
-        </text>
+      {frameLabel && !shapeVariant && (
+        <SvgTextLines lines={frameLabel.lines} step={frameLabel.step} x={bx + 7} y={by + 5 + frameLabel.step / 2}
+          dominantBaseline="central" className="node-name" style={smallTextStyle} fillOpacity={1} />
       )}
-      {glyphKind && (
-        <text x={labelX} y={by + bh + 15} textAnchor={labelAnchor} className="control-label"
-          style={{ ...smallTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>
-          {wrapLabel(element.name, 150, smallFontSize, 2).map((line, index) => (
-            <tspan key={index} x={labelX} dy={index === 0 ? 0 : smallFontSize + 1}>{line}</tspan>
-          ))}
-        </text>
-      )}
-      {caption && <>
-        {!compartments && nameLines.at(-1)?.endsWith('…') && <title>{element.name}</title>}
-        <text x={labelX} y={by + caption.typeY} textAnchor={labelAnchor} dominantBaseline="central"
-          className="node-type" style={{ ...smallTextStyle, fontSize: caption.typeFontSize }} fillOpacity={1}>
-          {wrapLabel(`«${info?.uml ?? element.type}»`, captionWidth, caption.typeFontSize, 1, 0.95)[0]}
-        </text>
-        <text x={labelX} y={by + caption.nameY} textAnchor={labelAnchor} dominantBaseline="central"
-          className="node-name" style={{ ...nameTextStyle, fontSize: caption.fontSize }} fillOpacity={1}>
-          {nameLines.map((line, index) => (
-            <tspan key={index} x={labelX} dy={index === 0 ? 0 : caption.lineHeight}>{line}</tspan>
-          ))}
-        </text>
-      </>}
-      {showText && isCentredShape && (
-        <text x={labelX} y={nameBaseline} textAnchor={labelAnchor} className="node-name" style={nameTextStyle} fillOpacity={1}>
-          {nameLines.map((line, index) => (
-            <tspan key={index} x={labelX} dy={index === 0 ? 0 : fontSize + 2}>{line}</tspan>
-          ))}
-        </text>
-      )}
-      {isContainer && (
-        <text x={bx + 7} y={by + METRICS.frameTabH - 4} className="node-name" style={smallTextStyle} fillOpacity={1}>
-          {wrapLabel(element.name, METRICS.frameTabW - 10, smallFontSize, 1)[0]}
-        </text>
-      )}
-      {/* 包：名字写在文件夹的标签页里（UML 规范），用主字号（跟随样式面板设置）。 */}
       {tab && !shapeVariant && (
-        <text x={bx + METRICS.packageTabPadX} y={by + tab.tabHeight - 6} className="node-name" style={nameTextStyle} fillOpacity={1}>
-          {wrapLabel(element.name, Math.max(20, bw * 0.72 - 12), fontSize, 1)[0]}
-        </text>
+        <SvgTextLines lines={tab.label.lines} step={tab.label.step} x={bx + METRICS.packageTabPadX}
+          y={by + (tab.tabHeight - tab.label.height + tab.label.step) / 2} dominantBaseline="central"
+          className="node-name" style={nameTextStyle} fillOpacity={1} />
       )}
-      {actorName && <>
-        <title>{element.name}</title>
-        <text x={bx + bw / 2} y={actorName.bounds.y + actorName.fontSize / 2}
-          textAnchor="middle" dominantBaseline="central" className="node-name"
-          style={{ ...nameTextStyle, fontSize: actorName.fontSize, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }}
-          fillOpacity={1}>{actorName.text}</text>
-      </>}
-      {showLabel && (
-        <text x={labelX} y={by + bh - 4} textAnchor={labelAnchor}
-          className="node-name" style={{ ...nameTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>{element.name}</text>
+      {exterior && (
+        <SvgTextLines lines={exterior.lines} step={exterior.step} x={exterior.x} y={exterior.y}
+          textAnchor={exterior.anchor} dominantBaseline="central" className={glyphKind ? 'control-label' : 'node-name'}
+          style={{ ...nameTextStyle, fontSize: exterior.fontSize }} fillOpacity={1} />
       )}
       {packageMembers?.rows.map(({ id, lines, baseline }) => (
-        <text key={id} x={labelX} y={by + baseline} textAnchor={labelAnchor}
-          data-package-member={id} className="node-child" style={{ ...smallTextStyle, fontSize: packageMembers.fontSize }}
-          fillOpacity={1} xmlSpace="preserve">
-          {lines.map((line, index) => (
-            <tspan key={index} x={labelX} dy={index === 0 ? 0 : packageMembers.lineHeight}>{line}</tspan>
-          ))}
-        </text>
+        <SvgTextLines key={id} lines={lines} step={packageMembers.lineHeight} x={labelX} y={by + baseline}
+          textAnchor={labelAnchor} data-package-member={id} className="node-child"
+          style={{ ...smallTextStyle, fontSize: packageMembers.fontSize }} fillOpacity={1} />
       ))}
-      {showCompartment && (
-        <>
-          <line x1={bx + 6} y1={by + memberDivider} x2={bx + bw - 6} y2={by + memberDivider} stroke={look.dividerColor} strokeWidth={1} />
-          {members.slice(0, memberCount).map((member, index) => (
-            <text key={member.id} x={labelX} y={by + memberY + index * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-              <title>{member.text}</title>
-              {wrapLabel(member.text, Math.max(1, bw - 24), smallFontSize, 1)[0]}
-            </text>
-          ))}
-          {members.length > memberCount && (memberCapacity > 0 ? (
-            <text x={labelX} y={by + memberY + memberCount * memberStep} textAnchor={labelAnchor} className="node-child" style={smallTextStyle} fillOpacity={1}>
-              <title>{members.slice(memberCount).map(member => member.text).join('\n')}</title>
-              … {members.length - memberCount}
-            </text>
-          ) : <title>{members.map(member => member.text).join('\n')}</title>)}
-        </>
-      )}
-      {/* 枚举：字面量列在隔间线下方。 */}
-      {isEnum && children.length > 0 && (
-        <>
-          {children.slice(0, 4).map((child, index) => (
-            <text key={child.id} x={bx + METRICS.classPadX} y={enumDividerY + 16 + index * METRICS.classLineH}
-              className="node-child" style={smallTextStyle} fillOpacity={1}>{child.name}</text>
-          ))}
-          {children.length > 4 && (
-            <text x={bx + METRICS.classPadX} y={enumDividerY + 16 + 4 * METRICS.classLineH}
-              className="node-child" style={smallTextStyle} fillOpacity={1}>
-              <title>{children.slice(4).map(child => child.name).join('\n')}</title>
-              … {children.length - 4}
-            </text>
-          )}
-        </>
-      )}
     </g>
   )
 }

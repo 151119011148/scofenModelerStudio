@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { barLabel, scheduleRows } from '../../frontend/src/ganttSchedule.ts'
+import { scheduleRows } from '../../frontend/src/ganttSchedule.ts'
 
 const task = (id, name, ownerId, startDate = '2026-11-23') => ({
   id, name, ownerId, type: 'Package', properties: { 'schedule:dates': { startDate, endDate: '2027-02-20' } },
@@ -38,11 +38,4 @@ test('Diagram overrides win over shared properties without changing either sourc
   assert.equal(row.style.fontColor, 'var(--text)')
   assert.equal(shared.a.fill, '#000000')
   assert.equal(notation.style.stroke, undefined)
-})
-
-test('Compact task labels only trim redundant status and week prefixes', () => {
-  assert.equal(barLabel('未完成 W09-4 接入模板', 84), '接入模板')
-  assert.equal(barLabel('未完成 W09-4 接入模板', 200), '未完成 W09-4 接入模板')
-  assert.equal(barLabel('W12', 84), 'W12')
-  assert.equal(barLabel('KR2 验收', 84), 'KR2 验收')
 })

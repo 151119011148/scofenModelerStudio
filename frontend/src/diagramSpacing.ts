@@ -1,5 +1,5 @@
 import type { Placement } from './layout'
-import { routeMidpoint, type RoutePoint, type RouteRect } from './notation'
+import { nearestRouteSegment, routeMidpoint, type RoutePoint, type RouteRect } from './notation'
 
 type PositionedUnit = RouteRect & { id: string; height?: number }
 
@@ -84,7 +84,11 @@ export function spreadDiagram(units: PositionedUnit[], bounds: { maxX: number; m
   }))
 }
 
-export type RelationshipLabel = { id: string; route: RoutePoint[]; width: number; height: number }
+export type RelationshipLabel = {
+  id: string; route: RoutePoint[]; width: number; height: number
+  preferred?: RoutePoint
+  edgeId?: string
+}
 type Segment = { id: string; a: RoutePoint; b: RoutePoint }
 
 function overlaps(a: RouteRect, b: RouteRect, pad: number) {
@@ -117,22 +121,40 @@ export function routeIntersectsRect(route: readonly RoutePoint[], rect: RouteRec
   return route.some((end, i) => i > 0 && segmentIntersectsRect(route[i - 1], end, rect))
 }
 
+/** Keep a distant label traceable to its relationship when there is no room next to the line. */
+export function relationshipLabelLeader(route: RoutePoint[], rect: RouteRect) {
+  if (route.length < 2) return undefined
+  const middle = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }
+  const index = nearestRouteSegment(route, middle)
+  const a = route[index], b = route[index + 1]
+  const dx = b.x - a.x, dy = b.y - a.y
+  const length = dx * dx + dy * dy
+  const fraction = length ? Math.max(0, Math.min(1, ((middle.x - a.x) * dx + (middle.y - a.y) * dy) / length)) : 0
+  const from = { x: a.x + dx * fraction, y: a.y + dy * fraction }
+  const to = { x: Math.max(rect.x, Math.min(rect.x + rect.w, from.x)),
+    y: Math.max(rect.y, Math.min(rect.y + rect.h, from.y)) }
+  return Math.hypot(to.x - from.x, to.y - from.y) > 12 ? { from, to } : undefined
+}
+
 export function placeRelationshipLabels(labels: RelationshipLabel[], nodes: RouteRect[], routes: Map<string, RoutePoint[]>) {
   const placed: RouteRect[] = []
   const positions = new Map<string, RoutePoint>()
   const segments = [...routes].flatMap(([id, route]) => route.slice(1).map((b, index) => ({ id, a: route[index], b })))
-  for (const { id, route, width, height } of labels) {
-    const middle = routeMidpoint(route)
+  for (const { id, route, width, height, preferred, edgeId = id } of labels) {
+    const middle = preferred ?? routeMidpoint(route)
     let best = middle
     let lowest = Infinity
+    let hasClearSpace = false
     const consider = (center: RoutePoint, offsetCost = 0) => {
       const rectangle = { x: center.x - width / 2, y: center.y - height / 2, w: width, h: height }
       let cost = offsetCost + Math.hypot(center.x - middle.x, center.y - middle.y) * 0.15
-      for (const node of nodes) if (overlaps(node, rectangle, 4)) cost += 3000
-      for (const other of placed) if (overlaps(other, rectangle, 5)) cost += 4000
+      if (nodes.some(node => overlaps(node, rectangle, 4)) || placed.some(other => overlaps(other, rectangle, 5))) return
+      hasClearSpace = true
+      const leader = relationshipLabelLeader(route, rectangle)
+      if (leader && [...nodes, ...placed].some(node => segmentIntersectsRect(leader.from, leader.to, node))) cost += 600
       if (cost >= lowest) return
       for (const segment of segments) {
-        if (segment.id !== id && segmentIntersectsRect(segment.a, segment.b, rectangle, 2)) cost += 140
+        if (segment.id !== edgeId && segmentIntersectsRect(segment.a, segment.b, rectangle, 2)) cost += 140
         if (cost >= lowest) return
       }
       lowest = cost
@@ -157,6 +179,18 @@ export function placeRelationshipLabels(labels: RelationshipLabel[], nodes: Rout
           }
         }
       }
+    }
+    if (!hasClearSpace) {
+      // Long labels need space even when every segment passes through a narrow corridor.
+      const obstacles = [...nodes, ...placed]
+      const left = Math.min(...obstacles.map(o => o.x))
+      const top = Math.min(...obstacles.map(o => o.y))
+      const right = Math.max(...obstacles.map(o => o.x + o.w))
+      const bottom = Math.max(...obstacles.map(o => o.y + o.h))
+      consider({ x: left - width / 2 - 10, y: middle.y })
+      consider({ x: right + width / 2 + 10, y: middle.y })
+      consider({ x: middle.x, y: top - height / 2 - 10 })
+      consider({ x: middle.x, y: bottom + height / 2 + 10 })
     }
     placed.push({ x: best.x - width / 2, y: best.y - height / 2, w: width, h: height })
     positions.set(id, best)

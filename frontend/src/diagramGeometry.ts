@@ -7,6 +7,7 @@ import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from 
 import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { cornerRadius, METRICS } from './shapeStyle'
 import { packageTab, type PackageMemberLayout } from './packageMembers'
+import { layoutFieldCaption, layoutNodeHeading, type DiagramTextContext } from './diagramText'
 
 export type CanvasPosition = RouteRect & {
   element: ModelElement
@@ -14,6 +15,7 @@ export type CanvasPosition = RouteRect & {
   compartments?: { headerHeight: number; sections: { label: string; top: number; height: number }[] }
   compartmentRow?: { ownerId: string; fontSize: number }
   packageMembers?: PackageMemberLayout
+  swimlaneHeader?: { side: boolean; height: number }
 }
 const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
 type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]
@@ -38,7 +40,7 @@ export function diagramRelationshipMembership(diagrams: readonly Diagram[]) {
 }
 
 /** Use the original notation coordinates for writes. These compact bounds belong to the canvas only. */
-export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack[]): CanvasPosition[] {
+export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack[], context: DiagramTextContext): CanvasPosition[] {
   if (!stacks.length) return positions
   const byId = new Map(positions.map(position => [position.element.id, position]))
   const blocks = new Map<string, CanvasPosition>()
@@ -48,7 +50,8 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
     const block = byId.get(stack.header.element.id)
     if (!block || shapeVariantOf(block.element.type, block.style)) continue
     const fontSize = numberValue(block.style, 'fontSize', 12)
-    const headerHeight = Math.ceil(fontSize * 2 + 16)
+    const width = Math.max(block.w, fontSize * 2 + 28)
+    const headerHeight = layoutNodeHeading({ ...block, w: width }, context).height
     const rowFont = Math.max(9, fontSize - 1)
     const headingHeight = Math.ceil(rowFont + 10)
     const sections: NonNullable<CanvasPosition['compartments']>['sections'] = []
@@ -71,9 +74,9 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
       top += headingHeight
       for (const row of group) {
         const font = numberValue(row.style, 'fontSize', rowFont)
-        const height = Math.ceil(font + 6)
+        const height = layoutFieldCaption({ ...row, w: width }, context, font).height + 6
         rows.set(row.element.id, {
-          ...row, x: block.x, y: block.y + top, w: block.w, h: height,
+          ...row, x: block.x, y: block.y + top, w: width, h: height,
           compartmentRow: { ownerId: block.element.id, fontSize: font },
         })
         top += height
@@ -81,7 +84,7 @@ export function compactBddFields(positions: CanvasPosition[], stacks: FieldStack
       top += 4
     }
     if (sections.length) blocks.set(block.element.id, {
-      ...block, h: top, compartments: { headerHeight, sections },
+      ...block, w: width, h: top, compartments: { headerHeight, sections },
     })
   }
   if (!blocks.size && !suppressed.size) return positions

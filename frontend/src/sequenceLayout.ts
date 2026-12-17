@@ -21,8 +21,9 @@
 //
 // 没有生命线时返回 null，调用方回落到通用「方块 + 连线」渲染。
 
-import type { ModelElement, Relationship } from './types'
-import { normalizeRelKey, normalizeTypeKey } from './notation'
+import type { ModelElement, Relationship, StyleMap } from './types'
+import { layoutLabel, layoutRelationshipLabel, normalizeRelKey, normalizeTypeKey, type RouteRect } from './notation'
+import { numberValue, relationStyleOf } from './diagramStyle'
 
 /** 表头框高度：所有生命线一致，比通用节点矮。 */
 export const SEQ_HEADER_HEIGHT = 44
@@ -119,6 +120,7 @@ export interface SeqMessage {
   activation?: { x: number; width: number; y: number; height: number }
   /** 由 Message 元素补出来的只读消息：没有真实关系，不能改序 / 不能进属性面板。 */
   virtual?: boolean
+  caption?: ReturnType<typeof layoutRelationshipLabel> & RouteRect & { textX: number; fontSize: number }
 }
 
 export interface SeqFrame {
@@ -128,6 +130,9 @@ export interface SeqFrame {
   width: number
   height: number
   label: string
+  title: ReturnType<typeof layoutLabel>
+  titleSize: number
+  tabHeight: number
 }
 
 /** 组合片段：alt / opt / loop … 的框与操作数。 */
@@ -144,6 +149,8 @@ export interface SeqFragment {
   toSeq: number
   /** 每个操作数区域的上边界（画分隔虚线用）。 */
   operandLines: number[]
+  title: ReturnType<typeof layoutLabel>
+  guardLabels: ReturnType<typeof layoutLabel>[]
 }
 
 export interface SeqPlacement {
@@ -166,6 +173,7 @@ export interface SeqItem {
   y: number
   w: number
   h: number
+  style?: StyleMap
 }
 
 /** 布局上下文：补 Message 元素、找组合片段所需的额外模型数据。 */
@@ -173,6 +181,9 @@ export interface SeqLayoutContext {
   elements?: ModelElement[]
   /** 当前序列图的宿主 Interaction（图的 ownerId）。 */
   interactionId?: string | null
+  diagramId?: string | null
+  frameStyle?: StyleMap
+  edgeStyles?: Record<string, StyleMap>
 }
 
 const MESSAGE_SORTS: SeqMessageSort[] =
@@ -443,15 +454,20 @@ export function layoutSequence(
   const columnPitch = headerWidth + SEQ_COLUMN_GAP
   const firstX = Math.min(...lifelineItems.map((item) => item.x))
 
+  let right = -Infinity
   const baseHeaders = orderedItems.map((item, index) => {
     const width = Math.max(item.w, SEQ_HEADER_MIN_WIDTH)
-    const x = grid ? firstX + index * columnPitch : item.x
+    const x = grid ? firstX + index * columnPitch : Math.max(item.x, right + 12)
+    right = x + width
+    const font = numberValue(item.style ?? {}, 'fontSize', 12)
+    const type = layoutLabel('«Lifeline»', Math.max(font, width - 28), Math.max(8, font - 2), 0.68)
+    const name = layoutLabel(item.element.name, Math.max(font, width - 28), font)
     return {
       element: item.element,
       x,
       y: headerY,
       width,
-      height: SEQ_HEADER_HEIGHT,
+      height: Math.max(SEQ_HEADER_HEIGHT, type.height + name.height + 14),
       axisX: x + width / 2,
     }
   })
@@ -511,21 +527,37 @@ export function layoutSequence(
       return ao === bo ? a.index - b.index : ao - bo
     })
 
-  const firstRow = headerY + SEQ_HEADER_HEIGHT + SEQ_FIRST_GAP
+  const headerHeight = Math.max(...baseHeaders.map(({ height }) => height))
+  const firstRow = headerY + headerHeight + SEQ_FIRST_GAP
+  let nextRow = firstRow
   const messages: SeqMessage[] = candidates.map((entry, index) => {
     const fromX = axisOf.get(entry.relation.sourceId)!
     const toX = axisOf.get(entry.relation.targetId)!
     const label = messageLabelOf(entry.relation)
+    const self = entry.relation.sourceId === entry.relation.targetId
+    const sort = inferMessageSort(entry.relation, label, fromX, toX)
+    const style = { ...context.edgeStyles?.[entry.relation.id], ...relationStyleOf(entry.relation, context.diagramId ?? null) }
+    const fontSize = numberValue(style, 'labelFontSize', 10.5)
+    const stereotype = messageSortStyle(sort).stereotype
+    const content = [stereotype && `«${stereotype}»`, label && `${index + 1}: ${label}`].filter(Boolean).join('\n')
+    const measured = content ? layoutRelationshipLabel(content, fontSize, 480) : undefined
+    const y = nextRow + Math.max(0, (measured?.height ?? 0) + SEQ_SELF_HEIGHT + 4 - SEQ_ROW_PITCH)
+    nextRow = y + SEQ_ROW_PITCH
+    const textX = (self ? fromX + SEQ_SELF_BUMP + 8 : (fromX + toX) / 2) + numberValue(style, 'labelOffsetX', 0)
+    const caption = measured && { ...measured, fontSize, textX, w: measured.width, h: measured.height,
+      x: textX - (self ? 5 : measured.width / 2),
+      y: y - measured.height - 4 + numberValue(style, 'labelOffsetY', 0) }
     return {
       relation: entry.relation,
       seqNo: index + 1,
       order: entry.order ?? (index + 1) * SEQ_MESSAGE_STEP,
-      y: firstRow + index * SEQ_ROW_PITCH,
+      y,
       fromX,
       toX,
-      sort: inferMessageSort(entry.relation, label, fromX, toX),
+      sort,
       label,
-      self: entry.relation.sourceId === entry.relation.targetId,
+      self,
+      caption,
       virtual: entry.relation.id.startsWith('virtual:'),
     }
   })
@@ -549,8 +581,9 @@ export function layoutSequence(
     isMessageRelation(relation)
       && !(axisOf.has(relation.sourceId) && axisOf.has(relation.targetId)))
 
-  const lastRow = messages.length > 0 ? messages[messages.length - 1].y : headerY + SEQ_HEADER_HEIGHT
-  const axisBottom = Math.max(lastRow + SEQ_END_GAP, headerY + SEQ_HEADER_HEIGHT + SEQ_MIN_AXIS)
+  const lastRow = messages.length > 0 ? messages[messages.length - 1].y : headerY + headerHeight
+  const axisBottom = Math.max(lastRow + SEQ_END_GAP, headerY + headerHeight + SEQ_MIN_AXIS,
+    ...baseHeaders.map(header => (createdBy.get(header.element.id) ?? header.y) + header.height + SEQ_CREATE_OFFSET))
 
   const lifelines: SeqLifeline[] = baseHeaders.map((header) => {
     const createdY = createdBy.get(header.element.id)
@@ -704,23 +737,32 @@ export function layoutSequence(
     }
     const fromSeq = Math.min(totalMessages || 1, integer(element.properties?.coveredFrom, 1))
     const toSeq = Math.min(totalMessages || 1, Math.max(fromSeq, integer(element.properties?.coveredTo, totalMessages || 1)))
-    const top = firstRow + (fromSeq - 1) * SEQ_ROW_PITCH - SEQ_FRAGMENT_TOP_PAD
-    const bottom = firstRow + (toSeq - 1) * SEQ_ROW_PITCH + SEQ_FRAGMENT_BOTTOM_PAD
-    const height = Math.max(48, bottom - top)
+    const title = layoutLabel(`${operator}${guards[0] ? ` [${guards[0]}]` : ''}`, 360, 11)
+    const guardLabels = guards.slice(1).map(guard => layoutLabel(guard ? `[${guard}]` : '', 360, 11))
+    const top = (messages[fromSeq - 1]?.caption?.y ?? messages[fromSeq - 1]?.y ?? firstRow)
+      - Math.max(SEQ_FRAGMENT_TOP_PAD, title.height + 12)
+    const bottom = (messages[toSeq - 1]?.y ?? firstRow) + SEQ_FRAGMENT_BOTTOM_PAD
+    const timeHeight = Math.max(48, bottom - top)
     const operandLines = guards.length > 1
-      ? guards.slice(1).map((_, index) => top + (height * (index + 1)) / guards.length)
+      ? guards.slice(1).map((_, index) => top + (timeHeight * (index + 1)) / guards.length)
       : []
+    const height = Math.max(timeHeight, ...operandLines.map((y, index) => y - top + guardLabels[index].height + 8))
+    const guardSpace = Math.max(SEQ_FRAGMENT_PAD, ...guardLabels.filter(label => label.lines.length > 1)
+      .map(label => label.width + 20))
     return {
       element,
       operator,
       guards,
-      x: minLifelineX - SEQ_FRAGMENT_PAD,
+      x: minLifelineX - guardSpace,
       y: top,
-      width: maxLifelineRight - minLifelineX + SEQ_FRAGMENT_PAD * 2,
+      width: Math.max(maxLifelineRight - minLifelineX + guardSpace + SEQ_FRAGMENT_PAD,
+        title.width + 32, ...guardLabels.map(label => label.width + 22)),
       height,
       fromSeq,
       toSeq,
       operandLines,
+      title,
+      guardLabels,
     }
   }).sort((a, b) => a.fromSeq - b.fromSeq || a.y - b.y)
 
@@ -740,25 +782,36 @@ export function layoutSequence(
   const contentRight = Math.max(
     ...lifelines.map((line) => line.x + line.width),
     ...others.map((item) => item.x + item.w),
-    ...messages.map((message) => Math.max(message.fromX, message.toX) + SEQ_SELF_BUMP),
+    ...messages.map((message) => Math.max(message.fromX, message.toX, (message.caption?.x ?? 0)
+      + (message.caption?.w ?? 0)) + (message.self ? SEQ_SELF_BUMP : 0)),
     ...fragments.map((fragment) => fragment.x + fragment.width),
   )
   const contentLeft = Math.min(
     ...lifelines.map((line) => line.x),
     ...others.map((item) => item.x),
-    ...messages.map((message) => Math.min(message.fromX, message.toX)),
+    ...messages.map((message) => Math.min(message.fromX, message.toX, message.caption?.x ?? Infinity)),
     ...fragments.map((fragment) => fragment.x),
   )
   const contentTop = Math.min(headerY, ...others.map((item) => item.y), ...lifelines.map((line) => line.y),
-    ...fragments.map((fragment) => fragment.y))
+    ...fragments.map((fragment) => fragment.y), ...messages.map(message => message.caption?.y ?? Infinity))
+  const contentBottom = Math.max(axisBottom, ...others.map(item => item.y + item.h),
+    ...fragments.map(fragment => fragment.y + fragment.height), ...messages.map(message => message.caption ? message.caption.y + message.caption.h : 0))
+  const label = context.frameStyle?.frameTitle?.trim() || (frameItem ? `sd ${frameItem.element.name}` : '')
+  const titleSize = Math.min(18, numberValue(context.frameStyle ?? {}, 'frameFontSize', 12))
+  const title = layoutLabel(label, Math.max(220, Math.min(600, contentRight - contentLeft)), titleSize)
+  const tabHeight = Math.max(SEQ_FRAME_LABEL, title.height + 8)
+  const frameY = contentTop - SEQ_FRAME_PAD - tabHeight
   const frame: SeqFrame | null = frameItem
     ? {
         element: frameItem.element,
         x: contentLeft - SEQ_FRAME_PAD,
-        y: contentTop - SEQ_FRAME_PAD - SEQ_FRAME_LABEL,
-        width: contentRight - contentLeft + SEQ_FRAME_PAD * 2,
-        height: axisBottom - (contentTop - SEQ_FRAME_PAD - SEQ_FRAME_LABEL) + SEQ_FRAME_PAD,
-        label: frameItem.element.name,
+        y: frameY,
+        width: Math.max(contentRight - contentLeft + SEQ_FRAME_PAD * 2, title.width + 34),
+        height: contentBottom - frameY + SEQ_FRAME_PAD,
+        label,
+        title,
+        titleSize,
+        tabHeight,
       }
     : null
 

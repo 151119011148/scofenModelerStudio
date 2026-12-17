@@ -334,11 +334,11 @@ export function flowPortGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): React
 }
 
 /** 容器（活动 / 状态机 / 交互）：矩形 + 左上角凸起标签。 */
-export function frameGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode {
+export function frameGlyph(box: GlyphBox, style?: Partial<GlyphStyle>, label?: { w: number; h: number }): ReactNode {
   const s = st(style)
   const { x, y, w, h } = box
-  const tabW = Math.min(METRICS.frameTabW, w * 0.4)
-  const tabH = METRICS.frameTabH
+  const tabW = label ? Math.min(w, label.w) : Math.min(METRICS.frameTabW, w * 0.4)
+  const tabH = label?.h ?? METRICS.frameTabH
   return (
     <g>
       <rect x={x} y={y + tabH} width={w} height={Math.max(1, h - tabH)} rx={3}

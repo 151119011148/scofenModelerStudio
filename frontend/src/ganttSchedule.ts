@@ -35,11 +35,6 @@ export function readDates(element: ModelElement): Dates | undefined {
   return { startDate: value.startDate, endDate: value.endDate, actualStart, actualEnd }
 }
 
-// Short bars need the task itself. Keep the complete name in the list, title and accessible label.
-export function barLabel(name: string, width: number) {
-  return width < 160 ? name.replace(/^(?:(?:已完成|未完成|进行中|Completed|Pending)\s+)?W\d+(?:-\d+)?\s+(?=\S)/i, '') : name
-}
-
 function objectiveCode(element: ModelElement) {
   return element.name.trim().match(/^O[1-9]\d*(?=\s|$|[.:：、-])/i)?.[0]
 }

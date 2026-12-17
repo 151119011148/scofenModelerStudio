@@ -63,12 +63,12 @@ import type {
   WorkspaceDirectoryInfo,
   WorkspaceProject,
 } from './types'
-import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, textWidth, wrapLabel, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { arrowGeometry, controlSizeOf, isBackdropShape, isLaneMembershipRelation, isPartitionType, layoutLabel, layoutRelationshipLabel, moveRouteSegment, nearestRouteAnchor, nearestRouteSegment, readLayoutRoute, readRoute, relationshipCaption, relationshipStyle, routeEndAnchor, routeMidpoint, shapeOf, simplifyRoute, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 import { previewDiagramRoutes, routeClearsObstacles, routeDiagramEdges, type DiagramEdge, type RoutingNode, type RoutingReference } from './edgeRouting'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { portContract } from './modelSemantics'
 import { captureModelClipboard, clipboardSymbols, planModelPaste, type ModelClipboard } from './modelClipboard'
-import { alignDrag, placeRelationshipLabels, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
+import { alignDrag, routeIntersectsRect, spreadDiagram, type AlignmentGuide } from './diagramSpacing'
 import { bddCompartmentOf, blockMemberRows, blockMemberSize, fieldStackLayout, fieldStacks, isBddFieldOwner, movableFieldSelection } from './fieldStacks'
 // 图形符号：外观字典（配色 / 几何常量）与参数化记法生成器。
 import { CANVAS_GRADIENTS, METRICS } from './shapeStyle'
@@ -122,11 +122,13 @@ import { applyPatchChanges } from './modelPatch'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
+import { associationLabelKey, layoutDiagramRelationLabels } from './diagramRelationLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
 import { palettePatch, scheduleRows } from './ganttSchedule'
 import { DiagramNotationInstance } from './DiagramNotationInstance'
 import { DiagramBrowser } from './DiagramBrowser'
-import { fitPackageMembers, layoutPackageMembers } from './packageMembers'
+import { fitDiagramText, layoutDiagramText, layoutOuterNodeCaption } from './diagramText'
+import { EdgeTextLeader, SvgTextLines } from './SvgTextLines'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
   diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
@@ -187,14 +189,6 @@ function nameMatches(name: string, needle: string): boolean {
     return false
   }
   return normalizeName(name).includes(normalizeName(needle))
-}
-/** 估算单行文本宽度：CJK / 全角字符按整字号，其余按 0.58 字号，用于图框首页标签自适应宽度。 */
-function estimateTextWidth(text: string, size: number): number {
-  let width = 0
-  for (const ch of text) {
-    width += /[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? size : size * 0.58
-  }
-  return width
 }
 /** SysML 图框几何：内容四周外扩边距、首页标签高度与切角，渲染与「适应窗口 / 平移夹紧」共用同一套数。 */
 const FRAME_MARGIN = 28
@@ -3797,16 +3791,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const styledBasePositions = useMemo(() => styledPositions(baseNotationPositions), [styledPositions, baseNotationPositions])
   const notationInstances = useMemo(() => diagramNotationInstances(visibleElements, model.notations, activeDiagramId),
     [visibleElements, model.notations, activeDiagramId])
-  const fitPackageSymbol = useCallback((position: CanvasPosition) => activeDiagramKind === 'pkg'
-    ? fitPackageMembers(activeDiagramKind, styledPositions([position])[0], childrenByOwner, elementById) : position,
-  [activeDiagramKind, styledPositions, childrenByOwner, elementById])
-  const layoutPackages = useCallback((values: CanvasPosition[]) =>
-    layoutPackageMembers(activeDiagramKind, values, childrenByOwner, elementById),
-  [activeDiagramKind, childrenByOwner, elementById])
+  const symbolTextContext = useMemo(() => ({
+    codeOf, typeInfo, childrenByOwner, elementById,
+    swimlaneLayout: activeDiagramKind === 'act' ? swimlaneLayoutOf(activeDiagramObj?.style) : undefined,
+  }), [codeOf, typeInfo, childrenByOwner, elementById, activeDiagramKind, activeDiagramObj?.style])
+  const fitSymbol = useCallback((position: CanvasPosition) =>
+    fitDiagramText(activeDiagramKind, styledPositions([position])[0], symbolTextContext),
+  [activeDiagramKind, styledPositions, symbolTextContext])
   const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, styledBasePositions.filter(position =>
     !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, styledBasePositions])
-  const basePositions = useMemo(() => layoutPackages(compactBddFields(styledBasePositions, fieldGroups)),
-    [styledBasePositions, fieldGroups, layoutPackages])
+  const layoutSymbols = useCallback((values: CanvasPosition[]) =>
+    layoutDiagramText(activeDiagramKind, compactBddFields(values, fieldGroups, symbolTextContext), symbolTextContext, values),
+  [activeDiagramKind, fieldGroups, symbolTextContext])
+  const basePositions = useMemo(() => layoutSymbols(styledBasePositions), [styledBasePositions, layoutSymbols])
   const diagramFrozen = activeDiagramObj?.style?.frozen === 'on'
   const canEditCanvas = canEdit && !diagramFrozen
   const positionLocked = useMemo(() => {
@@ -3882,8 +3879,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     })
   }, [baseNotationPositions, moving, resizing, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
   const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions
-    : layoutPackages(compactBddFields(styledPositions(notationPositions), fieldGroups)),
-    [notationPositions, baseNotationPositions, basePositions, fieldGroups, styledPositions, layoutPackages])
+    : layoutSymbols(styledPositions(notationPositions)),
+    [notationPositions, baseNotationPositions, basePositions, styledPositions, layoutSymbols])
 
   const currentDiagramRelationships = useMemo(() => model.relationships.filter(relation =>
     diagramShowsRelationship(activeDiagramId, relation.id)),
@@ -3897,8 +3894,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ? layoutSequence(items, currentDiagramRelationships, {
         elements: model.elements,
         interactionId: activeDiagramObj?.ownerId ?? null,
+        diagramId: activeDiagramId,
+        frameStyle,
+        edgeStyles: projectStyles.edges,
       })
-    : null, [activeDiagramKind, currentDiagramRelationships, model.elements, activeDiagramObj?.ownerId])
+    : null, [activeDiagramKind, currentDiagramRelationships, model.elements, activeDiagramObj?.ownerId, activeDiagramId, frameStyle, projectStyles.edges])
   const baseSequence = useMemo(() => sequenceFor(basePositions), [sequenceFor, basePositions])
   const seqLayout = useMemo(() => positions === basePositions ? baseSequence : sequenceFor(positions),
     [positions, basePositions, baseSequence, sequenceFor])
@@ -3965,24 +3965,17 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return previewDiagramRoutes({ nodes: routingNodes, edges: [...edges, ...portLinks] }, previewReference)
   }, [routingNodes, baseRoutingNodes, movingEdge, pendingGeometry.routes, previewReference, diagramEdges, portLinks])
 
-  const edgeLabels = useMemo(() => visibleRelations.flatMap((relation) => {
-    const route = baseRoutes.routes.get(relation.id)
-    if (!route?.length) return []
-    const labelSize = numberValue({ ...projectStyles.edges[relation.id], ...relationStyleOf(relation, activeDiagramId) }, 'labelFontSize', 10.5)
-    const text = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
-    return text ? [{ id: relation.id, route, width: textWidth(text, labelSize) + 10, height: labelSize + 4.5 }] : []
-  }), [visibleRelations, baseRoutes.routes, activeDiagramId, activeDiagramKind])
-  const labelPositions = useMemo(() => {
-    const placed = placeRelationshipLabels(edgeLabels, baseRoutingNodes.filter(node => node.avoid).map(node => node.footprint ?? node.rect), baseRoutes.routes)
-    for (const relation of visibleRelations) { const point = placed.get(relation.id); if (point) { const style = relationStyleOf(relation, activeDiagramId); placed.set(relation.id, { x: point.x + numberValue(style, 'labelOffsetX', 0), y: point.y + numberValue(style, 'labelOffsetY', 0) }) } }
-    return placed
-  }, [edgeLabels, baseRoutingNodes, baseRoutes.routes, visibleRelations, activeDiagramId])
+  const { positions: labelPositions, labels: edgeLabels } = useMemo(() =>
+    layoutDiagramRelationLabels(visibleRelations, baseRoutes.routes,
+      baseRoutingNodes.filter(node => node.avoid).flatMap(node => [node.footprint ?? node.rect, ...(node.caption ? [node.caption] : [])]),
+      activeDiagramId, activeDiagramKind, projectStyles.edges),
+  [visibleRelations, baseRoutes.routes, baseRoutingNodes, activeDiagramId, activeDiagramKind, projectStyles.edges])
   const interfaceNamePlacements = useMemo(() => interfaceNamePlacementsOf(basePositionById, baseRoutes.routes, visibleRelations),
     [basePositionById, baseRoutes.routes, visibleRelations])
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
-    const symbols = [...positions, ...notationInstances.map(item => fitPackageSymbol(item.position))]
+    const symbols = [...positions, ...notationInstances.map(item => fitSymbol(item.position))]
     if (!seqLayout && symbols.length === 0) {
       return null
     }
@@ -3991,6 +3984,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       top: Math.min(...symbols.map((item) => item.y)),
       right: Math.max(...symbols.map((item) => item.x + item.w)),
       bottom: Math.max(...symbols.map((item) => item.y + item.h)),
+    }
+    const include = ({ x, y, w, h }: RouteRect) => {
+      box.left = Math.min(box.left, x)
+      box.top = Math.min(box.top, y)
+      box.right = Math.max(box.right, x + w)
+      box.bottom = Math.max(box.bottom, y + h)
+    }
+    for (const symbol of symbols) {
+      const caption = layoutOuterNodeCaption(symbol, interfaceNamePlacements.get(symbol.element.id))
+      if (caption) include(caption.bounds)
     }
     for (const { rect } of libraryTraceTargets) {
       box.right = Math.max(box.right, rect.x + rect.w)
@@ -4004,16 +4007,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         box.bottom = Math.max(box.bottom, point.y)
       }
     }
-    for (const { id, route, width, height } of edgeLabels) {
+    for (const { id, edgeId, route, width, height } of edgeLabels) {
       const point = labelPositions.get(id)
-      if (!point || renderedRoutes.get(id) !== route) continue
-      box.left = Math.min(box.left, point.x - width / 2)
-      box.top = Math.min(box.top, point.y - height / 2)
-      box.right = Math.max(box.right, point.x + width / 2)
-      box.bottom = Math.max(box.bottom, point.y + height / 2)
+      if (!point || renderedRoutes.get(edgeId ?? id) !== route) continue
+      include({ x: point.x - width / 2, y: point.y - height / 2, w: width, h: height })
     }
     return box
-  }, [positions, notationInstances, fitPackageSymbol, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets])
+  }, [positions, notationInstances, fitSymbol, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets, interfaceNamePlacements])
 
   /**
    * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
@@ -4026,17 +4026,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return null
     }
     const margin = FRAME_MARGIN
-    const headerH = FRAME_HEADER_H
     const notch = FRAME_NOTCH
     const box = contentBox ?? {
-      left: margin * 2, top: margin * 2 + headerH,
+      left: margin * 2, top: margin * 2 + FRAME_HEADER_H,
       right: Math.max(margin * 2 + 160, canvas.width - margin * 2),
-      bottom: Math.max(margin * 2 + headerH + 80, canvas.height - margin * 2),
+      bottom: Math.max(margin * 2 + FRAME_HEADER_H + 80, canvas.height - margin * 2),
     }
     const x = Math.round(box.left - margin)
-    const y = Math.round(box.top - margin - headerH)
     const w = Math.round(box.right - box.left + margin * 2)
-    const h = Math.round(box.bottom - box.top + margin * 2 + headerH)
     const kindColor = colorOr(frameStyle, 'frameKindColor', FRAME_KIND_COLORS[activeDiagramKind] ?? '#1890ff')
     const border = colorOr(frameStyle, 'frameBorder', '#1c2430')
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1)
@@ -4065,12 +4062,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const name = frameStyle.frameTitle?.trim()
       ? frameStyle.frameTitle
       : templated || defaultTitle
-    const headerW = Math.round(Math.max(
-      160,
-      estimateTextWidth(kindLine, kindSize) + 24 + notch,
-      estimateTextWidth(name, nameSize) + 24 + notch,
-    ))
-    return { x, y, w: Math.max(w, headerW), h, headerH, headerW, notch, kindColor, kindLine, name, border, borderW, titleColor, kindSize, nameSize }
+    const labelWidth = Math.max(240, Math.min(720, w - 24 - notch))
+    const kindCaption = layoutLabel(kindLine, labelWidth, kindSize)
+    const caption = layoutLabel(name, labelWidth, nameSize)
+    const headerH = Math.max(FRAME_HEADER_H, kindCaption.height + caption.height + 12)
+    const headerW = Math.ceil(Math.max(160, kindCaption.width + 24 + notch, caption.width + 24 + notch))
+    const y = Math.round(box.top - margin - headerH)
+    const h = Math.round(box.bottom - box.top + margin * 2 + headerH)
+    return { x, y, w: Math.max(w, headerW), h, headerH, headerW, notch, kindColor, kindCaption, caption, name, border, borderW, titleColor, kindSize, nameSize }
   }, [frameEnabled, activeDiagramObj, activeDiagramKind, activeSpec, contentBox, canvas.width, canvas.height, frameStyle, model.elements, locale, seqLayout, customization])
 
   const drawingBounds: FrameBox | null = useMemo(() => diagramFrame ? {
@@ -4187,15 +4186,21 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         const ids = new Set(elements.map((item) => item.id))
         const relationships = snapshot.relationships.filter((item) => diagramShowsRelationship(diagram.id, item.id)
           && ids.has(item.sourceId) && ids.has(item.targetId))
-        const sizeOf = (elementId: string) => {
+        const layoutContext = { ...symbolTextContext, elementById: elementsById,
+          swimlaneLayout: swimlane?.layout ?? swimlaneLayoutOf(diagram.style) }
+        const rawSizeOf = (elementId: string) => {
           const glyph = controlSizeOf(elementsById.get(elementId)?.type ?? '')
           if (glyph) return glyph
           const notation = notationBy.get(`${diagram.id}|${elementId}`)
-          const size = { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+          return { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+        }
+        const sizeOf = (elementId: string) => {
+          const size = rawSizeOf(elementId)
           const element = elementsById.get(elementId)
-          if (diagram.kind !== 'pkg' || !element) return size
+          if (!element) return size
+          const notation = notationBy.get(`${diagram.id}|${elementId}`)
           const style = { ...projectStyles.nodes[elementId], ...nodeNotationStyle(element.type, notation?.style ?? {}) }
-          return fitPackageMembers(diagram.kind, { x: 0, y: 0, ...size, element, style }, childrenByOwner, elementsById)
+          return fitDiagramText(diagram.kind, { x: 0, y: 0, ...size, element, style }, layoutContext)
         }
         const originalInput: LayoutInput = {
           diagramKind: diagram.kind,
@@ -4215,7 +4220,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         const stacks = fieldStacks(diagram.kind, elements.flatMap((element) => {
           const notation = notationBy.get(`${diagram.id}|${element.id}`)
           return notation && !shapeVariantOf(element.type, notation.style)
-            ? [{ element, x: notation.x, y: notation.y, ...sizeOf(element.id) }] : []
+            ? [{ element, x: notation.x, y: notation.y, ...rawSizeOf(element.id) }] : []
         }))
         const originals = new Map(elements.flatMap(element => {
           const notation = notationBy.get(diagram.id + "|" + element.id)
@@ -4312,9 +4317,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             return { element, x: placement.x, y: placement.y, w: placement.w ?? size.w, h: placement.h ?? size.h,
               style: notationBy.get(`${diagram.id}|${element.id}`)?.style ?? {} }
           })
-          const compact = compactBddFields(rawPositions, fieldStacks(diagram.kind, rawPositions))
-          const positions = diagram.kind === 'pkg'
-            ? layoutPackageMembers(diagram.kind, styledPositions(compact), childrenByOwner, elementsById) : compact
+          const styled = styledPositions(rawPositions)
+          const compact = compactBddFields(styled, fieldStacks(diagram.kind, styled), layoutContext)
+          const positions = layoutDiagramText(diagram.kind, compact, layoutContext, styled)
           const nodes = diagramRoutingNodes(diagram.kind, positions)
           const byId = new Map(nodes.map((node) => [node.id, node]))
           const visible = relationships.filter(relation => !isLaneMembershipRelation(relation.type, diagram.kind))
@@ -6573,13 +6578,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       const moved = seqDrag.moved || Math.abs(event.clientY - seqDrag.startY) > 4
       const point = toSvgPoint(event.clientX, event.clientY)
       const rows = seqLayout?.messages ?? []
-      let targetIndex = rows.findIndex((message) => Math.abs(message.y - point.y) <= SEQ_ROW_PITCH / 2)
-      if (targetIndex < 0 && rows.length > 0) {
-        targetIndex = point.y < rows[0].y ? 0 : rows.length - 1
-      }
-      if (targetIndex < 0) {
-        targetIndex = seqDrag.fromIndex
-      }
+      const targetIndex = rows.reduce((nearest, row, index) =>
+        Math.abs(row.y - point.y) < Math.abs(rows[nearest].y - point.y) ? index : nearest, rows.length ? 0 : seqDrag.fromIndex)
       if (moved !== seqDrag.moved || targetIndex !== seqDrag.targetIndex) {
         setSeqDrag({ ...seqDrag, moved, targetIndex })
       }
@@ -7966,8 +7966,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const lineWidth = numberValue(lineStyle, 'lineWidth', style.width ?? 1)
     const lineDash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : style.dashed ? '5 4' : undefined
     const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
-    const labelText = wrapLabel(relationshipCaption(relation.type, relation.name, activeDiagramKind), 164, labelSize, 1)[0]
-    const labelWidth = textWidth(labelText, labelSize) + 10
+    const labelText = relationshipCaption(relation.type, relation.name, activeDiagramKind)
+    const label = layoutRelationshipLabel(labelText, labelSize)
     const arrow = arrowGeometry(prevPoint.x, prevPoint.y, tEdge.x, tEdge.y)
     const center = routeMidpoint(route)
     const mid = labelPosition ?? { x: center.x + numberValue(lineStyle, 'labelOffsetX', 0), y: center.y + numberValue(lineStyle, 'labelOffsetY', 0) }
@@ -8032,22 +8032,25 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         {arrowStyle === 'open' && (
           <polyline points={`${arrow.v1} ${tEdge.x},${tEdge.y} ${arrow.v2}`} fill="none" stroke={lineColor} strokeWidth={lineWidth} />
         )}
-        <AssociationEndLabels ends={ends} path={path} fontSize={labelSize} color={lineColor} paper={CANVAS_PAPER} />
+        <AssociationEndLabels ends={ends} path={path} fontSize={labelSize} color={lineColor} paper={CANVAS_PAPER}
+          positionOf={end => baseRoutes.routes.get(relation.id) === route
+            ? labelPositions.get(associationLabelKey(relation.id, end)) : undefined} />
         {labelText && (
           <g>
+            <EdgeTextLeader route={path} color={lineColor}
+              box={{ x: midX - label.width / 2, y: midY - label.height / 2, w: label.width, h: label.height }} />
             <rect
-              x={midX - labelWidth / 2}
-              y={midY - (labelSize + 4.5) / 2}
-              width={labelWidth}
-              height={labelSize + 4.5}
+              x={midX - label.width / 2}
+              y={midY - label.height / 2}
+              width={label.width}
+              height={label.height}
               rx={3}
               fill={CANVAS_PAPER}
               opacity={0.92}
             />
-            <text x={midX} y={midY + labelSize / 3} textAnchor="middle" className="edge-label"
-              style={{ fill: lineColor, fontSize: labelSize }}>
-              {labelText}
-            </text>
+            <SvgTextLines lines={label.lines} step={label.step} x={midX} y={midY - (label.height - label.step) / 2 + 3}
+              textAnchor="middle" dominantBaseline="central" className="edge-label"
+              style={{ fill: lineColor, fontSize: labelSize }} />
           </g>
         )}
         <polyline
@@ -8149,7 +8152,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ))}
       </g>
     )
-  }, [activeDiagramId, activeDiagramKind, canEdit, canEditCanvas, locale, relationLabel, relationTool, zoom, projectStyles])
+  }, [activeDiagramId, activeDiagramKind, canEdit, canEditCanvas, locale, relationLabel, relationTool, zoom, projectStyles, baseRoutes.routes, labelPositions])
 
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
@@ -8160,7 +8163,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     // 序列消息与通用连线共用同一份「按图的连线样式」。
     const lineStyle = { ...projectStyles.edges[message.relation.id], ...relationStyleOf(message.relation, activeDiagramId) }
     const lineColor = colorOr(lineStyle, 'lineColor', notation.color)
-    const labelSize = numberValue(lineStyle, 'labelFontSize', 10.5)
     const strokeWidth = isSelected ? 2.2 : numberValue(lineStyle, 'lineWidth', 1.4)
     const dash = lineStyle.lineDash ? dashArray(lineStyle, 'lineDash') : notation.dashed ? (notation.dash || '6 4') : undefined
     const { startX, endX, rowY, endY, selfY, path } = sequenceMessageGeometry(message)
@@ -8169,21 +8171,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       ? arrowGeometry(startX + SEQ_SELF_BUMP, selfY, startX, selfY)
       : arrowGeometry(startX, rowY, endX, endY)
     const name = message.label.trim()
-    const stereotype = notation.stereotype ? `«${notation.stereotype}»` : ''
-    const lines: { text: string; baseline: number; color: string }[] = []
-    if (stereotype) {
-      lines.push({ text: stereotype, baseline: rowY - 22, color: lineColor })
-    }
-    if (name) {
-      // 前缀时间轴序号：读图的人据此确认「谁先谁后」，与拖动改顺序直接对应。
-      lines.push({ text: `${message.seqNo}: ${name}`, baseline: rowY - 8, color: 'var(--canvas-ink)' })
-    }
-    // 自消息往右折出，标签起笔在折线右侧；横向消息标签居中对齐到箭头中点。
-    const anchorStart = message.self
-    const labelX = anchorStart ? startX + SEQ_SELF_BUMP + 8 : (startX + endX) / 2
-    const boxWidth = Math.max(0, ...lines.map((line) => line.text.length * labelSize * 0.61)) + 10
-    const boxX = anchorStart ? labelX - 4 : labelX - boxWidth / 2
-    const boxY = (lines[0]?.baseline ?? rowY) - 12
+    const caption = message.caption
     const sourceName = seqLifelineById.get(message.relation.sourceId)?.element.name ?? ''
     const targetName = seqLifelineById.get(message.relation.targetId)?.element.name ?? ''
     const messageTip = (
@@ -8274,21 +8262,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             strokeWidth={strokeWidth}
           />
         )}
-        {lines.length > 0 && (
-          <g transform={`translate(${numberValue(lineStyle, 'labelOffsetX', 0)} ${numberValue(lineStyle, 'labelOffsetY', 0)})`}>
-            <rect className="seq-label" x={boxX} y={boxY} width={boxWidth} height={lines.length * (labelSize + 3) + 3} rx={3} fill={CANVAS_PAPER} opacity={0.92} />
-            {lines.map((line) => (
-              <text
-                key={line.text}
-                x={labelX}
-                y={line.baseline}
-                textAnchor={anchorStart ? 'start' : 'middle'}
-                className="edge-label"
-                style={{ fill: line.color, fontSize: labelSize }}
-              >
-                {line.text}
-              </text>
-            ))}
+        {caption && (
+          <g>
+            <rect className="seq-label" x={caption.x} y={caption.y} width={caption.w} height={caption.h}
+              rx={3} fill={CANVAS_PAPER} opacity={0.92} />
+            <SvgTextLines lines={caption.lines} step={caption.step} x={caption.textX} y={caption.y + 3 + caption.step / 2}
+              textAnchor={message.self ? 'start' : 'middle'} dominantBaseline="central"
+              className="edge-label" style={{ fill: 'var(--canvas-ink)', fontSize: caption.fontSize }} />
           </g>
         )}
         {message.self ? (
@@ -8374,10 +8354,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1.2)
     const labelFill = colorOr(frameStyle, 'frameKindColor', 'var(--canvas-label-bg)')
     const labelColor = colorOr(frameStyle, 'frameText', 'var(--canvas-ink)')
-    const labelSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12))
-    const title = frameStyle.frameTitle?.trim() ? frameStyle.frameTitle : `sd ${frame.label}`
-    const tabHeight = 22 + Math.max(0, labelSize - 12)
-    const tabWidth = Math.max(84, estimateTextWidth(title, labelSize) + 34)
+    const { title, titleSize, tabHeight } = frame
+    const tabWidth = Math.max(84, title.width + 34)
     const focused = selectionSet.has(frame.element.id)
     return (
       <g key="seq-frame" className="seq-frame" data-canvas-selected={focused || undefined} pointerEvents="none">
@@ -8401,12 +8379,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           data-element-id={frame.element.id}
           onPointerDown={(event) => pickSequenceShape(event, frame.element.id)}
         />
-        <text
-          x={frame.x + 9}
-          y={frame.y + 16 + Math.max(0, labelSize - 12) / 2}
+        <SvgTextLines lines={title.lines} step={title.step}
+          x={frame.x + 9} y={frame.y + (tabHeight - title.height + title.step) / 2} dominantBaseline="central"
           className="seq-frame-label"
-          style={{ fill: labelColor, fontSize: `${labelSize}px` }}
-        >{title}</text>
+          style={{ fill: labelColor, fontSize: titleSize }} />
       </g>
     )
   }
@@ -8419,10 +8395,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const renderSeqFragment = (fragment: SeqFragment): ReactNode => {
     const focused = selectionSet.has(fragment.element.id)
     const stroke = focused ? '#1890ff' : '#8a97a8'
-    const firstGuard = fragment.guards[0]?.trim()
-    const label = `${fragment.operator}${firstGuard ? ` [${firstGuard}]` : ''}`
-    const tabWidth = Math.max(58, label.length * 8 + 24)
-    const tabHeight = 19
+    const { title } = fragment
+    const tabWidth = Math.max(58, title.width + 24)
+    const tabHeight = title.height + 6
     return (
       <g key={`seq-fragment-${fragment.element.id}`} className="seq-fragment" data-canvas-selected={focused || undefined} pointerEvents="none">
         <rect
@@ -8447,11 +8422,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               strokeDasharray="5 4"
               opacity={0.8}
             />
-            {fragment.guards[index + 1]?.trim() && (
-              <text x={fragment.x + 10} y={y + 14} className="seq-fragment-guard">
-                {`[${fragment.guards[index + 1].trim()}]`}
-              </text>
-            )}
+            <SvgTextLines lines={fragment.guardLabels[index].lines} step={fragment.guardLabels[index].step}
+              x={fragment.x + 10} y={y + 4 + fragment.guardLabels[index].step / 2}
+              dominantBaseline="central" className="seq-fragment-guard" />
           </g>
         ))}
         <path
@@ -8464,7 +8437,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           data-element-id={fragment.element.id}
           onPointerDown={(event) => pickSequenceShape(event, fragment.element.id)}
         />
-        <text x={fragment.x + 8} y={fragment.y + 13} className="seq-fragment-label">{label}</text>
+        <SvgTextLines lines={title.lines} step={title.step}
+          x={fragment.x + 8} y={fragment.y + 3 + title.step / 2}
+          dominantBaseline="central" className="seq-fragment-label" />
       </g>
     )
   }
@@ -10686,24 +10661,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                     say('已选中图框，可在「样式」页签调整')
                   }}
                 />
-                <text
+                <SvgTextLines lines={diagramFrame.kindCaption.lines} step={diagramFrame.kindCaption.step}
                   x={diagramFrame.x + 12}
-                  y={diagramFrame.y + 16}
+                  y={diagramFrame.y + 6 + diagramFrame.kindCaption.step / 2}
+                  dominantBaseline="central"
                   fontSize={diagramFrame.kindSize}
                   fontWeight={700}
                   fill={diagramFrame.kindColor}
-                >
-                  {diagramFrame.kindLine}
-                </text>
-                <text
+                />
+                <SvgTextLines lines={diagramFrame.caption.lines} step={diagramFrame.caption.step}
                   x={diagramFrame.x + 12}
-                  y={diagramFrame.y + 32}
+                  y={diagramFrame.y + 6 + diagramFrame.kindCaption.height + diagramFrame.caption.step / 2}
+                  dominantBaseline="central"
                   fontSize={diagramFrame.nameSize}
                   fontWeight={700}
                   fill={diagramFrame.titleColor}
-                >
-                  {diagramFrame.name}
-                </text>
+                />
               </g>
             ) : null}
             {portLinks.map((link) => {
@@ -10734,7 +10707,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 label={pick('引用图形', 'Reference symbol') + ' · ' + position.element.name}
                 resizeLabel={pick('调整引用图形尺寸', 'Resize reference symbol')}
                 canMove={canEditCanvas && !busy && position.style.positionLocked !== 'on'}
-                bounds={canvas} toPoint={toSvgPoint} layout={fitPackageSymbol} onSelect={() => selectInstance(id, position.element.id)}
+                bounds={canvas} toPoint={toSvgPoint} layout={fitSymbol} onSelect={() => selectInstance(id, position.element.id)}
                 onCommit={({ x, y, w, h }) => void saveCanvasMove('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h }, {})}
                 render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, sharedStyles: projectStyles.nodes },
                   interfaceNamePlacements.get(shape.element.id) ?? 'below', { selected })} />)}

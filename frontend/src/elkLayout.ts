@@ -2,7 +2,7 @@ import Elk, { type ElkNode } from 'elkjs/lib/elk-api'
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker'
 import { ROUTE_SHAPE_CLEARANCE } from './edgeRouting'
 import { compareLayoutNames, diagramLayoutEdges, isBehaviorLayout, isLayoutEntry, type LayoutInput, type Placement } from './layout'
-import { isRequirementHierarchyRelation, relationshipCaption, shapeOf, simplifyRoute, textWidth, wrapLabel, type RoutePoint } from './notation'
+import { isRequirementHierarchyRelation, layoutRelationshipLabel, relationshipCaption, shapeOf, simplifyRoute, type RoutePoint } from './notation'
 
 interface LayeredResult {
   placements: Placement[]
@@ -55,14 +55,14 @@ export function createLayeredLayout() {
         .sort((a, b) => (a.relation?.id ?? a.to).localeCompare(b.relation?.id ?? b.to))
         .map(({ from, to, type, tier, relation }) => {
           if (relation && from !== relation.sourceId) reversed.add(relation.id)
-          const label = relation ? wrapLabel(relationshipCaption(relation.type, relation.name, kind), 164, 10.5, 1)[0] : ''
+          const label = relation ? relationshipCaption(relation.type, relation.name, kind) : ''
           const priority = type === 'containment' ? 8 : ['controlflow', 'transition'].includes(type) ? 6 : tier
           return {
             id: relation ? `edge:${relation.id}` : `owner:${to}`,
             sources: [`node:${from}`],
             targets: [`node:${to}`],
             ...(semanticSpacing ? { layoutOptions: { 'elk.layered.priority.direction': String(priority) } } : {}),
-            ...(label && relation ? { labels: [{ id: `label:${relation.id}`, text: label, width: textWidth(label, 10.5) + 12, height: 17 }] } : {}),
+            ...(label && relation ? { labels: [{ id: `label:${relation.id}`, text: label, ...layoutRelationshipLabel(label, 10.5) }] } : {}),
           }
         })
       const graph: ElkNode = {
