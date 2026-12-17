@@ -107,7 +107,7 @@ import { saveCommandDraft } from './commandDrafts'
 import type { QueryCatalog, QueryResult } from './engineering'
 import { RequirementImportPanel } from './RequirementImportPanel'
 import { LibraryTraceOverlay, layoutLibraryTraceTargets } from './LibraryTraceOverlay'
-import { readObjectLink, requestId } from './projectWorkflow'
+import { readObjectLink, replaceProjectUrl, requestId } from './projectWorkflow'
 import type { LibraryElementTrace, ObjectLink, ObjectTarget, ProjectOverview } from './projectWorkflow'
 import './projectWorkflow.css'
 import TaggedValuesEditor from './TaggedValuesEditor'
@@ -1213,7 +1213,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const [openSpaces, setOpenSpaces] = useState<Set<string>>(() => new Set(['personal', 'team']))
   const [activeProjectId, setActiveProjectId] = useState(() => getProjectId())
   const customization = projectCustomization?.project === activeProjectId ? projectCustomization.value : null
-  const [pendingObjectLink, setPendingObjectLink] = useState<ObjectLink | null>(() => readObjectLink() ?? null)
+  const [pendingObjectLink, setPendingObjectLink] = useState<ObjectLink | null>(() => {
+    const link = readObjectLink()
+    // 仅有 project 时恢复本项目的标签页，不弹出对象评审面板。
+    return link?.target || link?.baseline ? link : null
+  })
   const [exchangeOpen, setExchangeOpen] = useState(false)
   const [projectPanel, setProjectPanel] = useState<{ section: ProjectSection; link?: ObjectLink } | null>(null)
   const [requirementImportOpen, setRequirementImportOpen] = useState(false)
@@ -1412,8 +1416,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [])
   const closeSearch = useCallback(() => setSearchOpen(false), [])
 
-  // 所有 /api 请求都带当前项目头；在渲染期同步，避免切换项目时首帧请求串到旧项目。
-  setProjectId(activeProjectId)
+  // 首次通过分享链接进入时也记住该项目，保留链接中的对象或基线。
+  useLayoutEffect(() => { setProjectId(activeProjectId) }, [activeProjectId])
+
+  const activateProject = useCallback((id: string) => {
+    // refresh 可能在本次事件内发起请求，必须先同步项目头。
+    setProjectId(id)
+    replaceProjectUrl(id)
+    setActiveProjectId(id)
+    setPendingObjectLink(null)
+  }, [])
 
   const svgRef = useRef<SVGSVGElement | null>(null)
   const measureViewport = useCallback(() => {
@@ -1506,15 +1518,14 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setProjectOverview(null)
           setProjectPanel(null)
           setRequirementImportOpen(false)
-          setPendingObjectLink(null)
           if (!nextWorkspace.currentProjectId) {
+            setPendingObjectLink(null)
             setProjectHealth(null)
             setConnectionError(null)
             say('暂无可访问的项目，请联系项目负责人添加成员')
             return true
           }
-          setProjectId(nextWorkspace.currentProjectId)
-          setActiveProjectId(nextWorkspace.currentProjectId)
+          activateProject(nextWorkspace.currentProjectId)
           say('原项目不可访问，已切换到有权限的项目')
           return false
         }
@@ -1556,7 +1567,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       say('连接失败：{error}', { error: detail })
       return false
     }
-  }, [receiveHealth])
+  }, [activateProject, receiveHealth])
 
   const refreshProjectOverview = useCallback(async () => {
     const project = getProjectId()
@@ -7174,11 +7185,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       say('当前编辑项目：{name}', { name: project.name })
       return
     }
-    setProjectId(project.id)
-    setActiveProjectId(project.id)
+    activateProject(project.id)
     setProjectPanel(null)
     setRequirementImportOpen(false)
-    setPendingObjectLink(null)
     setSelectedId(null)
     setSelectedDiagramId(null)
     setMenu(null)
@@ -7213,8 +7222,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       })
       setNewProjectDialog(false)
       setOpenSpaces((previous) => new Set(previous).add(created.spaceCode))
-      setProjectId(created.id)
-      setActiveProjectId(created.id)
+      activateProject(created.id)
       setProjectPickerOpen(false)
       setSpaceDrawerOpen(false)
       say('已创建并打开项目「{name}」', { name: created.name })
@@ -7246,8 +7254,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         .find((project) => project.id !== target.id)
       if (target.id === activeProjectId) {
         if (fallback) {
-          setProjectId(fallback.id)
-          setActiveProjectId(fallback.id)
+          activateProject(fallback.id)
           setSelectedId(null)
           setSelectedDiagramId(null)
           setSelectedRelationId(null)

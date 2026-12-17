@@ -178,6 +178,14 @@ export function readObjectLink(): ObjectLink | undefined {
     target: id && (type === 'element' || type === 'diagram' || type === 'relationship') ? { id, type } : undefined }
 }
 
+/** 切换项目时只替换当前历史记录，保留部署路径、其他查询参数和锚点。 */
+export function replaceProjectUrl(project: string) {
+  const url = new URL(window.location.href)
+  url.searchParams.set('project', project)
+  for (const key of ['kind', 'object', 'baseline']) url.searchParams.delete(key)
+  window.history.replaceState(window.history.state, '', url)
+}
+
 export function projectLink(project: string, target?: ObjectTarget, baseline?: string): string {
   const url = new URL(window.location.pathname, window.location.origin)
   url.searchParams.set('project', project)

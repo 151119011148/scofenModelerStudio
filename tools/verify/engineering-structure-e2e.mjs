@@ -92,7 +92,8 @@ try {
   check('Smart creation honors the selected classifier context', (await api('model')).elements.find(e => e.name === '智能创建操作').ownerId === 'class-a')
 
   await click('画布、编号与默认值')
-  assert(await waitFor(page, '!!document.querySelector(\'[aria-label="显示网格"]\') && !document.querySelector(\'[aria-label="显示网格"]\').disabled'))
+  // The enclosing fieldset stays disabled until the project settings have loaded.
+  assert(await waitFor(page, '!!document.querySelector(\'[aria-label="显示网格"]:enabled\')'))
   await run(() => document.querySelector('[aria-label="显示网格"]').click())
   await fill('[aria-label="gridSize"]', '25'); await click('保存画布选项')
   for(let i=0;i<80&&(await api('project/engineering/authoring')).options.gridSize!==25;i++)await sleep(100)
