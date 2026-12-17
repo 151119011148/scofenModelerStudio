@@ -5,7 +5,7 @@ import type { CanvasPosition } from './diagramGeometry'
 type Point = { x: number; y: number }
 type Gesture = { pointerId: number; start: Point; original: CanvasPosition; resize: boolean }
 
-export function DiagramNotationInstance({ id, position, label, resizeLabel, selected, canMove, bounds, toPoint, onSelect, onCommit, render }: {
+export function DiagramNotationInstance({ id, position, label, resizeLabel, selected, canMove, bounds, toPoint, onSelect, onCommit, layout, render }: {
   id: string
   position: CanvasPosition
   label: string
@@ -16,11 +16,13 @@ export function DiagramNotationInstance({ id, position, label, resizeLabel, sele
   toPoint: (clientX: number, clientY: number) => Point
   onSelect: () => void
   onCommit: (position: CanvasPosition) => void
+  layout?: (position: CanvasPosition) => CanvasPosition
   render: (position: CanvasPosition, selected: boolean) => ReactNode
 }) {
   const [preview, setPreview] = useState<CanvasPosition | null>(null)
   const gesture = useRef<Gesture | null>(null)
-  const shape = preview ?? position
+  const raw = preview ?? position
+  const shape = layout?.(raw) ?? raw
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)))
   const dragTo = (event: PointerEvent<SVGGElement>, { start, original, resize }: Gesture): CanvasPosition => {
     const point = toPoint(event.clientX, event.clientY)
@@ -55,7 +57,7 @@ export function DiagramNotationInstance({ id, position, label, resizeLabel, sele
       onSelect()
       if (!canMove) return
       const resize = event.target instanceof Element && event.target.hasAttribute('data-instance-resize')
-      gesture.current = { pointerId: event.pointerId, start: toPoint(event.clientX, event.clientY), original: position, resize }
+      gesture.current = { pointerId: event.pointerId, start: toPoint(event.clientX, event.clientY), original: resize && shape.packageMembers ? shape : position, resize }
       event.currentTarget.setPointerCapture(event.pointerId)
     }}
     onPointerMove={event => {

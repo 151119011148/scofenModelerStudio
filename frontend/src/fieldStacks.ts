@@ -109,6 +109,17 @@ export function blockMemberRows(
     .map(member => ({ id: member.id, text: bddFieldText(member, elements, childrenByOwner) }))
 }
 
+export function packageMemberRows(
+  owner: ModelElement,
+  childrenByOwner: ReadonlyMap<string, ModelElement[]>,
+  elements: ReadonlyMap<string, ModelElement>,
+  mode?: string,
+): { id: string; text: string }[] {
+  return ownedMembers(owner, ['packagedElement'], childrenByOwner, elements)
+    .filter(member => compartmentAllows(mode, member.type))
+    .map(member => ({ id: member.id, text: member.name }))
+}
+
 export function blockMemberSize(
   name: string, rows: readonly { text: string }[], style: StyleMap,
 ): { w: number; h: number } {

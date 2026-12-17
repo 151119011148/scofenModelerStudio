@@ -5,12 +5,14 @@ import type { DiagramEdge, RoutingNode } from './edgeRouting'
 import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { METRICS } from './shapeStyle'
+import type { PackageMemberLayout } from './packageMembers'
 
 export type CanvasPosition = RouteRect & {
   element: ModelElement
   style: StyleMap
   compartments?: { headerHeight: number; sections: { label: string; top: number; height: number }[] }
   compartmentRow?: { ownerId: string; fontSize: number }
+  packageMembers?: PackageMemberLayout
 }
 const INTERFACE_NAME_CORNERS = ['lowerRight', 'upperRight', 'lowerLeft', 'upperLeft'] as const
 type InterfaceNameCorner = (typeof INTERFACE_NAME_CORNERS)[number]

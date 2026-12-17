@@ -121,6 +121,7 @@ import { GanttView, isScheduleDiagram } from './GanttView'
 import { palettePatch, scheduleRows } from './ganttSchedule'
 import { DiagramNotationInstance } from './DiagramNotationInstance'
 import { DiagramBrowser } from './DiagramBrowser'
+import { fitPackageMembers, layoutPackageMembers } from './packageMembers'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
   diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
@@ -3827,9 +3828,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const styledBasePositions = useMemo(() => styledPositions(baseNotationPositions), [styledPositions, baseNotationPositions])
   const notationInstances = useMemo(() => diagramNotationInstances(visibleElements, model.notations, activeDiagramId),
     [visibleElements, model.notations, activeDiagramId])
+  const fitPackageSymbol = useCallback((position: CanvasPosition) => activeDiagramKind === 'pkg'
+    ? fitPackageMembers(activeDiagramKind, styledPositions([position])[0], childrenByOwner, elementById) : position,
+  [activeDiagramKind, styledPositions, childrenByOwner, elementById])
+  const layoutPackages = useCallback((values: CanvasPosition[]) =>
+    layoutPackageMembers(activeDiagramKind, values, childrenByOwner, elementById),
+  [activeDiagramKind, childrenByOwner, elementById])
   const fieldGroups = useMemo(() => fieldStacks(activeDiagramKind, styledBasePositions.filter(position =>
     !shapeVariantOf(position.element.type, position.style))), [activeDiagramKind, styledBasePositions])
-  const basePositions = useMemo(() => compactBddFields(styledBasePositions, fieldGroups), [styledBasePositions, fieldGroups])
+  const basePositions = useMemo(() => layoutPackages(compactBddFields(styledBasePositions, fieldGroups)),
+    [styledBasePositions, fieldGroups, layoutPackages])
   const diagramFrozen = activeDiagramObj?.style?.frozen === 'on'
   const canEditCanvas = canEdit && !diagramFrozen
   const positionLocked = useMemo(() => {
@@ -3904,8 +3912,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         ? position : { ...position, x, y, w, h }
     })
   }, [baseNotationPositions, moving, resizing, nudge, nudged, pendingGeometry.positions, canvas.maxX, canvas.maxY])
-  const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions : compactBddFields(styledPositions(notationPositions), fieldGroups),
-    [notationPositions, baseNotationPositions, basePositions, fieldGroups, styledPositions])
+  const positions = useMemo(() => notationPositions === baseNotationPositions ? basePositions
+    : layoutPackages(compactBddFields(styledPositions(notationPositions), fieldGroups)),
+    [notationPositions, baseNotationPositions, basePositions, fieldGroups, styledPositions, layoutPackages])
 
   const currentDiagramRelationships = useMemo(() => model.relationships.filter(relation =>
     diagramShowsRelationship(activeDiagramId, relation.id)),
@@ -4004,7 +4013,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
   const contentBox = useMemo(() => {
-    const symbols = [...positions, ...notationInstances.map(item => item.position)]
+    const symbols = [...positions, ...notationInstances.map(item => fitPackageSymbol(item.position))]
     if (!seqLayout && symbols.length === 0) {
       return null
     }
@@ -4035,7 +4044,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       box.bottom = Math.max(box.bottom, point.y + height / 2)
     }
     return box
-  }, [positions, notationInstances, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets])
+  }, [positions, notationInstances, fitPackageSymbol, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets])
 
   /**
    * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
@@ -4213,7 +4222,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           const glyph = controlSizeOf(elementsById.get(elementId)?.type ?? '')
           if (glyph) return glyph
           const notation = notationBy.get(`${diagram.id}|${elementId}`)
-          return { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+          const size = { w: notation?.width ?? nodeSize.width, h: notation?.height ?? nodeSize.height }
+          const element = elementsById.get(elementId)
+          if (diagram.kind !== 'pkg' || !element) return size
+          const style = { ...projectStyles.nodes[elementId], ...nodeNotationStyle(element.type, notation?.style ?? {}) }
+          return fitPackageMembers(diagram.kind, { x: 0, y: 0, ...size, element, style }, childrenByOwner, elementsById)
         }
         const originalInput: LayoutInput = {
           diagramKind: diagram.kind,
@@ -4330,7 +4343,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             return { element, x: placement.x, y: placement.y, w: placement.w ?? size.w, h: placement.h ?? size.h,
               style: notationBy.get(`${diagram.id}|${element.id}`)?.style ?? {} }
           })
-          const positions = compactBddFields(rawPositions, fieldStacks(diagram.kind, rawPositions))
+          const compact = compactBddFields(rawPositions, fieldStacks(diagram.kind, rawPositions))
+          const positions = diagram.kind === 'pkg'
+            ? layoutPackageMembers(diagram.kind, styledPositions(compact), childrenByOwner, elementsById) : compact
           const nodes = diagramRoutingNodes(diagram.kind, positions)
           const byId = new Map(nodes.map((node) => [node.id, node]))
           const visible = relationships.filter(relation => !isLaneMembershipRelation(relation.type, diagram.kind))
@@ -6265,15 +6280,19 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     }
     gestureRoutes.current = baseRoutes
+    const notationOrigin = activeDiagramKind === 'pkg'
+      ? notationPositions.find(item => item.element.id === element.id) : undefined
+    const originX = notationOrigin?.x ?? x
+    const originY = notationOrigin?.y ?? y
     setDrag({
       elementId: element.id,
       pointerId: event.pointerId,
-      originX: x,
-      originY: y,
+      originX,
+      originY,
       startX: point.x,
       startY: point.y,
-      x,
-      y,
+      x: originX,
+      y: originY,
       moved: false,
       group,
       alignment,
@@ -6479,8 +6498,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
 
   const startShapeResize = (event: ReactPointerEvent<SVGRectElement>, elementId: string, handle: ResizeHandle) => {
     if (event.button !== 0 || !event.isPrimary || !canEditCanvas || positionLocked.has(elementId) || !activeDiagramId || shapeResize || drag || nudge) return
-    const origin = notationPositions.find(position => position.element.id === elementId)
-    if (!origin) return
+    const notation = notationPositions.find(position => position.element.id === elementId)
+    if (!notation) return
+    const display = positionById.get(elementId)
+    const origin = display?.packageMembers ? { ...notation, h: display.h } : notation
     event.preventDefault()
     event.stopPropagation()
     gestureRoutes.current = baseRoutes
@@ -10579,7 +10600,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 label={pick('引用图形', 'Reference symbol') + ' · ' + position.element.name}
                 resizeLabel={pick('调整引用图形尺寸', 'Resize reference symbol')}
                 canMove={canEditCanvas && !busy && position.style.positionLocked !== 'on'}
-                bounds={canvas} toPoint={toSvgPoint} onSelect={() => selectInstance(id, position.element.id)}
+                bounds={canvas} toPoint={toSvgPoint} layout={fitPackageSymbol} onSelect={() => selectInstance(id, position.element.id)}
                 onCommit={({ x, y, w, h }) => void saveCanvasMove('MOVE_NOTATION_INSTANCE', { id, x, y, width: w, height: h }, {})}
                 render={(shape, selected) => renderDiagramNode(shape, { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, sharedStyles: projectStyles.nodes },
                   interfaceNamePlacements.get(shape.element.id) ?? 'below', { selected })} />)}

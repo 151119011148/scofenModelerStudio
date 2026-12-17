@@ -6,6 +6,8 @@ import {
 } from './diagramGeometry'
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
+import { fitPackageMembers, layoutPackageMembers } from './packageMembers'
+import { isExtensionId } from './extensionIds'
 import { SwimlaneGrid } from './SwimlaneGrid'
 import { swimlaneLayoutOf } from './swimlanes'
 import { fieldStacks } from './fieldStacks'
@@ -41,7 +43,7 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
     const elementById = new Map(elements.map(element => [element.id, element]))
     const childrenByOwner = new Map<string, ModelElement[]>()
     for (const element of elements) {
-      if (!element.ownerId) continue
+      if (!element.ownerId || (diagram?.kind === 'pkg' && isExtensionId(element.id))) continue
       const children = childrenByOwner.get(element.ownerId) ?? []
       children.push(element)
       childrenByOwner.set(element.ownerId, children)
@@ -49,10 +51,16 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
     const ids = new Set(diagram?.elementIds)
     const visible = elements.filter(element => ids.has(element.id))
     const rawPositions = diagramPositions(visible, snapshot?.notations ?? [], id, context.nodeSize)
-    const instances = diagramNotationInstances(visible, snapshot?.notations ?? [], id)
+    const kind = diagram?.kind ?? ''
+    const packageStyle = (position: CanvasPosition) => kind === 'pkg' && context.projectStyles?.nodes[position.element.id]
+      ? { ...position, style: { ...context.projectStyles.nodes[position.element.id], ...position.style } } : position
+    const instances = diagramNotationInstances(visible, snapshot?.notations ?? [], id).map(item => ({
+      ...item, position: fitPackageMembers(kind, packageStyle(item.position), childrenByOwner, elementById),
+    }))
     const stacks = fieldStacks(diagram?.kind ?? '', rawPositions.filter(position =>
       !shapeVariantOf(position.element.type, position.style)))
-    const positions = compactBddFields(rawPositions, stacks)
+    const positions = layoutPackageMembers(kind, compactBddFields(rawPositions, stacks).map(packageStyle),
+      childrenByOwner, elementById)
     const byId = new Map(positions.map(position => [position.element.id, position]))
     const sequence = diagram?.kind === 'seq'
       ? layoutSequence(positions, relationships, { elements, interactionId: diagram.ownerId }) : null
@@ -67,7 +75,7 @@ function buildScene(snapshot: ModelSnapshot | undefined, id: string, context: Di
 }
 
 function useScene(snapshot: ModelSnapshot | undefined, id: string, side: string, context: DiagramViewContext) {
-  const data = useMemo(() => buildScene(snapshot, id, context), [snapshot, id, context.nodeSize])
+  const data = useMemo(() => buildScene(snapshot, id, context), [snapshot, id, context.nodeSize, context.projectStyles])
   const { routes } = useDiagramRoutes(JSON.stringify([side, snapshot?.revision, id]), data.routing)
   return useMemo(() => ({ ...data, routes }), [data, routes])
 }

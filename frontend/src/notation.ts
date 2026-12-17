@@ -451,20 +451,20 @@ function attachMovedRun(point: RoutePoint, neighbor: RoutePoint, { rect, footpri
 }
 
 /** 估算文本像素宽：CJK 全角按字号计，拉丁/数字按 0.62 倍，供换行与截断使用。 */
-export function textWidth(text: string, fontSize: number): number {
+export function textWidth(text: string, fontSize: number, latinWidth = 0.62): number {
   let width = 0
   for (const ch of text) {
-    width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? fontSize : fontSize * 0.62
+    width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? fontSize : fontSize * latinWidth
   }
   return width
 }
 
 /** 把标签贪心折行到 maxWidth 内，最多 maxLines 行，超出末行加省略号，保证不溢出节点框。 */
-export function wrapLabel(text: string, maxWidth: number, fontSize: number, maxLines: number): string[] {
+export function wrapLabel(text: string, maxWidth: number, fontSize: number, maxLines: number, latinWidth = 0.62): string[] {
   const lines: string[] = []
   let current = ''
   for (const ch of text) {
-    if (current && textWidth(current + ch, fontSize) > maxWidth) {
+    if (current && textWidth(current + ch, fontSize, latinWidth) > maxWidth) {
       lines.push(current)
       current = ch
     } else {
@@ -476,7 +476,7 @@ export function wrapLabel(text: string, maxWidth: number, fontSize: number, maxL
   if (lines.length > maxLines) {
     const kept = lines.slice(0, maxLines)
     let last = kept[maxLines - 1]
-    while (last && textWidth(last + '…', fontSize) > maxWidth) last = last.slice(0, -1)
+    while (last && textWidth(last + '…', fontSize, latinWidth) > maxWidth) last = last.slice(0, -1)
     kept[maxLines - 1] = last + '…'
     return kept
   }

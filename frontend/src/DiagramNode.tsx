@@ -34,7 +34,7 @@ interface NodeInteraction {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 export function renderDiagramNode(
-  { element, x, y, w, h, style: localStyle, compartments, compartmentRow }: CanvasPosition,
+  { element, x, y, w, h, style: localStyle, compartments, compartmentRow, packageMembers }: CanvasPosition,
   { codeOf, typeInfo, seqLifelineById, childrenByOwner, elementById, paint, swimlaneLayout, sharedStyles }: NodeContext,
   interfaceNamePlacement: InterfaceNamePlacement,
   { selected, multiSelected, isLinkSource, pickingSequenceEndpoint, dragging, onDown, onMenu }: NodeInteraction = {},
@@ -125,7 +125,7 @@ export function renderDiagramNode(
   }
 
   // 包标签页：名字写进标签页（UML 规范），标签页高度跟着字号走。
-  const pkgTabH = Math.max(packageTabHeight(bh), fontSize + 8)
+  const pkgTabH = packageMembers?.tabHeight ?? Math.max(packageTabHeight(bh), fontSize + 8)
 
   let shapeSvg: ReactNode = null
   if (compartmentRow) {
@@ -319,7 +319,7 @@ export function renderDiagramNode(
   // 有隔间的形状：SysML 块（子元素）与包（成员）；枚举的字面量单独按隔间线排布。
   const members = shape === 'block' && !compartments && !shapeVariant
     ? blockMemberRows(element, childrenByOwner, elementById, style.compartments)
-    : shape === 'package' ? children.map(child => ({ id: child.id, text: child.name })) : []
+    : shape === 'package' && !packageMembers ? children.map(child => ({ id: child.id, text: child.name })) : []
   const showCompartment =
     !compartments && !compartmentRow && !shapeVariant && members.length > 0
   const memberDivider = Math.min(METRICS.dividerOffset, bh * 0.7)
@@ -491,6 +491,15 @@ export function renderDiagramNode(
         <text x={labelX} y={by + bh - 4} textAnchor={labelAnchor}
           className="node-name" style={{ ...nameTextStyle, fill: colorOr(style, 'fontColor', 'var(--canvas-ink)') }} fillOpacity={1}>{element.name}</text>
       )}
+      {packageMembers?.rows.map(({ id, lines, baseline }) => (
+        <text key={id} x={labelX} y={by + baseline} textAnchor={labelAnchor}
+          data-package-member={id} className="node-child" style={{ ...smallTextStyle, fontSize: packageMembers.fontSize }}
+          fillOpacity={1} xmlSpace="preserve">
+          {lines.map((line, index) => (
+            <tspan key={index} x={labelX} dy={index === 0 ? 0 : packageMembers.lineHeight}>{line}</tspan>
+          ))}
+        </text>
+      ))}
       {showCompartment && (
         <>
           <line x1={bx + 6} y1={by + memberDivider} x2={bx + bw - 6} y2={by + memberDivider} stroke={look.dividerColor} strokeWidth={1} />
