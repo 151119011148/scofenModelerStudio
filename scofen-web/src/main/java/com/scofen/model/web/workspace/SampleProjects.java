@@ -1,75 +1,47 @@
 package com.scofen.model.web.workspace;
 
-import com.scofen.model.core.CommandExecutor;
-import com.scofen.model.core.InMemoryModelRepository;
 import com.scofen.model.core.ProjectRoot;
-import com.scofen.model.core.ValidationEngine;
+import com.scofen.model.core.SnapshotCodec;
 import com.scofen.model.metamodel.Diagram;
 import com.scofen.model.metamodel.DiagramKind;
-import com.scofen.model.metamodel.ExtensionLibrary;
-import com.scofen.model.metamodel.ModelElement;
 import com.scofen.model.metamodel.ModelSnapshot;
 
-import java.util.HashSet;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Set;
+import java.util.zip.GZIPInputStream;
 
-/** 示例不是工作空间项目。预览和副本均来自隔离构建的同一版只读模型。 */
+/** 示例只读取随服务发布的固定快照，不访问原工程、用户目录或编辑历史。 */
 final class SampleProjects {
     record Example(String id, String name, String description, String language, List<DiagramKind> diagrams) {}
 
-    static final List<Example> CATALOG = List.of(
-            new Example("vehicle", "车载动力系统工程模型", "从整车控制器、电池和驱动电机出发，查看续航需求、验证用例与控制逻辑。",
-                    "SysML", List.of(DiagramKind.BDD, DiagramKind.REQ, DiagramKind.PKG, DiagramKind.IBD,
-                    DiagramKind.PAR, DiagramKind.UC, DiagramKind.ACT, DiagramKind.SEQ, DiagramKind.STM, DiagramKind.PROFILE)),
-            new Example("charging", "充电交互与鉴权", "沿着用户、充电桩和电池管理系统之间的消息，跟踪鉴权与充电会话。",
-                    "SysML", List.of(DiagramKind.SEQ, DiagramKind.UC, DiagramKind.ACT)),
-            new Example("orders", "订单服务架构", "从订单与订单项的关系，查看服务接口、组件依赖和服务器部署。",
-                    "UML", List.of(DiagramKind.CLASS, DiagramKind.COMPONENT, DiagramKind.DEPLOYMENT)));
-
-    private static final class Source {
-        static final ModelSnapshot MODEL = build();
-        private static ModelSnapshot build() {
-            var executor = new CommandExecutor(new InMemoryModelRepository(), new ValidationEngine(), patch -> {});
-            BuiltInModel.populate(executor);
-            BuiltInModel.arrangeExamples(executor);
-            return executor.snapshot();
+    record Template(Example info, ModelSnapshot model) {
+        ModelSnapshot copy(String name) {
+            var elements = model.elements().stream()
+                    .map(e -> ProjectRoot.ID.equals(e.id()) ? e.withName(name) : e)
+                    .toList();
+            return new ModelSnapshot(1, elements, model.relationships(), model.diagrams(), model.notations());
         }
     }
 
-    static ModelSnapshot instantiate(Example example, String name) {
-        var source = Source.MODEL;
-        List<Diagram> diagrams = example.diagrams().stream()
-                .map(kind -> source.diagrams().stream().filter(d -> d.kind() == kind).findFirst().orElseThrow())
-                .toList();
-        Set<String> diagramIds = new HashSet<>();
-        Set<String> ids = new HashSet<>(ExtensionLibrary.subtreeIds(source.elements()));
-        ids.add(ProjectRoot.ID);
-        for (Diagram diagram : diagrams) {
-            diagramIds.add(diagram.id());
-            ids.addAll(diagram.elementIds());
-            if (diagram.ownerId() != null) ids.add(diagram.ownerId());
+    static final List<Template> CATALOG = List.of(
+            load("saas", "从业务领域划分出发，查看身份与组织、商品与权益、交易与履约等领域的需求、用例、流程和接口设计。"),
+            load("civil615", "查看民机平台从客户端到应用服务、建模服务和数据层的技术架构。副本包含系统上下文、需求分解等 10 张空白模板图。"));
+
+    private static Template load(String id, String description) {
+        String path = "/examples/" + id + ".json.gz";
+        try (var resource = SampleProjects.class.getResourceAsStream(path)) {
+            if (resource == null) throw new IllegalStateException("缺少示例模型 " + id);
+            try (var input = new GZIPInputStream(resource)) {
+                var model = SnapshotCodec.fromJson(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                var root = model.elements().stream().filter(e -> ProjectRoot.ID.equals(e.id())).findFirst().orElseThrow();
+                var kinds = model.diagrams().stream().map(Diagram::kind).toList();
+                return new Template(new Example(id, root.name(), description, "SysML", kinds), model);
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("无法读取示例模型 " + id, ex);
         }
-        // 类图中的操作参数并非独立图形，需随操作一并保留。
-        if (example.diagrams().contains(DiagramKind.CLASS)) ids.add("uml-amount");
-        int size;
-        do {
-            size = ids.size();
-            for (ModelElement element : source.elements()) {
-                if (ids.contains(element.id()) && element.ownerId() != null) ids.add(element.ownerId());
-            }
-        } while (ids.size() != size);
-        var elements = source.elements().stream().filter(e -> ids.contains(e.id())).map(e -> {
-            if (ProjectRoot.ID.equals(e.id())) return e.withName(name);
-            if (example.language().equals("UML")) {
-                if ("pkg-1".equals(e.id())) return e.withName("订单系统");
-                if ("pkg-ctrl".equals(e.id())) return e.withName("订单服务");
-            }
-            return e;
-        }).toList();
-        return new ModelSnapshot(1, elements,
-                source.relationships().stream().filter(r -> ids.contains(r.sourceId()) && ids.contains(r.targetId())).toList(),
-                diagrams, source.notations().stream().filter(n -> diagramIds.contains(n.diagramId())).toList());
     }
 
     private SampleProjects() {}

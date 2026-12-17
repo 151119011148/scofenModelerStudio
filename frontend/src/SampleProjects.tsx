@@ -3,7 +3,7 @@ import { getSampleProjects, previewSample, type SampleProject } from './api'
 import { ExportDiagram, type DiagramViewContext } from './DiagramComparison'
 import { DiagramIcon } from './icons'
 import { pick, t } from './i18n'
-import type { ModelSnapshot } from './types'
+import type { Diagram, ModelSnapshot } from './types'
 import './sampleProjects.css'
 
 interface Props {
@@ -13,6 +13,8 @@ interface Props {
   onBlank?: () => void
   onClose?: () => void
 }
+
+const isTemplate = (diagram: Diagram) => !diagram.elementIds.length && !diagram.relationshipIds.length
 
 function SamplePreview({ sample, context, onCopy }: Pick<Props, 'context' | 'onCopy'> & { sample: SampleProject }) {
   const [model, setModel] = useState<ModelSnapshot>()
@@ -51,22 +53,28 @@ function SamplePreview({ sample, context, onCopy }: Pick<Props, 'context' | 'onC
       <div className="sample-tools">
         <DiagramIcon code={diagram.kind} size={18} />
         <select aria-label={pick('示例图表', 'Example diagram')} value={index} onChange={event => select(Number(event.target.value))}>
-          {model.diagrams.map((item, i) => <option key={item.id} value={i}>{item.name}</option>)}
+          {model.diagrams.map((item, i) => <option key={item.id} value={i}>
+            {item.name}{isTemplate(item) && pick('（空白模板）', ' (blank template)')}
+          </option>)}
         </select>
         <button type="button" aria-label={pick('上一张图', 'Previous diagram')} disabled={index === 0} onClick={() => select(index - 1)}>‹</button>
         <span>{index + 1} / {model.diagrams.length}</span>
         <button type="button" aria-label={pick('下一张图', 'Next diagram')} disabled={index === model.diagrams.length - 1} onClick={() => select(index + 1)}>›</button>
-        <div className="sample-zoom">
+        {!isTemplate(diagram) && <div className="sample-zoom">
           <button type="button" aria-label={pick('缩小预览', 'Zoom out')} disabled={zoom <= 1} onClick={() => setZoom(zoom - .25)}>−</button>
           <button type="button" title={pick('适应窗口', 'Fit to window')} onClick={() => setZoom(1)}>{zoom === 1 ? pick('适应', 'Fit') : Math.round(zoom * 100) + '%'}</button>
           <button type="button" aria-label={pick('放大预览', 'Zoom in')} disabled={zoom >= 3} onClick={() => setZoom(zoom + .25)}>＋</button>
-        </div>
+        </div>}
       </div>
-      <div className="sample-paper" ref={paper}>
+      {isTemplate(diagram) ? <div className="sample-notice sample-template" role="status">
+        <DiagramIcon code={diagram.kind} size={28} />
+        <strong>{diagram.name}</strong>
+        <span>{pick('这是空白模板图，创建副本后可添加图元和连线。', 'This diagram is a blank template. Create a copy to add symbols and connections.')}</span>
+      </div> : <div className="sample-paper" ref={paper}>
         <div style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>
           <ExportDiagram snapshot={model} id={diagram.id} context={context} />
         </div>
-      </div>
+      </div>}
     </>}
     <footer className="sample-actions">
       {onCopy ? <>

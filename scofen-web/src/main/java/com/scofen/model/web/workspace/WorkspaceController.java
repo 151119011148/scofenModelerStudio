@@ -135,19 +135,18 @@ public class WorkspaceController {
     @GetMapping("/examples")
     @RequiresPermission(Permission.MODEL_VIEW)
     public List<SampleProjects.Example> examples() {
-        return SampleProjects.CATALOG;
+        return SampleProjects.CATALOG.stream().map(SampleProjects.Template::info).toList();
     }
 
-    private SampleProjects.Example example(String id) {
-        return examples().stream().filter(item -> item.id().equals(id)).findFirst()
+    private SampleProjects.Template example(String id) {
+        return SampleProjects.CATALOG.stream().filter(item -> item.info().id().equals(id)).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "示例项目不存在"));
     }
 
     @GetMapping("/examples/{id}")
     @RequiresPermission(Permission.MODEL_VIEW)
     public ModelSnapshot previewExample(@PathVariable("id") String id) {
-        var sample = example(id);
-        return SampleProjects.instantiate(sample, sample.name());
+        return example(id).model();
     }
 
     @PostMapping("/examples/{id}/projects")
@@ -158,7 +157,7 @@ public class WorkspaceController {
         try {
             var project = directory.addProject(text(body.getOrDefault("spaceCode", WorkspaceDirectory.PERSONAL)),
                     text(body.get("name")), text(body.get("description")), principal.username(),
-                    created -> projects.initializeSample(created.id(), SampleProjects.instantiate(sample, created.name())));
+                    created -> projects.initializeSample(created.id(), sample.copy(created.name())));
             return Map.of("id", project.id(), "name", project.name(), "spaceCode", project.spaceCode());
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());

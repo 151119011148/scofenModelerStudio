@@ -68,6 +68,7 @@ dialog .sample-heading button:hover { background: #ffffff28; }
 .sample-paper > div { padding: 16px; }
 .sample-paper svg.project-diagram-preview { display: block; width: 100%; height: 100%; pointer-events: none; font-size: 12px; }
 .sample-notice { margin: 0; flex: 1; justify-content: center; color: var(--text-2); }
+.sample-template { flex-direction: column; text-align: center; padding: var(--sample-space); }
 .sample-actions { padding: 12px var(--sample-space); border-top: 1px solid var(--line-2); color: var(--text-2); }
 .samples .sample-actions button.primary { flex: none; margin-left: auto; width: auto; padding: 7px 16px; }
 .project-create .project-source { flex-wrap: wrap; padding: 10px; margin-block: 12px; background: var(--surface-2); }

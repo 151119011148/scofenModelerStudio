@@ -64,17 +64,25 @@ class SampleProjectsTest {
 
     @Test
     void examplesAreValidAndNeverWrittenWhenBrowsing() {
-        assertThat(controller.examples()).hasSize(3);
+        assertThat(controller.examples()).extracting(SampleProjects.Example::id).containsExactly("saas", "civil615");
+        assertThat(controller.examples()).extracting(SampleProjects.Example::name)
+                .containsExactly("SaaS 商业化平台技术方案 · MBSE 重建模", "615民机平台架构示例");
         for (var sample : controller.examples()) {
             var preview = controller.previewExample(sample.id());
             assertThat(preview.diagrams()).extracting(d -> d.kind()).containsExactlyElementsOf(sample.diagrams());
-            assertThat(preview.diagrams()).allMatch(d -> !d.elementIds().isEmpty());
+            assertThat(preview.diagrams().get(0).elementIds()).isNotEmpty();
+            assertThat(preview.revision()).isEqualTo(1);
+            assertThat(preview.comments()).isEmpty();
+            assertThat(preview.notations()).extracting(n -> List.of(n.diagramId(), n.elementId())).doesNotHaveDuplicates();
             assertThat(new ValidationEngine().validateFull(preview))
                     .filteredOn(i -> ValidationIssue.ERROR.equals(i.severity())).isEmpty();
         }
-        assertThatThrownBy(() -> controller.previewExample("project-vehicle")).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> controller.copyExample("not-an-example", Map.of("name", "No"), owner))
-                .isInstanceOf(ResponseStatusException.class);
+        for (String id : List.of("vehicle", "orders", "charging", "project-vehicle", "project-unknown")) {
+            assertThatThrownBy(() -> controller.previewExample(id))
+                    .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(404));
+            assertThatThrownBy(() -> controller.copyExample(id, Map.of("name", "No"), owner))
+                    .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(404));
+        }
         assertThat(controller.directory("", owner)).containsEntry("currentProjectId", "");
         assertThat(primary.revision()).isZero();
     }
@@ -82,19 +90,23 @@ class SampleProjectsTest {
     @Test
     void copiesOpenWithTheirOwnRootAndHaveIndependentEditsAndLifetime() {
         var input = Map.<String, Object>of("name", "练习项目", "spaceCode", "team");
-        String id = (String) controller.copyExample("vehicle", input, owner).get("id");
+        String id = (String) controller.copyExample("saas", input, owner).get("id");
         assertThat(directory.findProject(id).orElseThrow().owner()).isEqualTo("alice");
         assertThat(controller.directory(id, owner)).containsEntry("currentProjectName", "练习项目");
-        assertThatThrownBy(() -> controller.copyExample("vehicle", input, owner)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.copyExample("saas", input, owner)).isInstanceOf(ResponseStatusException.class);
         assertThat(directory.projects("team")).hasSize(1);
         var runtime = projects.resolve(id);
         runtime.execute("test", Command.of("RENAME_ELEMENT", runtime.revision(), "rename",
-                Map.of("id", "e-vcu", "name", "已修改")));
-        assertThat(controller.previewExample("vehicle").elements()).noneMatch(e -> e.name().equals("已修改"));
-        var second = controller.copyExample("vehicle", Map.of("name", "练习项目"), owner);
+                Map.of("id", "md-e2", "name", "已修改")));
+        assertThat(controller.previewExample("saas").elements()).noneMatch(e -> e.name().equals("已修改"));
+        var second = controller.copyExample("saas", Map.of("name", "练习项目"), owner);
         var copy = projects.resolve((String) second.get("id")).snapshot();
         assertThat(copy.elements()).noneMatch(e -> e.name().equals("已修改"));
-        assertThat(copy.notations()).isEqualTo(controller.previewExample("vehicle").notations());
+        assertThat(copy.diagrams()).hasSize(69);
+        assertThat(copy.elements()).hasSize(3238);
+        assertThat(copy.relationships()).hasSize(1259);
+        assertThat(copy.notations()).hasSize(1016).isEqualTo(controller.previewExample("saas").notations());
+        assertThat(copy.diagrams()).isEqualTo(controller.previewExample("saas").diagrams());
         controller.deleteProject(id, owner);
         assertThat(projects.isOpened(id)).isFalse();
         assertThat(directory.projects("team")).isEmpty();
@@ -109,7 +121,7 @@ class SampleProjectsTest {
         when(persistence.isEnabled()).thenReturn(true);
         var writer = new ProjectRegistry(primary, broker, directory, factory);
         controller.setProjectRegistry(writer);
-        var created = controller.copyExample("charging", Map.of("name", "充电时序练习"), owner);
+        var created = controller.copyExample("civil615", Map.of("name", "民机架构练习"), owner);
         String id = (String) created.get("id");
         var saved = writer.resolve(id).snapshot();
         verify(factory, only()).forProject(id);
@@ -117,9 +129,14 @@ class SampleProjectsTest {
         when(persistence.loadLatest()).thenReturn(Optional.of(saved));
         var reloaded = new ProjectRegistry(primary, broker, directory, factory);
         assertThat(reloaded.resolve(id).snapshot()).isEqualTo(saved);
-        assertThat(saved.diagrams()).hasSize(3);
+        assertThat(saved.diagrams()).hasSize(11);
+        assertThat(saved.diagrams()).filteredOn(d -> d.elementIds().isEmpty()).hasSize(10);
+        assertThat(saved.diagrams()).isEqualTo(controller.previewExample("civil615").diagrams());
+        assertThat(saved.elements()).hasSize(580);
+        assertThat(saved.relationships()).hasSize(4);
+        assertThat(saved.notations()).hasSize(73);
         assertThat(saved.notations()).isNotEmpty();
-        assertThat(saved.elements()).anyMatch(e -> e.name().equals("充电时序练习"));
+        assertThat(saved.elements()).anyMatch(e -> e.name().equals("民机架构练习"));
     }
 
     @Test
