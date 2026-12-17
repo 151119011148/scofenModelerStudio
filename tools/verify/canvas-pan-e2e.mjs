@@ -243,7 +243,7 @@ const viewExpr = `(()=>{const s=document.querySelector('.canvas > svg')
   const v=(s.getAttribute('viewBox')||'').split(/[ ,]+/).map(Number)
   const m=s.getScreenCTM()
   return {x:v[0],y:v[1],w:v[2],h:v[3],pxPerUnit:m?m.a:1}})()`
-const zoomExpr = `parseInt(document.querySelector('.sb-zoom')?.textContent||'',10)`
+const zoomExpr = `parseInt(document.querySelector('.diagram-zoom-level')?.textContent||'',10)`
 const selectedExpr = `document.querySelectorAll('.node [stroke="#1890ff"]').length`
 const relationSelectedExpr
   = `(()=>{const k=document.querySelector('.props-object-kind')?.textContent||'';return k.includes('关系')})()`
@@ -393,7 +393,7 @@ console.log('\n[2] 双指滚动 / 鼠标滚轮 → 平移，不再缩放')
 let empty = await pickEmpty(page)
 // Measure wheel scaling away from the fit-to-window clamp.
 for (let i = 0; i < 4; i++) {
-  await page.evaluate(`document.querySelector('.sb-btn[title="放大"]').click()`)
+  await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="放大"]').click()`)
   await sleep(80)
 }
 empty = await pickEmpty(page)
@@ -451,7 +451,7 @@ check('光标下的模型点不跑位',
 check('捏合同样不写数据', (await snapshot()).revision === startRevision)
 
 console.log('\n[4] 空白处左拖框选，图框边缘左拖平移')
-const fit = () => page.evaluate(`[...document.querySelectorAll('.sb-btn')].find(b=>b.title==='适应窗口').click()`)
+const fit = () => page.evaluate(`[...document.querySelectorAll('.diagram-zoom .tbi')].find(b=>b.title==='适应窗口').click()`)
 await fit()
 await sleep(300)
 
@@ -693,7 +693,7 @@ check('夹紧后画面上仍有图形',
 await page.screenshot('pan-clamped')
 
 console.log('\n[9] 适应窗口回到全貌，缩放按钮以视口中心为锚')
-await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.sb-btn')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
+await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.diagram-zoom .tbi')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
 await sleep(600)
 const fitted = await view(page)
 const fittedNotes = notationsOf(await snapshot())
@@ -703,7 +703,7 @@ check('适应窗口后所有图形都在视口内', outside === 0, `${outside} �
 check('适应窗口把缩放降到 100% 以下', (await page.evaluate(zoomExpr)) < 100,
   `${await page.evaluate(zoomExpr)}%`)
 const centerBefore = { x: fitted.x + fitted.w / 2, y: fitted.y + fitted.h / 2 }
-await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.sb-btn')].find(x=>x.textContent.trim()==='＋');if(b)b.click();return !!b})()`)
+await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.diagram-zoom .tbi')].find(x=>x.textContent.trim()==='＋');if(b)b.click();return !!b})()`)
 await sleep(400)
 const zoomed = await view(page)
 const frameBox = await page.evaluate(`(() => {

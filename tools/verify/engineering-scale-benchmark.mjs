@@ -22,7 +22,7 @@ const measuredLayout=async(name,diagramId,nodeCount)=>{
  const before=await api('model'),first=before.diagrams.find(d=>d.id===diagramId).elementIds[0],y=8000+(++layoutSequence)*17
  const seeded=await api('commands',{type:'MOVE_NOTATION',payload:{diagramId,elementId:first,x:120,y},baseRevision:before.revision,clientCmdId:crypto.randomUUID()})
  assert(await waitFor(page,'Number(document.querySelector(".app")?.dataset.modelRevision)>='+seeded.revision,300,100))
- await measure(name,async()=>{await click('排布');await click('开始排布');assert(await waitFor(page,'Number(document.querySelector(".app")?.dataset.modelRevision)>'+seeded.revision+'&&!document.querySelector(\'button[title="自动排布"]\')?.disabled',2400,100),'Layout must finish and persist, not just close its dialog')})
+ await measure(name,async()=>{await run(()=>document.querySelector('[data-toolbar-menu=layout] > summary').click());await click('自动排布当前图');await click('开始排布');assert(await waitFor(page,'Number(document.querySelector(".app")?.dataset.modelRevision)>'+seeded.revision+'&&!document.querySelector(\'[data-diagram-action=auto-layout]\')?.disabled',2400,100),'Layout must finish and persist, not just close its dialog')})
  const after=await api('model'),notations=after.notations.filter(n=>n.diagramId===diagramId)
  assert(notations.length>=nodeCount&&notations.find(n=>n.elementId===first).y!==y,'Layout positions must actually change')
  assert(!await run(()=>document.body.innerText.includes('自动排布失败：')))

@@ -116,6 +116,8 @@ import TaggedValuesEditor from './TaggedValuesEditor'
 import TypedTagsEditor from './TypedTagsEditor'
 import CustomizationPanel from './CustomizationPanel'
 import { StylePanel } from './StylePanel'
+import { ToolbarDropdown } from './ToolbarDropdown'
+import './diagramToolbar.css'
 import { applyPatchChanges } from './modelPatch'
 import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
@@ -127,14 +129,14 @@ import { DiagramBrowser } from './DiagramBrowser'
 import { fitPackageMembers, layoutPackageMembers } from './packageMembers'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
-  diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, usesDirectUseCaseDefault, type CanvasPosition, type InterfaceNamePlacement,
+  diagramRouteRect, diagramRoutingNodes, interfaceNamePlacementsOf, ownershipLinksFor, type CanvasPosition, type InterfaceNamePlacement,
 } from './diagramGeometry'
 import {
   moveDocTab, openDocTab, readWorkspaceTabs, saveWorkspaceTabs, tabKey, togglePin, validTabs,
   type DiagramJump, type DocTab,
 } from './workspaceTabs'
 import {
-  colorOr, dashArray, frameEnabledOf, frameStyleOf,
+  colorOr, dashArray, frameEnabledOf, frameStyleOf, LINE_ROUTING_OPTIONS,
   nodeNotationStyle, numberValue, relationStyleOf, shapeOptions, shapeVariantOf,
 } from './diagramStyle'
 
@@ -4623,11 +4625,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       relation,
       style: relationStyleOf(relation, activeDiagramId),
       routable: relation.sourceId !== relation.targetId && renderedRoutes.has(relation.id),
-      auto: usesDirectUseCaseDefault(activeDiagramKind, relation.type),
-    })), [currentDiagramRelationships, relationSelectionSet, renderedRoutes, seqMessageIds, activeDiagramId, activeDiagramKind])
+    })), [currentDiagramRelationships, relationSelectionSet, renderedRoutes, seqMessageIds, activeDiagramId])
   const activeLine = selectedLines.find(({ relation }) => relation.id === selectedRelationId) ?? selectedLines[0]
-  const routableLines = selectedLines.filter(({ routable }) => routable)
-  const routingModes = new Set(routableLines.map(({ style, auto }) => style.lineRouting || (auto ? '' : 'orthogonal')))
+  const routingModes = new Set(selectedLines.filter(({ routable }) => routable).map(({ style }) => style.lineRouting || ''))
+  const lineRouting = routingModes.size ? {
+    mode: routingModes.size === 1 ? routingModes.values().next().value ?? '' : null,
+    overridden: [...routingModes].some(Boolean),
+  } : undefined
 
   const applyNodeStyle = async (patch: StyleMap, replace = false, keepShape = false): Promise<void> => {
     if (styleTargetIds.length === 0) {
@@ -5380,7 +5384,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (items.length) void runCommand('SET_NOTATIONS', { items })
   }
 
-  /** 当前选中的可编辑图形数（排除垫底形状）：对齐菜单与浮动工具条的启用依据。 */
+  /** 当前选中的可编辑图形数（排除垫底形状）：对齐菜单和选区工具栏的启用依据。 */
   const alignableCount = useMemo(
     () => positions.filter((item) =>
       movableSelection.has(item.element.id) && !item.compartmentRow && !isBackdropShape(shapeOf(item.element.type))).length,
@@ -5460,8 +5464,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setMarquee(null)
           return
         }
-        if (canvasPicks.length > 1) {
-          setCanvasPicks([])
+        if (canvasSelection.current) {
+          selectCanvasPicks([])
           return
         }
       }
@@ -8911,6 +8915,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const visibleMenus: MenuDef[] = noAccessibleProjects
     ? [{ label: '文件', entries: projectEntries }, ...menus.filter(item => item.label === '帮助')]
     : menus
+  const canChangeDiagram = canEditCanvas && !busy && !legendKey
+  const selectedCanvasNodeCount = activeInstanceId ? 1
+    : [...selectionSet].filter(id => basePositionById.has(id) || seqMessageIds.has('virtual:' + id)).length
+  const hasDiagramSelection = selectedCanvasNodeCount > 0 || selectedLines.length > 0
+  const diagramHistoryTools = <>
+    <button type="button" className="tbi" aria-label={t('撤销')} title={t('撤销 · Ctrl/⌘ + Z')}
+      disabled={!canUndo} onClick={() => void handleUndo()}>↶</button>
+    <button type="button" className="tbi" aria-label={t('重做')} title={t('重做 · Ctrl + Y')}
+      disabled={!canRedo} onClick={() => void handleRedo()}>↷</button>
+  </>
 
   return (
     <div className={`app${presentation ? ' presenting' : ''}`} data-model-revision={model.revision}>
@@ -8991,33 +9005,23 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </nav>
 
         {!noAccessibleProjects && <div className="toolbar">
-          <div className="tb-icons">
-            <button type="button" className="tbi" data-open-samples="toolbar"
-              title={pick('示例项目', 'Example projects')} aria-label={pick('示例项目', 'Example projects')} onClick={openSamples}>
+          <div className="tb-icons" role="toolbar" aria-label={pick('项目操作', 'Project tools')}>
+            <button type="button" className="tbi wide" onClick={() => { setProjectPickerOpen(false); setSpaceDrawerOpen(true) }}>
+              <TypeIcon code="PACKAGE" size={15} />{pick('打开项目', 'Open project')}
+            </button>
+            <button type="button" className="tbi wide" title={t('新建图…')} disabled={!canEdit} onClick={() => openDiagramDialog(null)}>
+              <span aria-hidden="true">▧</span>{t('新建图')}
+            </button>
+            <button type="button" className="tbi wide" title={t('新建元素…')} disabled={!canEdit} onClick={() => openCreate(null)}>
+              <span aria-hidden="true">＋</span>{pick('新建元素', 'New element')}
+            </button>
+            <button type="button" className="tbi wide" data-open-samples="toolbar"
+              title={pick('示例项目', 'Example projects')} onClick={openSamples}>
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <path d="M10 5Q6 2 1.5 4v12q4.5-2 8.5 1 4-3 8.5-1V4Q14 2 10 5v12" />
               </svg>
+              {pick('示例项目', 'Example projects')}
             </button>
-            <span className="tbi-sep" />
-            <button type="button" className="tbi" title={t('新建元素…')} disabled={!canEdit} onClick={() => openCreate(null)}>＋</button>
-            <button type="button" className="tbi" title={t('新建图…')} disabled={!canEdit} onClick={() => openDiagramDialog(null)}>▧</button>
-            <button type="button" className="tbi" title={t('新建关系…')} disabled={!canEdit || !activeDiagramObj} onClick={openRelationDialog}>↔</button>
-            <span className="tbi-sep" />
-            <button type="button" className="tbi" title={t('撤销 · Ctrl/⌘ + Z')} disabled={!canUndo} onClick={() => void handleUndo()}>↶</button>
-            <button type="button" className="tbi" title={t('重做 · Ctrl + Y')} disabled={!canRedo} onClick={() => void handleRedo()}>↷</button>
-            <span className="tbi-sep" />
-            <button type="button" className="tbi" title={t('放大')} onClick={() => applyZoom(zoom * 1.25)}>＋</button>
-            <button type="button" className="tbi" title={t('缩小')} onClick={() => applyZoom(zoom / 1.25)}>−</button>
-            <button type="button" className="tbi wide" title={t('适应窗口')} onClick={fitCanvas}>{t('适应')}</button>
-            <button
-              type="button"
-              className="tbi wide"
-              title={t('自动排布')}
-              disabled={!canEdit || busy || model.diagrams.length === 0}
-              onClick={() => setLayoutDialog(activeDiagramObj ? 'diagram' : 'all')}
-            >{t('排布')}</button>
-            <span className="tbi-sep" />
-            <button type="button" className="tbi" title={t('导出当前图为 SVG')} disabled={!activeDiagramObj} onClick={exportSvg}>⇩</button>
           </div>
 
         {/* 空间 / 项目选择器：替代原来的常驻最左列与顶部九图切换条 */}
@@ -10234,11 +10238,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 nodeStyle={nodeNotationStyle(selected?.type ?? '', selectionNotation?.style ?? {})}
                 lineStyle={activeLine?.style}
                 lineStyleOverridden={selectedLines.some(({ style }) => Object.keys(style).length > 0)}
-                routing={routableLines.length ? {
-                  mode: routingModes.size === 1 ? routingModes.values().next().value ?? '' : null,
-                  auto: routableLines.some(({ auto }) => auto),
-                  overridden: routableLines.some(({ style }) => !!style.lineRouting),
-                } : undefined}
+                routing={lineRouting}
                 frameStyle={frameStyle}
                 onApplyNode={applyNodeStyle}
                 onApplyLine={applyLineStyle}
@@ -10292,7 +10292,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   role="tab"
                   aria-selected={active}
                   tabIndex={0}
-                  title={tab.kind === 'view' ? t('表格 / 矩阵视图') : tab.kind === 'diagram' ? t('图 · 点击切换画布') : t('对象 · 点击编辑属性')}
+                  title={label}
                   onClick={() => activateTab(tab)}
                   onKeyDown={event => {
                     if (event.target !== event.currentTarget) return
@@ -10358,7 +10358,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               onClick={() => openDiagramDialog(null)}
             >＋</button>
             <span className="doc-tabs-meta">
-              {tabs.length} · {Math.round(zoom * 100)}%
+              {pick(String(tabs.length) + ' 个标签页', String(tabs.length) + ' tabs')}
             </span>
           </div>
           {activeViewId ? (
@@ -10396,117 +10396,206 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               onRefresh={refresh}
             />
           ) : activeDiagramObj && ganttRows ? (
-            <GanttView key={`${activeProjectId}/${activeDiagramObj.id}`}
-              rows={ganttRows}
-              diagram={activeDiagramObj}
-              elements={projectElements}
-              relationships={model.relationships}
-              selectedId={selectedId}
-              canEdit={canEdit}
-              busy={busy}
-              onSelect={(id) => selectOnTree({ kind: 'element', id })}
-              command={runCommand}
-            />
+            <>
+              <div className="diagram-toolbar" role="toolbar" aria-label={pick('当前图工具', 'Diagram tools')}>
+                <div className="diagram-tool-group">{diagramHistoryTools}</div>
+              </div>
+              <GanttView key={`${activeProjectId}/${activeDiagramObj.id}`}
+                rows={ganttRows}
+                diagram={activeDiagramObj}
+                elements={projectElements}
+                relationships={model.relationships}
+                selectedId={selectedId}
+                canEdit={canEdit}
+                busy={busy}
+                onSelect={(id) => selectOnTree({ kind: 'element', id })}
+                command={runCommand}
+              />
+            </>
           ) : (
           <>
-          <div className="diagram-toolbar">
-            <div className="dt-head">
-              <span className="dt-kind">
-                {activeDiagramKind && <DiagramIcon code={activeDiagramKind} size={15} />}
-                {activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : t('未选择图')}
-              </span>
-              <span className="dt-name">{activeDiagramObj?.name ?? '—'}</span>
-              {diagramFrozen && <span className="dt-kind">{pick('图面已冻结', 'Frozen')}</span>}
-              {presentation ? <div className="dt-actions">
-                <button type="button" onClick={fitCanvas}>{t('适应窗口')}</button>
-                <button type="button" onClick={exitPresentation}>{t('退出演示')} · Esc</button>
-              </div> : <>
-              {activeDiagramObj && ['act', 'stm'].includes(activeDiagramKind) && <div className="dt-actions">
-                <button type="button" onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('单步运行', 'Step simulation')}</button>
-              </div>}
-              {activeDiagramObj && activeDiagramKind === 'par' && <div className="dt-actions">
-                <button type="button" onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('约束求值', 'Evaluate constraints')}</button>
-              </div>}
-              {activeDiagramObj && canEdit && <div className="dt-actions">
-                <button type="button" disabled={busy} onClick={() => void applyFrameStyle({ frozen: diagramFrozen ? '' : 'on' })}>
-                  {diagramFrozen ? pick('解冻图面', 'Unfreeze') : pick('冻结图面', 'Freeze')}
-                </button>
-                {!seqLayout && <button type="button" disabled={!canEditCanvas || busy} onClick={() => void reroute(new Set())}>
-                  {pick('只重走线', 'Reroute')}
-                </button>}
-                {!!activeDiagramObj.hiddenRelationshipIds?.length && <button type="button" disabled={!canEditCanvas || busy}
-                  onClick={() => void runCommand('SET_DIAGRAM_CONTENT', { diagramId: activeDiagramObj.id,
-                    elementIds: activeDiagramObj.elementIds, hiddenRelationshipIds: [] })}>
-                  {pick('恢复隐藏连线', 'Show hidden paths')}
-                </button>}
-              </div>}
-              <span className="dt-counts">
-                {activeDiagramObj?.elementIds.length ?? 0} {pick('个图元', 'symbols')} · {visibleRelations.length} {pick('条连线', 'relationships')}
-                {relationTool && <span className="dt-linkflag">{t(' · 连线中 «{relation}»（Esc 退出）', {
+          <div className="diagram-chrome" key={canvasScope}>
+            {presentation ? (
+              <div className="diagram-toolbar" role="toolbar" aria-label={pick('演示工具', 'Presentation tools')}>
+                <strong className="diagram-presentation-name">{activeDiagramObj?.name}</strong>
+                <button type="button" className="tbi wide" onClick={fitCanvas}>{t('适应窗口')}</button>
+                <button type="button" className="tbi wide" onClick={exitPresentation}>{t('退出演示')} · Esc</button>
+              </div>
+            ) : activeDiagramObj && <>
+              <div className="diagram-toolbar" role="toolbar" aria-label={pick('当前图工具', 'Diagram tools')}>
+                <div className="diagram-tool-group">
+                  <button type="button" className="tbi wide" title={t('新建关系…')} disabled={!canChangeDiagram}
+                    onClick={openRelationDialog}><span aria-hidden="true">↔</span>{pick('新建关系', 'New relationship')}</button>
+                  {diagramHistoryTools}
+                </div>
+                <div className="diagram-tool-group">
+                  <ToolbarDropdown name="layout" label={t('排布')}>
+                    <button type="button" disabled={!canChangeDiagram} data-diagram-action="auto-layout"
+                      onClick={() => setLayoutDialog('diagram')}>{pick('自动排布当前图', 'Lay out current diagram')}</button>
+                    <button type="button" disabled={!canChangeDiagram || !movableSelection.size}
+                      onClick={() => setLayoutDialog('selection')}>{pick('排布选区', 'Layout selection')}</button>
+                    {!seqLayout && <button type="button" disabled={!canChangeDiagram} data-diagram-action="reroute"
+                      onClick={() => void reroute(new Set())}>{pick('只重走线', 'Reroute diagram')}</button>}
+                    {!!activeDiagramObj.hiddenRelationshipIds?.length && <button type="button" disabled={!canChangeDiagram}
+                      onClick={() => void runCommand('SET_DIAGRAM_CONTENT', { diagramId: activeDiagramObj.id,
+                        elementIds: activeDiagramObj.elementIds, hiddenRelationshipIds: [] })}>
+                      {pick('恢复隐藏连线', 'Show hidden paths')}
+                    </button>}
+                    {canEdit && <button type="button" disabled={busy || !!legendKey} aria-pressed={diagramFrozen}
+                      onClick={() => void applyFrameStyle({ frozen: diagramFrozen ? '' : 'on' })}>
+                      {diagramFrozen ? pick('解冻图面', 'Unfreeze diagram') : pick('冻结图面', 'Freeze diagram')}
+                    </button>}
+                    {laneLayout && activityLanes.length > 0 && <>
+                      <label>
+                        {pick('泳道布局', 'Swimlane layout')}
+                        <select value={laneLayout} disabled={!canChangeDiagram}
+                          onChange={event => void runAutoLayout('auto', 'diagram', { layout: event.target.value as SwimlaneLayout })}>
+                          {SWIMLANE_LAYOUTS.map(mode => <option key={mode} value={mode}>{mode === 'vertical'
+                            ? pick('纵向泳道', 'Vertical swimlanes') : mode === 'horizontal'
+                              ? pick('横向泳道', 'Horizontal swimlanes') : pick('网格泳道', 'Swimlane grid')}</option>)}
+                        </select>
+                      </label>
+                      {selectedLane && <label>
+                        {pick('泳道分区轴', 'Swimlane axis')}
+                        <select value={selectedLane.style.swimlaneAxis === 'column' ? 'column' : 'row'} disabled={!canChangeDiagram}
+                          onChange={event => void runAutoLayout('auto', 'diagram', { layout: 'grid',
+                            axis: { id: selectedLane.element.id, value: event.target.value as 'column' | 'row' } })}>
+                          <option value="row">{pick('行分区', 'Row partition')}</option>
+                          <option value="column" disabled={!canSetColumn && selectedLane.style.swimlaneAxis !== 'column'}>{pick('列分区', 'Column partition')}</option>
+                        </select>
+                      </label>}
+                    </>}
+                  </ToolbarDropdown>
+                  <ToolbarDropdown name="display" label={pick('显示', 'Display')}>
+                    <button type="button" data-diagram-action="toggle-frame" aria-pressed={frameEnabled || !!seqLayout?.frame}
+                      title={t(seqLayout?.frame ? '序列图用 sd 图框，不再叠一层' : '显示 SysML 标准图框（图种与图名）')}
+                      onClick={() => setFrameVisible(!frameEnabled)} disabled={!canChangeDiagram || !!seqLayout?.frame}>
+                      {t('SysML 图框')}
+                    </button>
+                    <button type="button" aria-expanded={legendOpen} aria-controls="diagram-legend"
+                      disabled={!legendEntries.size} onClick={() => setLegendOpen(previous => !previous)}>{t('图例')}</button>
+                    {activeDiagramKind !== 'seq' && <button type="button" aria-pressed={showLibraryTraces}
+                      onClick={() => setShowLibraryTraces(value => !value)}>{pick('共享库追溯', 'Library traces')}</button>}
+                    <button type="button" aria-pressed={minimapOpen} disabled={!positions.length}
+                      onClick={() => setMinimapOpen(value => !value)}>{t('小地图')}</button>
+                    <button type="button" disabled={busy} onClick={enterPresentation}>{t('演示')}</button>
+                  </ToolbarDropdown>
+                  {['act', 'stm'].includes(activeDiagramKind) && <button type="button" className="tbi wide"
+                    onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('单步运行', 'Step simulation')}</button>}
+                  {activeDiagramKind === 'par' && <button type="button" className="tbi wide"
+                    onClick={() => setSimulateId(activeDiagramObj.id)}>{pick('约束求值', 'Evaluate constraints')}</button>}
+                </div>
+                <div className="diagram-tool-group diagram-viewport-tools">
+                  <div className="diagram-tool-group diagram-zoom">
+                    <button type="button" className="tbi" aria-label={t('缩小')} title={t('缩小')}
+                      onClick={() => applyZoom(zoom / 1.25)}>−</button>
+                    <button type="button" className="tbi wide diagram-zoom-level" title={t('缩放重置 100%')}
+                      onClick={() => applyZoom(1)}>{Math.round(zoom * 100)}%</button>
+                    <button type="button" className="tbi" aria-label={t('放大')} title={t('放大')}
+                      onClick={() => applyZoom(zoom * 1.25)}>＋</button>
+                    <button type="button" className="tbi wide" title={t('适应窗口')} onClick={fitCanvas}>{t('适应')}</button>
+                  </div>
+                  {canExport && <div className="diagram-export">
+                    <ToolbarDropdown name="export" label={pick('导出', 'Export')} alignEnd>
+                      <button type="button" title={t('导出当前图为 SVG')} onClick={exportSvg}>{pick('SVG 矢量图', 'SVG vector image')}</button>
+                      <button type="button" title={t('导出当前图为 PNG')} onClick={() => void exportPng()}>{pick('PNG 图片', 'PNG image')}</button>
+                      <button type="button" onClick={() => setOutputDialog(true)}>{t('选区与高清导出…')}</button>
+                    </ToolbarDropdown>
+                  </div>}
+                </div>
+              </div>
+
+              <div className={hasDiagramSelection ? 'diagram-selection-tools has-selection' : 'diagram-selection-tools'}
+                role="toolbar" aria-label={pick('选区工具', 'Selection tools')}>
+                {hasDiagramSelection ? <>
+                  <strong className="diagram-selection-count">
+                    {pick('已选', 'Selected')}{' '}
+                    {selectedCanvasNodeCount > 0 && t('{count} 个图形', { count: selectedCanvasNodeCount })}
+                    {selectedCanvasNodeCount > 0 && selectedLines.length > 0 && ' · '}
+                    {selectedLines.length > 0 && t('{count} 条连线', { count: selectedLines.length })}
+                  </strong>
+                  {canEdit && <>
+                    {alignableCount >= 2 && <div className="diagram-tool-group">
+                      <ToolbarDropdown name="alignment" label={pick('对齐', 'Align')}>
+                        {([
+                          ['left', '左对齐'], ['centerH', '水平居中'], ['right', '右对齐'],
+                          ['top', '顶对齐'], ['centerV', '垂直居中'], ['bottom', '底对齐'],
+                          ['distH', '横向等间距'], ['distV', '纵向等间距'],
+                        ] as const).map(([mode, label]) => (
+                          <button key={mode} type="button"
+                            disabled={!canChangeDiagram || (mode.startsWith('dist') && alignableCount < 3)}
+                            onClick={() => alignSelection(mode)}>{t(label)}</button>
+                        ))}
+                      </ToolbarDropdown>
+                      {alignableCount >= 3 && <button type="button" className="tbi wide" disabled={!canChangeDiagram}
+                        onClick={() => alignSelection('distV')}>{pick('纵向等距', 'Distribute vertically')}</button>}
+                      <ToolbarDropdown name="size" label={pick('同尺寸', 'Match size')}>
+                        <button type="button" disabled={!canChangeDiagram} onClick={() => matchSelectionSize('width')}>{pick('同宽', 'Same width')}</button>
+                        <button type="button" disabled={!canChangeDiagram} onClick={() => matchSelectionSize('height')}>{pick('同高', 'Same height')}</button>
+                        <button type="button" disabled={!canChangeDiagram} onClick={() => matchSelectionSize('both')}>{pick('同宽同高', 'Same width and height')}</button>
+                      </ToolbarDropdown>
+                    </div>}
+                    {lineRouting && <div className="diagram-line-modes" role="group" aria-label={t('走线方式')}
+                      title={lineRouting.mode === null ? pick('所选连线的走线方式不同', 'Selected connectors use different routing modes') : undefined}>
+                      {LINE_ROUTING_OPTIONS.map(({ value, label }) => (
+                        <button type="button" key={value} className="tbi wide" data-diagram-routing={value}
+                          aria-pressed={lineRouting.mode === value} disabled={!canChangeDiagram}
+                          onClick={() => void applyLineStyle({ lineRouting: value })}>
+                          {value === '' ? pick('自动', 'Auto') : t(label)}
+                        </button>
+                      ))}
+                    </div>}
+                    {selectedLines.length > 0 && !seqLayout && <button type="button" className="tbi wide"
+                      disabled={!canChangeDiagram} onClick={() => void reroute(relationSelectionSet)}>
+                      {pick('重走选中', 'Reroute selected')}
+                    </button>}
+                    {selectedCanvasNodeCount > 0 && <button type="button" className="tbi wide" disabled={busy}
+                      title={t('复制（Ctrl/⌘+C）')} onClick={() => copySelection()}>{t('复制')}</button>}
+                    <button type="button" className="tbi wide" disabled={!canChangeDiagram}
+                      onClick={() => removeCanvasSelectionRef.current()}>
+                      {activeInstanceId ? pick('移除引用图形', 'Remove reference symbol') : pick('从图中移除', 'Remove from diagram')}
+                    </button>
+                  </>}
+                  <button type="button" className="tbi diagram-deselect" aria-label={pick('取消选择', 'Clear selection')}
+                    title={pick('取消选择（Esc）', 'Clear selection (Esc)')} onClick={() => selectCanvasPicks([])}>×</button>
+                </> : <>
+                  <span className="diagram-current-kind">
+                    {activeDiagramKind && <DiagramIcon code={activeDiagramKind} size={15} />}
+                    {activeSpec && pick(activeSpec.label, activeSpec.labelEn)}
+                  </span>
+                  <strong className="diagram-current-name" title={activeDiagramObj.name}>{activeDiagramObj.name}</strong>
+                  <span className="diagram-count">
+                    {activeDiagramObj.elementIds.length} {pick('个图元', 'symbols')} · {visibleRelations.length + (seqLayout?.messages.length ?? 0)} {pick('条连线', 'relationships')}
+                  </span>
+                </>}
+                {diagramFrozen && <span className="diagram-state">{pick('图面已冻结', 'Frozen')}</span>}
+                {relationTool && <span className="diagram-link-state">{t(' · 连线中 «{relation}»（Esc 退出）', {
                   relation: activeSeqTool ? pick(activeSeqTool.label, activeSeqTool.labelEn) : relationLabel(relationTool),
                 })}</span>}
-              </span>
-              {laneLayout && activityLanes.length > 0 && <>
-                <select className="dt-frame-toggle" aria-label={pick('泳道布局', 'Swimlane layout')} value={laneLayout}
-                  disabled={!canEdit || busy || Boolean(legendKey)}
-                  onChange={event => void runAutoLayout('auto', 'diagram', { layout: event.target.value as SwimlaneLayout })}>
-                  {SWIMLANE_LAYOUTS.map(mode => <option key={mode} value={mode}>{mode === 'vertical'
-                    ? pick('纵向泳道', 'Vertical swimlanes') : mode === 'horizontal'
-                      ? pick('横向泳道', 'Horizontal swimlanes') : pick('网格泳道', 'Swimlane grid')}</option>)}
-                </select>
-                {selectedLane && <select className="dt-frame-toggle" aria-label={pick('泳道分区轴', 'Swimlane axis')}
-                  value={selectedLane.style.swimlaneAxis === 'column' ? 'column' : 'row'} disabled={!canEdit || busy || Boolean(legendKey)}
-                  onChange={event => void runAutoLayout('auto', 'diagram', { layout: 'grid',
-                    axis: { id: selectedLane.element.id, value: event.target.value as 'row' | 'column' } })}>
-                  <option value="row">{pick('行分区', 'Row partition')}</option>
-                  <option value="column" disabled={!canSetColumn && selectedLane.style.swimlaneAxis !== 'column'}>{pick('列分区', 'Column partition')}</option>
-                </select>}
-              </>}
-              {activeDiagramObj && activeDiagramKind !== 'seq' && !isScheduleDiagram(activeDiagramObj) &&
-                <button type="button" className="dt-frame-toggle" aria-pressed={showLibraryTraces}
-                  onClick={() => setShowLibraryTraces(value => !value)}>{pick('共享库追溯', 'Library traces')}</button>}
-              {showLibraryTraces && libraryTraceError && <span role="alert">{pick('读取共享库追溯失败', 'Could not load library traces')}</span>}
-              {activeInstanceId && <button type="button" className="dt-frame-toggle" disabled={!canEditCanvas || busy}
-                onClick={() => void removeInstance(activeInstanceId)}>{pick('移除引用图形', 'Remove reference symbol')}</button>}
-              <button type="button" className={`dt-frame-toggle${legendKey ? ' active' : ''}`}
-                aria-expanded={legendOpen} aria-controls="diagram-legend"
-                disabled={!activeDiagramObj || legendEntries.size === 0}
-                onClick={() => setLegendOpen(previous => !previous)}>{t('图例')}</button>
-              <button type="button" className="dt-frame-toggle" disabled={!activeDiagramObj || busy}
-                onClick={enterPresentation}>{t('演示')}</button>
-              <button
-                type="button"
-                className={`dt-frame-toggle${frameEnabled && !seqLayout?.frame ? ' active' : ''}`}
-                aria-pressed={frameEnabled && !seqLayout?.frame}
-                title={t(seqLayout?.frame ? '序列图用 sd 图框，不再叠一层' : '显示 SysML 标准图框（图种与图名）')}
-                onClick={() => setFrameVisible(!frameEnabled)}
-                disabled={!activeDiagramObj || !!seqLayout?.frame || Boolean(legendKey)}
-              >
-                {t('SysML 图框')}
-              </button>
-              </>}
-            </div>
+                {showLibraryTraces && libraryTraceError && <span role="alert">{pick('读取共享库追溯失败', 'Could not load library traces')}</span>}
+              </div>
+            </>}
+            {!presentation && legendOpen && <aside className="diagram-legend" id="diagram-legend" aria-label={t('图例')}>
+              <div className="diagram-legend-heading"><strong>{t('图例')}</strong>
+                {legendKey && <button type="button" onClick={() => setLegendFilter(null)}>{t('清除筛选')}</button>}
+                <button type="button" onClick={() => setLegendOpen(false)} aria-label={t('关闭图例')}>×</button>
+              </div>
+              {legendKey && <p role="status">{t('筛选中 · 画布只读')}</p>}
+              {[...legendEntries].map(([key, entry]) => <div key={key} className="diagram-legend-item">
+                <span>{entry.type && <TypeIcon code={entry.type} size={14} />}{entry.color && <i title="规则匹配颜色；局部样式可覆盖" style={{ display: 'inline-block', width: 14, height: 14, background: entry.color, border: '1px solid currentColor', marginRight: 6 }} />}{entry.label} <small>{entry.ids.length}</small></span>
+                <button type="button" aria-pressed={legendKey === key} onClick={() => {
+                  setRelationTool(null)
+                  setRelationSource(null)
+                  selectCanvasPicks([])
+                  setLegendFilter(legendKey === key ? null : { diagram: activeDiagramId, key })
+                }}>{t('筛选')}</button>
+                <button type="button" onClick={() => {
+                  if (legendKey && legendKey !== key) setLegendFilter(null)
+                  selectCanvasPicks(entry.ids.map(id => ({ kind: 'element', id })))
+                }}>{t('选中')}</button>
+              </div>)}
+            </aside>}
           </div>
-          {!presentation && legendOpen && <aside className="diagram-legend" id="diagram-legend" aria-label={t('图例')}>
-            <div className="diagram-legend-heading"><strong>{t('图例')}</strong>
-              {legendKey && <button type="button" onClick={() => setLegendFilter(null)}>{t('清除筛选')}</button>}
-              <button type="button" onClick={() => setLegendOpen(false)} aria-label={t('关闭图例')}>×</button>
-            </div>
-            {legendKey && <p role="status">{t('筛选中 · 画布只读')}</p>}
-            {[...legendEntries].map(([key, entry]) => <div key={key} className="diagram-legend-item">
-              <span>{entry.type && <TypeIcon code={entry.type} size={14} />}{entry.color && <i title="规则匹配颜色；局部样式可覆盖" style={{ display: 'inline-block', width: 14, height: 14, background: entry.color, border: '1px solid currentColor', marginRight: 6 }} />}{entry.label} <small>{entry.ids.length}</small></span>
-              <button type="button" aria-pressed={legendKey === key} onClick={() => {
-                setRelationTool(null)
-                setRelationSource(null)
-                selectCanvasPicks([])
-                setLegendFilter(legendKey === key ? null : { diagram: activeDiagramId, key })
-              }}>{t('筛选')}</button>
-              <button type="button" onClick={() => {
-                if (legendKey && legendKey !== key) setLegendFilter(null)
-                selectCanvasPicks(entry.ids.map(id => ({ kind: 'element', id })))
-              }}>{t('选中')}</button>
-            </div>)}
-          </aside>}
           <svg
             ref={svgRef}
             data-framed={diagramFrame || seqLayout?.frame ? 'true' : undefined}
@@ -10760,44 +10849,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               )}
             </div>
           )}
-          {canEdit && activeDiagramObj && canvasPicks.length > 1 && (
-            <div className="multi-toolbar" role="toolbar" aria-label={t('多选工具')}>
-              <span className="multi-count">
-                {selectionSet.size > 0 && t('{count} 个图形', { count: selectionSet.size })}
-                {selectionSet.size > 0 && relationSelectionSet.size > 0 && ' · '}
-                {relationSelectionSet.size > 0 && t('{count} 条连线', { count: relationSelectionSet.size })}
-              </span>
-              {alignableCount >= 2 && (
-                <>
-                  <button type="button" disabled={busy} title={t('左对齐')} onClick={() => alignSelection('left')}>{t('左齐')}</button>
-                  <button type="button" disabled={busy} title={t('水平居中')} onClick={() => alignSelection('centerH')}>{t('水平中')}</button>
-                  <button type="button" disabled={busy} title={t('右对齐')} onClick={() => alignSelection('right')}>{t('右齐')}</button>
-                  <span className="multi-sep" aria-hidden="true" />
-                  <button type="button" disabled={busy} title={t('顶对齐')} onClick={() => alignSelection('top')}>{t('顶齐')}</button>
-                  <button type="button" disabled={busy} title={t('垂直居中')} onClick={() => alignSelection('centerV')}>{t('垂直中')}</button>
-                  <button type="button" disabled={busy} title={t('底对齐')} onClick={() => alignSelection('bottom')}>{t('底齐')}</button>
-                  <span className="multi-sep" aria-hidden="true" />
-                  <button type="button" disabled={busy || alignableCount < 3} title={t('横向等间距（至少 3 个）')} onClick={() => alignSelection('distH')}>{t('横等距')}</button>
-                  <button type="button" disabled={busy || alignableCount < 3} title={t('纵向等间距（至少 3 个）')} onClick={() => alignSelection('distV')}>{t('纵等距')}</button>
-                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('width')}>同宽</button>
-                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('height')}>同高</button>
-                  <button type="button" disabled={busy} onClick={() => matchSelectionSize('both')}>同尺寸</button>
-                  <span className="multi-sep" aria-hidden="true" />
-                </>
-              )}
-              {selectionSet.size > 0 && <button type="button" disabled={busy} title={t('复制（Ctrl/⌘+C）')} onClick={() => copySelection()}>{t('复制')}</button>}
-              <button type="button" disabled={busy || !canEditCanvas} onClick={() => removeFromDiagram(activePicks)}>{pick('从图中移除', 'Remove from diagram')}</button>
-              <button type="button" disabled={busy || !canEditCanvas || !movableSelection.size} onClick={() => setLayoutDialog('selection')}>{pick('排布选区', 'Layout selection')}</button>
-              {relationSelectionSet.size > 0 && <button type="button" disabled={busy || !canEditCanvas || Boolean(seqLayout)}
-                onClick={() => void reroute(relationSelectionSet)}>{pick('重走选中连线', 'Reroute selected')}</button>}
-              <button
-                type="button"
-                className="multi-close"
-                title={t('取消多选（Esc）')}
-                onClick={() => setCanvasPicks([])}
-              >✕</button>
-            </div>
-          )}
           {activeDiagramObj && positions.length > 0 && (
             minimapOpen ? (
               <div className="minimap" aria-label={t('小地图')}>
@@ -11033,12 +11084,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                   : t('未选择对象')}
           </span>
           <span className="sb-item sb-message">{t(message.key, message.vars)}</span>
-        </div>
-        <div className="sb-group sb-center">
-          <button type="button" className="sb-btn" title={t('缩小')} onClick={() => applyZoom(zoom / 1.25)}>−</button>
-          <button type="button" className="sb-zoom" title={t('缩放重置 100%')} onClick={() => applyZoom(1)}>{Math.round(zoom * 100)}%</button>
-          <button type="button" className="sb-btn" title={t('放大')} onClick={() => applyZoom(zoom * 1.25)}>＋</button>
-          <button type="button" className="sb-btn wide" title={t('适应窗口')} onClick={fitCanvas}>{t('适应窗口')}</button>
         </div>
         <div className="sb-group sb-right">
           <button

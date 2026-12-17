@@ -115,7 +115,7 @@ try {
 
   const small = await shape(tight)
   assert.ok(small.rows.some(item => item.label.startsWith('…') && item.title.includes(longName)))
-  await page.evaluate(`document.querySelector('.sb-btn[title="适应窗口"]')?.click()`)
+  await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="适应窗口"]')?.click()`)
   const point = await page.evaluate(`(()=>{
     const r=document.querySelector(${JSON.stringify(selector(tight))}+' rect').getBoundingClientRect()
     return {x:r.left+r.width/2,y:r.top+r.height/2}

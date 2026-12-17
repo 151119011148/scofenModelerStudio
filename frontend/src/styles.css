@@ -1098,30 +1098,7 @@ body.row-resizing * { cursor: row-resize !important; }
 .canvas > svg.linking { cursor: crosshair; }
 .canvas-hint { font-size: var(--workbench-small); color: var(--text-3); margin: 6px 2px 0; }
 
-/* 多选浮动工具条：选中 ≥2 个图形时出现在画布右上角，对齐 / 分布 / 复制 / 删除随手可达。 */
-.multi-toolbar {
-  position: absolute; top: 52px; right: 14px; z-index: 6;
-  display: flex; align-items: center; gap: 3px;
-  padding: 5px 7px; border-radius: 9px;
-  background: var(--surface, #fff); border: 1px solid var(--line, #d7dee8);
-  box-shadow: 0 4px 16px rgba(20, 35, 70, 0.14);
-}
-.multi-toolbar .multi-count {
-  font-size: var(--workbench-small); color: var(--text-2, #4a5568); font-family: var(--mono, monospace);
-  padding: 0 5px 0 2px; white-space: nowrap;
-}
-.multi-toolbar button {
-  border: 1px solid transparent; background: transparent; border-radius: 6px;
-  font-size: var(--workbench-font); color: var(--text-2); padding: 3px 7px; cursor: pointer;
-  white-space: nowrap; transition: background 0.12s, border-color 0.12s;
-}
-.multi-toolbar button:hover:not(:disabled) { background: var(--toolbar-bg); border-color: #91caff; }
-.multi-toolbar button:disabled { color: var(--btn-disabled); cursor: default; }
-.multi-toolbar .multi-danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
-.multi-toolbar .multi-close { color: var(--text-3, #8a94a6); padding: 3px 5px; }
-.multi-toolbar .multi-sep { width: 1px; height: 16px; background: var(--line, #d7dee8); margin: 0 3px; }
-
-/* ── B2：小地图（画布右下角，点击 / 拖动平移视口） ── */
+/* 小地图用于平移画布视口。 */
 .minimap {
   position: absolute;
   right: 14px;
@@ -1567,34 +1544,6 @@ body.row-resizing * { cursor: row-resize !important; }
   border-bottom: 2px solid transparent;
 }
 .tree-head-tab.active { color: var(--accent-text); border-bottom-color: var(--accent); font-weight: 600; }
-
-.diagram-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
-  flex: none;
-}
-.diagram-toolbar .dt-head { display: flex; align-items: center; gap: 10px; }
-.diagram-toolbar .dt-kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--mono);
-  font-size: var(--workbench-small);
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border-radius: 5px;
-  padding: 2px 9px;
-}
-.diagram-toolbar .dt-name { font-size: var(--workbench-font); font-weight: 600; color: var(--text); }
-.diagram-toolbar .dt-actions { margin-left: auto; display: flex; gap: 6px; }
-.diagram-toolbar .dt-actions button { font-size: var(--workbench-font); padding: 4px 10px; }
-.diagram-toolbar .dt-sub { font-size: var(--workbench-small); color: var(--text-3); font-family: var(--mono); }
-.diagram-toolbar .dt-sub strong { color: var(--accent-text); }
-.diagram-toolbar .dt-linkflag { color: var(--success); font-weight: 600; }
 
 /* ── 模型树右侧的垂直组件工具箱（组件 / 样式页签 + 当前图元素 / 关系 / 通用） ── */
 .toolbox {
@@ -2200,8 +2149,17 @@ body.row-resizing * { cursor: row-resize !important; }
   line-height: 1;
 }
 .tbi:hover:not(:disabled) { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
-.tbi.wide { width: auto; padding: 0 8px; font-size: var(--workbench-font); white-space: nowrap; }
-.tbi-sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; flex: none; }
+.tbi.wide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-height: var(--workbench-control);
+  padding: 0 7px;
+  font-size: var(--workbench-font);
+  white-space: nowrap;
+}
 .top-actions .pill.rev { color: var(--accent-text); background: var(--accent-soft); }
 
 /* 三列宽：默认值即变量缺省值；用户拖拽后由行内 CSS 变量覆盖 */
@@ -2342,18 +2300,6 @@ body.col-resizing * { cursor: col-resize !important; }
   color: var(--text-3);
 }
 
-/* 画布顶部只剩一行：图类型 + 图名 + 工具箱计数 */
-.diagram-toolbar { gap: 0; padding: 5px 12px; }
-.diagram-toolbar .dt-head { gap: 8px; min-height: var(--workbench-control); flex-wrap: wrap; }
-.diagram-toolbar .dt-counts {
-  margin-left: auto;
-  font-family: var(--mono);
-  font-size: var(--workbench-small);
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .canvas > svg.panning { cursor: grabbing; }
 
 /* ── 左栏：三视图页签 + 筛选 + 底部计数 ── */
@@ -2559,17 +2505,16 @@ body.col-resizing * { cursor: col-resize !important; }
 .tb-rail-item:hover:not(:disabled) { background: var(--accent-soft); border: none; }
 .tb-item { min-height: var(--workbench-control); padding: 4px 7px; }
 
-/* ── 状态栏：选中 / 缩放 / 同步状态 三段 ── */
+/* ── 状态栏：选中对象与同步状态 ── */
 .statusbar {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) auto minmax(0, 1.8fr);
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.8fr);
   align-items: center;
   gap: 10px;
   height: 26px;
   padding: 0 12px;
 }
 .sb-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.sb-center { justify-content: center; }
 .sb-right { justify-content: flex-end; }
 .sb-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sb-selected { display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 62%; color: var(--text-2); }
@@ -2578,29 +2523,6 @@ body.col-resizing * { cursor: col-resize !important; }
 .sb-dot[data-kind="diagram"] { background: var(--success); }
 .sb-dot[data-kind="relation"] { background: var(--warning); }
 .sb-message { color: var(--text-3); }
-.sb-btn {
-  height: var(--workbench-control);
-  padding: 0 6px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  font-size: var(--workbench-font);
-  line-height: 1;
-  color: var(--text-2);
-}
-.sb-btn:hover:not(:disabled) { background: var(--accent-soft); border: none; color: var(--accent-text); }
-.sb-btn.wide { font-size: var(--workbench-small); padding: 0 8px; white-space: nowrap; }
-.sb-zoom {
-  min-width: 48px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  font-family: var(--mono);
-  font-size: var(--workbench-small);
-  color: var(--text-2);
-}
-.sb-zoom:hover:not(:disabled) { border-color: var(--line); background: transparent; color: var(--accent-text); }
 .sb-online::before { content: "○ "; }
 .sb-online.up::before { content: "● "; color: var(--success); }
 
@@ -3038,27 +2960,6 @@ body.col-resizing * { cursor: col-resize !important; }
 .tt-row input:focus, .tt-row select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 .tt-warn { margin: 5px 0 0; font-size: var(--workbench-small); color: var(--danger); }
 .tt-hint { margin: 5px 0 0; font-size: var(--workbench-small); line-height: 1.5; color: var(--text-3); }
-.diagram-toolbar .dt-frame-toggle {
-  flex: none;
-  min-height: var(--workbench-control);
-  font-size: var(--workbench-font);
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 5px;
-  border: 1px solid var(--line-2);
-  background: var(--surface);
-  color: var(--text-3);
-  cursor: pointer;
-  transition: background .12s ease, color .12s ease, border-color .12s ease;
-}
-.diagram-toolbar .dt-frame-toggle:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
-.diagram-toolbar .dt-frame-toggle.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent-text);
-}
-.diagram-toolbar .dt-frame-toggle:disabled { color: var(--btn-disabled); cursor: default; }
-
 /* ── B4 模型交付报告 overlay ── */
 .report-overlay {
   position: fixed;

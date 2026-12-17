@@ -1,0 +1,227 @@
+.diagram-chrome {
+  position: relative;
+  z-index: 14;
+  flex: none;
+}
+
+.diagram-toolbar,
+.diagram-selection-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: none;
+  padding: 5px 10px;
+  min-height: var(--workbench-bar);
+  border-bottom: 1px solid var(--line);
+}
+
+.diagram-toolbar {
+  position: relative;
+  z-index: 2;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--toolbar-bg);
+}
+
+.diagram-tool-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.diagram-toolbar > .diagram-tool-group + .diagram-tool-group {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 6px;
+}
+
+.diagram-viewport-tools {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
+.diagram-export {
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.diagram-zoom-level {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-selection-tools {
+  position: relative;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--workbench-font);
+}
+
+.diagram-selection-tools.has-selection {
+  background: color-mix(in srgb, var(--accent-soft) 54%, var(--surface));
+}
+
+.diagram-current-kind,
+.diagram-selection-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-text);
+}
+
+.diagram-count {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-current-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-state {
+  color: var(--text-2);
+  border-inline-start: 1px solid var(--line-2);
+  padding-inline-start: 8px;
+}
+
+.diagram-link-state {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.diagram-deselect {
+  margin-inline-start: auto;
+}
+
+.diagram-line-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+}
+
+.diagram-line-modes [aria-pressed="true"],
+.toolbar-dropdown-panel [aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.diagram-presentation-name {
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+}
+
+.toolbar-dropdown {
+  position: relative;
+  min-width: 0;
+}
+
+.toolbar-dropdown > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--workbench-control);
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  list-style: none;
+  color: var(--text-2);
+  font-size: var(--workbench-font);
+  cursor: pointer;
+}
+
+.toolbar-dropdown > summary::-webkit-details-marker {
+  display: none;
+}
+
+.toolbar-dropdown > summary::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-inline-end: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.toolbar-dropdown[open] > summary,
+.toolbar-dropdown > summary:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.toolbar-dropdown-panel {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-start: 0;
+  display: grid;
+  gap: 2px;
+  min-width: min(138px, var(--toolbar-menu-width, 138px));
+  width: max-content;
+  max-width: min(230px, var(--toolbar-menu-width, calc(100vw - 24px)));
+  max-height: min(380px, 45vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 5px 16px rgb(15 23 42 / 16%);
+}
+
+.toolbar-dropdown-panel.align-end {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+}
+
+.toolbar-dropdown-panel > button,
+.toolbar-dropdown-panel > label {
+  min-height: var(--workbench-control);
+  padding: 3px 8px;
+  text-align: start;
+  font-size: var(--workbench-font);
+}
+
+.toolbar-dropdown-panel > button {
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.toolbar-dropdown-panel > button:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.toolbar-dropdown-panel > label {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.toolbar-dropdown-panel select {
+  width: 100%;
+}
+
+.diagram-chrome > .diagram-legend {
+  z-index: 0;
+  top: calc(100% + 8px);
+  max-height: min(320px, 40vh);
+}
+
+@media (pointer: coarse) {
+  .diagram-toolbar .tbi,
+  .diagram-selection-tools .tbi,
+  .toolbar-dropdown > summary,
+  .toolbar-dropdown-panel > button {
+    min-height: 34px;
+    min-width: 34px;
+  }
+}

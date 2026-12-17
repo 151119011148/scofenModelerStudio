@@ -93,7 +93,7 @@ async function open(kind) {
   await page.evaluate("document.querySelector('.project-dialog > header button').click()")
 }
 async function layout(direction) {
-  await page.evaluate("document.querySelector('.tbi[title=自动排布]').click()")
+  await page.evaluate("document.querySelector('[data-toolbar-menu=layout] > summary').click(); document.querySelector('[data-diagram-action=auto-layout]').click()")
   assert.ok(await waitFor(page, '!!document.querySelector(".modal option[value=down]")'))
   await run(direction => {
     for (const value of ['all', direction]) {
@@ -104,14 +104,14 @@ async function layout(direction) {
   }, direction)
   await pause(80)
   await page.evaluate("document.querySelector('.modal .modal-actions button.primary').click()")
-  assert.ok(await waitFor(page, '!!document.querySelector(".tbi[title=自动排布]:enabled") && !document.querySelector(".modal option[value=down]")', 240, 100))
+  assert.ok(await waitFor(page, '!!document.querySelector("[data-diagram-action=auto-layout]:enabled") && !document.querySelector(".modal option[value=down]")', 240, 100))
   await pause(350)
   return api('api/model')
 }
 async function reroute() {
-  await page.evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '只重走线').click()")
+  await page.evaluate("document.querySelector('[data-toolbar-menu=layout] > summary').click(); document.querySelector('[data-diagram-action=reroute]').click()")
   await pause(230)
-  assert.ok(await waitFor(page, '!!document.querySelector(".tbi[title=自动排布]:enabled")'))
+  assert.ok(await waitFor(page, '!!document.querySelector("[data-diagram-action=auto-layout]:enabled")'))
   return api('api/model')
 }
 function inspect(snapshot, kind) {

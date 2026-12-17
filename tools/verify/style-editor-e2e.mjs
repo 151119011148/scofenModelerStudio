@@ -170,7 +170,7 @@ check('默认显示 SysML 图框', await waitFor(page, `!!document.querySelector
 const frameTitle = await page.evaluate(`document.querySelector('.diagram-frame')?.getAttribute('data-frame-title') ?? ''`)
 check('图框标题是「图种 [宿主 [图名]]」规范格式', frameTitle.includes('['), frameTitle)
 check('工具条图框开关为按下态',
-  await page.evaluate(`document.querySelector('.dt-frame-toggle')?.getAttribute('aria-pressed') === 'true'`))
+  await page.evaluate(`document.querySelector('[data-diagram-action=toggle-frame]')?.getAttribute('aria-pressed') === 'true'`))
 
 console.log('[2] 「样式」页签是真正的编辑器')
 check('切到样式页签', await openStyles())
@@ -298,15 +298,17 @@ check('撤销回退最后一步样式（strokeDash 消失、其余保留）',
 console.log('[6] 图框按图落库')
 await reload()
 check('点工具条关闭图框', await page.evaluate(`(()=>{
-  const b=document.querySelector('.dt-frame-toggle'); if(b) b.click(); return !!b;
+  const b=document.querySelector('[data-diagram-action=toggle-frame]'); if(!b||b.disabled)return false;
+  document.querySelector('[data-toolbar-menu=display] > summary').click(); b.click(); return true;
 })()`))
 await waitFor(page, `!document.querySelector('.diagram-frame')`, 40, 250)
 check('画布图框消失', await page.evaluate(`!document.querySelector('.diagram-frame')`))
-check('开关变为未按下', await page.evaluate(`document.querySelector('.dt-frame-toggle')?.getAttribute('aria-pressed') === 'false'`))
+check('开关变为未按下', await page.evaluate(`document.querySelector('[data-diagram-action=toggle-frame]')?.getAttribute('aria-pressed') === 'false'`))
 await reload()
 check('刷新后图框仍隐藏（服务端 Diagram.style）', await page.evaluate(`!document.querySelector('.diagram-frame')`))
 check('重新打开图框', await page.evaluate(`(()=>{
-  const b=document.querySelector('.dt-frame-toggle'); if(b) b.click(); return !!b;
+  const b=document.querySelector('[data-diagram-action=toggle-frame]'); if(!b||b.disabled)return false;
+  document.querySelector('[data-toolbar-menu=display] > summary').click(); b.click(); return true;
 })()`))
 check('图框恢复显示', await waitFor(page, `!!document.querySelector('.diagram-frame')`, 40, 250))
 await openStyles()

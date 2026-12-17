@@ -335,7 +335,7 @@ const sceneExpr = `(()=>{const svg=document.querySelector('.canvas > svg')
  return {axes,headers,bars,messages,loose,
    frame:frame?{label:frame.querySelector('text')?.textContent.trim()||'',
      rect:(()=>{const r=frame.querySelector('rect');return {x:num(r,'x'),y:num(r,'y'),w:num(r,'width'),h:num(r,'height')}})()}:null,
-   zoom:parseInt(document.querySelector('.sb-zoom')?.textContent||'',10),
+   zoom:parseInt(document.querySelector('.diagram-zoom-level')?.textContent||'',10),
    viewBox:(svg.getAttribute('viewBox')||'').split(/\\s+/).map(Number)}})()`
 
 const page = await connect()
@@ -600,7 +600,7 @@ check('点「树上高亮」后菜单关闭', await waitFor(page, `!document.que
 console.log('\n[7] 拖动生命线：消息实时跟着换列')
 // 默认视口只到 640×420 模型单位，第三条生命线列（记法 x=600，表头宽 168）落在画布右边之外。
 // 先按「适应窗口」把整张图收进视口，否则按下点根本不在画布上，测到的是「看不见」而不是「拖不动」。
-await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.sb-btn')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
+await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.diagram-zoom .tbi')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
 await sleep(800)
 const revBeforeDrag = (await snapshot()).revision
 const grab = await page.evaluate(`(()=>{const g=[...document.querySelectorAll('.node')]
@@ -666,7 +666,7 @@ check('拖动生命线不带近视口', JSON.stringify(vBefore) === JSON.stringi
   `${vBefore} → ${vAfterDrag}`)
 
 console.log('\n[8] 适应窗口覆盖推导出来的图面，渲染本身零写入')
-await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.sb-btn')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
+await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.diagram-zoom .tbi')].find(x=>x.title==='适应窗口');if(b)b.click();return !!b})()`)
 await sleep(800)
 const fitted = await page.evaluate(sceneExpr)
 const vb = fitted.viewBox
@@ -936,12 +936,12 @@ const openToolDiagram = async () => {
 await openToolDiagram()
 check('工具箱实测图有 3 条生命线（表头 + 虚线）', await waitFor(page,
   `document.querySelectorAll('.lifeline-axis').length >= 3`, 80, 200))
-await page.evaluate(`document.querySelector('.sb-btn[title="适应窗口"]')?.click()`)
+await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="适应窗口"]')?.click()`)
 for (let i = 0; i < 3; i++) {
-  await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]')?.click()`)
+  await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="缩小"]')?.click()`)
 }
 check('缩小图面验证屏幕像素命中范围', await waitFor(page,
-  `parseInt(document.querySelector('.sb-zoom').textContent, 10) <= 52`, 20, 150))
+  `parseInt(document.querySelector('.diagram-zoom-level').textContent, 10) <= 52`, 20, 150))
 
 // [9] 为拖放把工具箱滚到了元素组，这里滚回顶部，让截图能核对置顶的七种消息组件。
 await page.evaluate(`(()=>{const s=document.querySelector('.tb-scroll');if(s)s.scrollTop=0;return 1})()`)

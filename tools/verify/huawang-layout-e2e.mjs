@@ -166,9 +166,9 @@ await page.evaluate(`(()=>{const b=[...document.querySelectorAll('.modal-actions
 
 console.log('[5] 自动排布方向 / 名称次序（华望）')
 const openedLayout = await page.evaluate(`(()=>{
- const b=[...document.querySelectorAll('button.tbi')].find(x=>x.textContent.trim()==='排布'&&x.className.includes('wide'))
- if(!b)return false
- b.click();return true})()`)
+ const b=document.querySelector('[data-diagram-action=auto-layout]')
+ if(!b||b.disabled)return false
+ document.querySelector('[data-toolbar-menu=layout] > summary').click(); b.click();return true})()`)
 check('排布按钮可点', openedLayout, String(openedLayout))
 check('排布弹窗打开', await waitFor(page, `!!document.querySelector('.modal')`, 40, 200))
 const lay = await page.evaluate(`(()=>{

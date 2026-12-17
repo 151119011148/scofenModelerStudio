@@ -243,6 +243,27 @@ check('4K 下工具文字和按钮随窗口增大', workbenchSizes[3].menu >= 17
   && workbenchSizes[3].tool > workbenchSizes[2].tool && workbenchSizes[3].hitHeight > workbenchSizes[1].hitHeight)
 check('工作台字号随窗口变化时图内标注字号保持独立',
   workbenchSizes[0].label !== null && workbenchSizes.every(size => size.label === workbenchSizes[0].label))
+await page.call('Emulation.setDeviceMetricsOverride', { width: 768, height: 800, deviceScaleFactor: 1, mobile: false })
+const diagramToolbarFit = await page.evaluate(`(async () => {
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  await nextFrame()
+  const canvas = document.querySelector('.canvas').getBoundingClientRect()
+  const dock = document.querySelector('.diagram-selection-tools').getBoundingClientRect()
+  const svg = document.querySelector('.canvas > svg').getBoundingClientRect()
+  const menus = {}
+  for (const name of ['layout', 'display', 'export']) {
+    const dropdown = document.querySelector('[data-toolbar-menu="' + name + '"]')
+    const summary = dropdown.querySelector('summary')
+    summary.click()
+    await nextFrame()
+    const panel = dropdown.querySelector('.toolbar-dropdown-panel').getBoundingClientRect()
+    menus[name] = panel.width > 0 && panel.left >= canvas.left - 1 && panel.right <= canvas.right + 1
+    summary.click()
+  }
+  return { docked: dock.bottom <= svg.top + 1, menus }
+})()`, true)
+check('窄窗口的选区工具栏停靠在画布上方，菜单在画布边界内',
+  diagramToolbarFit.docked && Object.values(diagramToolbarFit.menus).every(Boolean), JSON.stringify(diagramToolbarFit))
 await page.call('Emulation.clearDeviceMetricsOverride')
 
 console.log('[7] 主题画布和导出')
@@ -296,7 +317,8 @@ const exported = await page.evaluate(`(async () => {
     }
   }
   try {
-    document.querySelector('button.tbi[title="导出当前图为 SVG"]').click()
+    document.querySelector('[data-toolbar-menu=export] > summary').click()
+    document.querySelector('[data-toolbar-menu=export] button[title="导出当前图为 SVG"]').click()
     ;[...document.querySelectorAll('.mb-btn')].find(button => button.textContent === '文件').click()
     await new Promise(requestAnimationFrame)
     ;[...document.querySelectorAll('.mb-entry')].find(button => button.textContent.trim() === '导出当前图为 PNG').click()

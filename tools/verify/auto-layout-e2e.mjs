@@ -275,14 +275,14 @@ const setSelectByValue = (index, value) =>
      return s.value===${JSON.stringify(value)}})()`
 
 const zoomPercent = () =>
-  `(()=>{const m=document.querySelector('.sb-zoom');return m?parseInt(m.textContent,10):null})()`
+  `(()=>{const m=document.querySelector('.diagram-zoom-level');return m?parseInt(m.textContent,10):null})()`
 
 // 提示条里会出现项目名「自动排布实测」，所以只认排布结果这句话。
 const messageText = () => `document.querySelector('.sb-message')?.textContent ?? ''`
 const layoutDone = () => `(()=>{const m=${messageText()};return /个记法已重排/.test(m)})()`
-const layoutButton = `(()=>{const b=[...document.querySelectorAll('button.tbi')].find(x=>x.textContent.trim()==='排布'&&x.className.includes('wide'));return !!b&&!b.disabled})()`
+const layoutButton = `(()=>{const b=document.querySelector('[data-diagram-action=auto-layout]');return !!b&&!b.disabled})()`
 const undoButton = `(()=>{const b=[...document.querySelectorAll('button.tbi')].find(x=>x.title.includes('撤销'));return !!b&&!b.disabled})()`
-const clickLayout = `(()=>{const b=[...document.querySelectorAll('button.tbi')].find(x=>x.textContent.trim()==='排布'&&x.className.includes('wide'));if(b&&!b.disabled){b.click();return true}return false})()`
+const clickLayout = `(()=>{const b=document.querySelector('[data-diagram-action=auto-layout]');if(b&&!b.disabled){document.querySelector('[data-toolbar-menu=layout] > summary').click(); b.click();return true}return false})()`
 const clickUndo = `(()=>{const b=[...document.querySelectorAll('button.tbi')].find(x=>x.title.includes('撤销'));if(b&&!b.disabled){b.click();return true}return false})()`
 
 const page = await connect()

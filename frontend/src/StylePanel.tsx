@@ -35,7 +35,7 @@ export interface StylePanelProps {
   nodeStyle: StyleMap
   lineStyle?: StyleMap
   lineStyleOverridden: boolean
-  routing?: { mode: string | null; auto: boolean; overridden: boolean }
+  routing?: { mode: string | null; overridden: boolean }
   frameStyle: StyleMap
   onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void | Promise<void>
   onApplyLine: (patch: StyleMap, replace?: boolean) => void | Promise<void>
@@ -300,8 +300,7 @@ export function StylePanel(props: StylePanelProps) {
       const isRouting = field.key === 'lineRouting'
       if (isRouting && !routing) return null
       const active = isRouting ? routing?.mode : current
-      const options = isRouting && routing?.auto
-        ? [{ value: '', label: '自动走线' }, ...(field.options ?? [])] : (field.options ?? [])
+      const options = field.options ?? []
       const apply = (value: string) => {
         const patch = patchOf(field.key, value)
         if (isRouting) void onApplyLine(patch)

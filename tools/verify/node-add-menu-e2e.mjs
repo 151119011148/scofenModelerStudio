@@ -176,12 +176,12 @@ check('两个入口有独立图标和提示', plus?.title === '添加子元素'
 check('按钮贴近图形且处于视口内', plus?.inside && connectButton?.inside
   && Math.abs(plus.top - nodeInfo.top) <= 24, JSON.stringify(plus))
 if (!plus || !connectButton) { page.close(); process.exit(1) }
-await page.evaluate(`document.querySelector('.sb-zoom').click()`)
-await waitFor(page, `document.querySelector('.sb-zoom').textContent === '100%'`)
-await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]').click()`)
-await waitFor(page, `document.querySelector('.sb-zoom').textContent === '80%'`)
-await page.evaluate(`document.querySelector('.sb-btn[title="缩小"]').click()`)
-check('画布缩至 64%', await waitFor(page, `document.querySelector('.sb-zoom').textContent === '64%'`))
+await page.evaluate(`document.querySelector('.diagram-zoom-level').click()`)
+await waitFor(page, `document.querySelector('.diagram-zoom-level').textContent === '100%'`)
+await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="缩小"]').click()`)
+await waitFor(page, `document.querySelector('.diagram-zoom-level').textContent === '80%'`)
+await page.evaluate(`document.querySelector('.diagram-zoom .tbi[title="缩小"]').click()`)
+check('画布缩至 64%', await waitFor(page, `document.querySelector('.diagram-zoom-level').textContent === '64%'`))
 const smallPlus = await shortcut('add')
 const smallConnect = await shortcut('connect')
 check('两个按钮的点击区域在 64% 下仍为 32×32', [plus, connectButton, smallPlus, smallConnect]
