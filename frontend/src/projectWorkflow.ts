@@ -181,7 +181,8 @@ export function readObjectLink(): ObjectLink | undefined {
 /** 切换项目时只替换当前历史记录，保留部署路径、其他查询参数和锚点。 */
 export function replaceProjectUrl(project: string) {
   const url = new URL(window.location.href)
-  url.searchParams.set('project', project)
+  if (project) url.searchParams.set('project', project)
+  else url.searchParams.delete('project')
   for (const key of ['kind', 'object', 'baseline']) url.searchParams.delete(key)
   window.history.replaceState(window.history.state, '', url)
 }

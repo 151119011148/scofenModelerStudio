@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 由 {@link PersistenceConfig#scofenDataSource} 据此装配唯一 DataSource（避免与
  * 被排除的 {@code DataSourceAutoConfiguration} 冲突，也不会产生重复 DataSource bean）。</p>
  */
-@SpringBootTest(properties = "scofen.persistence.mode=mysql")
+@SpringBootTest(properties = {"scofen.persistence.mode=mysql", "scofen.workspace.seed-demo=true"})
 @Testcontainers(disabledWithoutDocker = true)
 class MysqlPersistenceIntegrationTest {
 

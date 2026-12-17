@@ -5,6 +5,7 @@ import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMou
 import {
   clearSession,
   createProject,
+  type SampleProject,
   deleteProject,
   exportNative,
   exportSidecar,
@@ -90,6 +91,7 @@ import type { LayoutDirection, LayoutNameOrder } from './layout'
 import type { LayoutChoice as StandardLayoutChoice } from './layout'
 import { DiagramIcon, FAMILIES, RelationIcon, TypeIcon, familyOfType } from './icons'
 import { svgUrl } from './iconAssets'
+import { SampleProjects } from './SampleProjects'
 import { pick, setLocale, t, useLocale } from './i18n'
 import LocaleSwitch from './LocaleSwitch'
 import ThemeSwitch from './ThemeSwitch'
@@ -1264,6 +1266,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [activeProjectId, overview, showLibraryTraces])
   const activeGrant = overview?.grant ?? workspace?.spaces.flatMap(space => space.projects).find(project => project.id === activeProjectId)?.grant
   const noAccessibleProjects = workspace?.currentProjectId === ''
+  const hasCurrentProject = !!activeProjectId && workspace?.currentProjectId === activeProjectId
   const [presentation, setPresentation] = useState(false)
   const didEnterFullscreen = useRef(false)
   const [legendOpen, setLegendOpen] = useState(false)
@@ -1274,6 +1277,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const canImport = activeGrant?.canImport === true
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const [spaceDrawerOpen, setSpaceDrawerOpen] = useState(false)
+  const [sampleBrowser, setSampleBrowser] = useState(false)
+  const [projectSample, setProjectSample] = useState<{ sample: SampleProject; diagramId: string }>()
+  const copiedDiagram = useRef<{ project: string; id: string } | null>(null)
+  const [projectError, setProjectError] = useState('')
   const [newProjectDialog, setNewProjectDialog] = useState(false)
   const [newProjectSpace, setNewProjectSpace] = useState('personal')
   const [newProjectName, setNewProjectName] = useState('')
@@ -1472,7 +1479,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
    *  跨项目比大小会把新项目的模型当「过期快照」丢掉（切项目后界面停在上一项目）。 */
   const modelProjectRef = useRef(getProjectId())
   // 定制目录随项目与定义元素更新。快照、命令、撤销和协作更新共用这条路径。
-  const customizationProject = modelProjectRef.current === activeProjectId && !noAccessibleProjects ? activeProjectId : null
+  const customizationProject = modelProjectRef.current === activeProjectId && hasCurrentProject ? activeProjectId : null
   const customizationSignature = useMemo(() => model.elements
     .filter((element) => isDiagramType(element) || isTagDefinition(element))
     .map((element) => JSON.stringify([
@@ -1523,9 +1530,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           setRequirementImportOpen(false)
           if (!nextWorkspace.currentProjectId) {
             setPendingObjectLink(null)
+            if (readObjectLink()) replaceProjectUrl('')
             setProjectHealth(null)
             setConnectionError(null)
-            say('暂无可访问的项目，请联系项目负责人添加成员')
+            say(pick('暂无项目，可以先浏览示例项目', 'No projects yet. Explore the example projects.'))
             return true
           }
           activateProject(nextWorkspace.currentProjectId)
@@ -1579,8 +1587,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [])
 
   useEffect(() => {
-    void refreshProjectOverview()
-  }, [activeProjectId, refreshProjectOverview])
+    if (hasCurrentProject) void refreshProjectOverview()
+  }, [hasCurrentProject, activeProjectId, refreshProjectOverview])
 
   /** 轻量刷新请求序号：丢弃过期响应，避免旧健康信息覆盖新值。 */
   const lightReqRef = useRef(0)
@@ -1668,9 +1676,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   // 校验报告随 revision 变化 debounce 刷新：一连串拖拽 / 微调只触发一次全量校验，
   // 状态栏计数与底部坞都读这一份服务端权威结果，不在浏览器里重算规则。
   useEffect(() => {
+    if (!hasCurrentProject) return
     const handle = window.setTimeout(() => { void loadValidation() }, 350)
     return () => window.clearTimeout(handle)
-  }, [activeProjectId, model.revision, loadValidation])
+  }, [hasCurrentProject, activeProjectId, model.revision, loadValidation])
 
   useEffect(() => {
     try {
@@ -1892,7 +1901,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [connectionError, retryCount, bootstrap])
 
   useEffect(() => {
-    if (noAccessibleProjects) return
+    if (!hasCurrentProject) return
     let socket: WebSocket | null = null
     let timer = 0
     let stopped = false
@@ -1960,7 +1969,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
       socket?.close()
     }
-  }, [refresh, refreshProjectOverview, refreshLight, loadValidation, activeProjectId, session.token, noAccessibleProjects])
+  }, [refresh, refreshProjectOverview, refreshLight, loadValidation, activeProjectId, session.token, hasCurrentProject])
 
   useEffect(() => {
     if (!menu) {
@@ -2067,7 +2076,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   useLayoutEffect(() => {
     if (!workspaceReady || restoredProject === activeProjectId) return
     const saved = readWorkspaceTabs(session.user.username, activeProjectId)
-    const first = model.diagrams[0]
+    const copied = copiedDiagram.current
+    const first = (copied?.project === activeProjectId && model.diagrams.find(d => d.id === copied.id)) || model.diagrams[0]
+    if (copied?.project === activeProjectId) copiedDiagram.current = null
     const kept = saved ? validTabs(saved.tabs, model, TABLE_VIEW_IDS)
       : (first ? [{ kind: 'diagram' as const, id: first.id }] : [])
     const active = kept.find(tab => tabKey(tab) === saved?.active) ?? kept[0]
@@ -5392,7 +5403,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       return tag === 'input' || tag === 'textarea' || tag === 'select' || node.isContentEditable
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (projectPanel) return
+      if (projectPanel || noAccessibleProjects || newProjectDialog || sampleBrowser) return
       if (presentation) {
         if (event.key === 'Escape') exitPresentation()
         return
@@ -5532,7 +5543,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   }, [handleHistory, relationTool, busy, menu, quickMenu, propDialog, moveMessage, selectedRelationId,
     marquee, shapeResize, edgeDrag, drag, canvasPicks, selectionSet, canEditCanvas, canEdit, selected, selectedDiagram, selectedRelation,
     activeDiagramId, positions, movableSelection, copySelection, pasteClipboard,
-    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel, authoring])
+    duplicateSelection, selectAllInDiagram, searchOpen, openSearch, closeSearch, presentation, exitPresentation, projectPanel, authoring, noAccessibleProjects, newProjectDialog, sampleBrowser])
 
   const addToCurrentDiagram = async (elementId: string) => {
     if (!activeDiagramId) {
@@ -7210,15 +7221,56 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     say('已打开项目「{name}」· {space}', { name: project.name, space: spaceLabel })
   }
 
+  const openSamples = () => {
+    setSpaceDrawerOpen(false)
+    setProjectPickerOpen(false)
+    if (noAccessibleProjects && !newProjectDialog) {
+      document.querySelector<HTMLInputElement>('.samples-home input[type=search]')?.focus()
+      return
+    }
+    setSampleBrowser(true)
+  }
+
   const openNewProject = (spaceCode: string) => {
+    if (!canCreateProject) return
+    setProjectSample(undefined)
+    setProjectError('')
     setNewProjectSpace(spaceCode)
     setNewProjectName('')
     setNewProjectDesc('')
     setNewProjectDialog(true)
   }
 
+  const suggestSampleName = (sample: SampleProject, space: string) => {
+    const names = new Set(allProjects.filter(p => p.spaceCode === space).map(p => p.name.toLowerCase()))
+    let name = sample.name
+    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${sample.name} (${i})`
+    return name
+  }
+
+  const copySample = (sample: SampleProject, diagramId: string) => {
+    const space = newProjectDialog ? newProjectSpace : 'personal'
+    if (!newProjectDialog || !newProjectName.trim()
+      || (projectSample && newProjectName === suggestSampleName(projectSample.sample, space))) {
+      setNewProjectName(suggestSampleName(sample, space))
+    }
+    setNewProjectSpace(space)
+    if (!newProjectDialog) setNewProjectDesc('')
+    setProjectSample({ sample, diagramId })
+    setProjectError('')
+    setSampleBrowser(false)
+    setNewProjectDialog(true)
+  }
+
+  const sampleView = (popup: boolean) => <SampleProjects
+    context={{ codeOf, typeInfo, nodeSize, frameDefaultOpen: false }}
+    initialId={popup && newProjectDialog ? projectSample?.sample.id : undefined}
+    onCopy={canCreateProject ? copySample : undefined}
+    onBlank={!popup && canCreateProject ? () => openNewProject('personal') : undefined}
+    onClose={popup ? () => setSampleBrowser(false) : undefined} />
+
   const submitNewProject = async () => {
-    if (!newProjectName.trim()) {
+    if (!canCreateProject || busy || !newProjectName.trim()) {
       return
     }
     beginBusy()
@@ -7227,27 +7279,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         spaceCode: newProjectSpace,
         name: newProjectName.trim(),
         description: newProjectDesc.trim(),
-      })
+      }, projectSample?.sample.id)
       setNewProjectDialog(false)
       setOpenSpaces((previous) => new Set(previous).add(created.spaceCode))
+      copiedDiagram.current = projectSample ? { project: created.id, id: projectSample.diagramId } : null
       activateProject(created.id)
       setProjectPickerOpen(false)
       setSpaceDrawerOpen(false)
       say('已创建并打开项目「{name}」', { name: created.name })
     } catch (error) {
-      say('新建项目失败：{error}', { error: errorMessage(error) })
+      setProjectError(t('新建项目失败：{error}', { error: errorMessage(error) }))
     } finally {
       endBusy()
     }
   }
 
-  /**
-   * 删除项目。
-   *
-   * <p>删掉当前项目时必须先把请求头切到别的项目，否则后续 refresh() 会带着
-   * 已经不存在的 project id 打到服务端（目录接口会回退到主示例项目，
-   * 模型接口则直接 404，界面就卡在空壳上）。</p>
-   */
+  /** 删除当前项目时优先切换到可访问的项目，目录为空则回到示例页。 */
   const confirmDeleteProject = async () => {
     const target = deleteProjectTarget
     if (!target || busy) {
@@ -8619,12 +8666,16 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   deleteSelectionRef.current = deleteSelection
   renameSelectionRef.current = renameSelection
 
+  const projectEntries: MenuDef['entries'] = [
+    { label: '新建项目…', run: () => openNewProject('personal'), disabled: !canCreateProject },
+    { label: pick('示例项目…', 'Example projects…'), run: openSamples },
+    { label: '工作空间面板', run: () => setSpaceDrawerOpen(true) },
+  ]
   const menus: MenuDef[] = [
     {
       label: '文件',
       entries: [
-        { label: '新建项目…', run: () => setNewProjectDialog(true), disabled: !canCreateProject },
-        { label: '工作空间面板', run: () => setSpaceDrawerOpen(true) },
+        ...projectEntries,
         'separator',
         { label: '新建元素…', run: () => openCreate(null) },
         { label: '新建图…', run: () => openDiagramDialog(null) },
@@ -8857,6 +8908,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     },
   ]
 
+  const visibleMenus: MenuDef[] = noAccessibleProjects
+    ? [{ label: '文件', entries: projectEntries }, ...menus.filter(item => item.label === '帮助')]
+    : menus
+
   return (
     <div className={`app${presentation ? ' presenting' : ''}`} data-model-revision={model.revision}>
       {adminOpen && (
@@ -8879,7 +8934,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <span className="mark" aria-hidden="true" />
             <strong>Scofen Modeler Studio</strong>
           </span>
-          {menus.map((menu) => (
+          {visibleMenus.map((menu) => (
             <div className="mb-item" key={menu.label}>
               <button
                 type="button"
@@ -8918,7 +8973,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             </div>
           ))}
           <span className="mb-fill" />
-          <button type="button" className="project-menu-button" disabled={!activeGrant?.canView}
+          <button type="button" className="project-menu-button" hidden={noAccessibleProjects} disabled={!activeGrant?.canView}
             onClick={() => { setProjectPanel({ section: 'review' }); void refreshProjectOverview() }}>项目工作区</button>
           <LocaleSwitch compact />
           <ThemeSwitch />
@@ -8935,8 +8990,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           </div>
         </nav>
 
-        <div className="toolbar">
+        {!noAccessibleProjects && <div className="toolbar">
           <div className="tb-icons">
+            <button type="button" className="tbi" data-open-samples="toolbar"
+              title={pick('示例项目', 'Example projects')} aria-label={pick('示例项目', 'Example projects')} onClick={openSamples}>
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M10 5Q6 2 1.5 4v12q4.5-2 8.5 1 4-3 8.5-1V4Q14 2 10 5v12" />
+              </svg>
+            </button>
+            <span className="tbi-sep" />
             <button type="button" className="tbi" title={t('新建元素…')} disabled={!canEdit} onClick={() => openCreate(null)}>＋</button>
             <button type="button" className="tbi" title={t('新建图…')} disabled={!canEdit} onClick={() => openDiagramDialog(null)}>▧</button>
             <button type="button" className="tbi" title={t('新建关系…')} disabled={!canEdit || !activeDiagramObj} onClick={openRelationDialog}>↔</button>
@@ -8977,6 +9039,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <div className="project-popover">
               <div className="pp-head">
                 <span>{t('工作空间与项目')}</span>
+                <button type="button" data-open-samples="picker" onClick={openSamples}>{pick('示例项目', 'Examples')}</button>
                 <button
                   type="button"
                   onClick={() => { setSpaceDrawerOpen(true); setProjectPickerOpen(false) }}
@@ -8994,6 +9057,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                       <button
                         type="button"
                         title={t('在{space}新建项目', { space: space.label })}
+                        disabled={!canCreateProject}
                         onClick={() => openNewProject(space.code)}
                       >＋</button>
                     </div>
@@ -9052,11 +9116,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           <span className="pill">SysML 1.6 · UML 2.5.1</span>
           <span className="pill rev">{t('rev {revision}', { revision: health?.revision ?? model.revision })}</span>
         </div>
-        </div>
+        </div>}
       </header>
 
       <div
-        className={`workspace ${toolboxCollapsed ? 'toolbox-collapsed' : ''}${presentation ? ' presenting' : ''}`}
+        className={`workspace ${noAccessibleProjects ? 'empty-workspace ' : ''}${toolboxCollapsed ? 'toolbox-collapsed' : ''}${presentation ? ' presenting' : ''}`}
         style={{
           '--dock-left': `${Math.round(dockWidths.left)}px`,
           '--dock-tool': `${Math.round(dockWidths.tool)}px`,
@@ -9100,9 +9164,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               type="button"
               className="space-add"
               title={t('新建项目')}
+              disabled={!canCreateProject}
               onClick={() => openNewProject('personal')}
             >＋</button>
           </div>
+          <button type="button" className="space-samples" data-open-samples="drawer" onClick={openSamples}>
+            <DiagramIcon code="bdd" size={16} />{pick('示例项目', 'Example projects')}<span aria-hidden="true">›</span>
+          </button>
           <div className="space-scroll">
             {(workspace?.spaces ?? []).map((space) => (
               <div className="space-group" key={space.code}>
@@ -9126,6 +9194,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                         type="button"
                         className="space-owner-add"
                         title={t('在{space}新建项目', { space: space.label })}
+                        disabled={!canCreateProject}
                         onClick={() => openNewProject(space.code)}
                       >＋</button>
                     </div>
@@ -10203,6 +10272,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </aside>
 
         <main className={`canvas${presentation ? ' presentation' : ''}`} ref={canvasRef}>
+          {noAccessibleProjects ? sampleView(false) : <>
           <div className="doc-tabs" role="tablist" aria-label={t('已打开的标签页')}>
             {restoredProject === activeProjectId && tabs.map((tab) => {
               const key = tabKey(tab)
@@ -10797,10 +10867,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           )}
           </>
           )}
+          </>}
         </main>
       </div>
 
-      {bottomDockOpen && (
+      {bottomDockOpen && !noAccessibleProjects && (
         <section className="bottom-dock" aria-label={t('校验与追溯')}>
           <div className="bd-head">
             <div className="bd-tabs" role="tablist">
@@ -10946,6 +11017,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       )}
 
       <footer className="statusbar">
+        {noAccessibleProjects ? <div className="sb-group sb-left">
+          <span className="sb-item">{pick('示例预览不会在工作空间中创建项目', 'Previewing examples does not create a workspace project.')}</span>
+        </div> : <>
         {sharedStyleError && <span role="alert" title={sharedStyleError}>共享样式加载失败</span>}
         <div className="sb-group sb-left">
           <span className="sb-item sb-selected">
@@ -11003,6 +11077,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             {health?.status === 'UP' ? t('在线') : t('未连接')}
           </span>
         </div>
+        </>}
       </footer>
 
       {menu && (
@@ -11483,17 +11558,35 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         </div>
       )}
 
+      {sampleBrowser && sampleView(true)}
       {newProjectDialog && (
-        <div className="modal-overlay" onPointerDown={() => setNewProjectDialog(false)}>
-          <div className="modal" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="modal-overlay" onPointerDown={() => { if (!busy) setNewProjectDialog(false) }}>
+          <form className="modal project-create" role="dialog" aria-modal="true" aria-label={t('新建项目')}
+            onSubmit={event => { event.preventDefault(); void submitNewProject() }}
+            onKeyDown={event => {
+              event.stopPropagation()
+              if (event.key === 'Escape' && !busy) setNewProjectDialog(false)
+            }}
+            onPointerDown={event => event.stopPropagation()}>
             <h2 className="modal-title">
               <TypeIcon code="PACKAGE" size={18} />
               {t('新建项目')}
             </h2>
-            <p className="modal-sub">{t('在指定空间下创建并立即打开项目')}</p>
+            <div className="project-source">
+              <span>{projectSample ? pick('示例来源', 'Example') : pick('空白项目', 'Blank project')}</span>
+              {projectSample && <strong>{projectSample.sample.name}</strong>}
+              <button type="button" disabled={busy} onClick={openSamples}>{projectSample ? pick('更换示例', 'Change') : pick('浏览示例', 'Browse examples')}</button>
+              {projectSample && <button type="button" disabled={busy} onClick={() => { setProjectSample(undefined); setProjectError('') }}>{pick('改为空白', 'Use blank')}</button>}
+            </div>
             <label className="field">
               <span>{t('所属空间')}</span>
-              <select value={newProjectSpace} onChange={(event) => setNewProjectSpace(event.target.value)}>
+              <select value={newProjectSpace} disabled={busy} onChange={(event) => {
+                if (projectSample && newProjectName === suggestSampleName(projectSample.sample, newProjectSpace)) {
+                  setNewProjectName(suggestSampleName(projectSample.sample, event.target.value))
+                }
+                setNewProjectSpace(event.target.value)
+                setProjectError('')
+              }}>
                 {(workspace?.spaces ?? []).map((space) => (
                   <option key={space.code} value={space.code}>{space.label}</option>
                 ))}
@@ -11502,30 +11595,27 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
             <label className="field">
               <span>{t('项目名称')}</span>
               <input
-                value={newProjectName}
-                onChange={(event) => setNewProjectName(event.target.value)}
+                autoFocus disabled={busy} maxLength={80} value={newProjectName}
+                onChange={(event) => { setNewProjectName(event.target.value); setProjectError('') }}
                 placeholder={t('例如：制动系统模型')}
               />
             </label>
             <label className="field">
               <span>{t('描述（可选）')}</span>
               <input
-                value={newProjectDesc}
+                disabled={busy} maxLength={1024} value={newProjectDesc}
                 onChange={(event) => setNewProjectDesc(event.target.value)}
                 placeholder={t('一句话说明项目范围')}
               />
             </label>
-            <p className="hint">{t('创建后会立即打开该项目并分配独立的内存态模型；服务重启后回到初始基线。')}</p>
+            {projectError && <p role="alert" className="project-error">{projectError}</p>}
             <div className="modal-actions">
-              <button type="button" onClick={() => setNewProjectDialog(false)}>{t('取消')}</button>
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || !newProjectName.trim()}
-                onClick={() => void submitNewProject()}
-              >{t('创建')}</button>
+              <button type="button" disabled={busy} onClick={() => setNewProjectDialog(false)}>{t('取消')}</button>
+              <button type="submit" className="primary" disabled={busy || !newProjectName.trim()}>
+                {projectSample ? pick('创建并打开副本', 'Create and open copy') : t('创建')}
+              </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 

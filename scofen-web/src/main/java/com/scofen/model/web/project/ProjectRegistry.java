@@ -112,6 +112,21 @@ public class ProjectRegistry {
                 || WorkspaceDirectory.CURRENT_PROJECT_ID.equals(projectId);
     }
 
+    /** 仅用于目录尚未发布的新项目。副本从自己的首版开始，不继承示例的撤销历史。 */
+    public void initializeSample(String projectId, ModelSnapshot snapshot) {
+        if (isPrimary(projectId) || directory.findProject(projectId).isPresent() || isOpened(projectId)) {
+            throw new IllegalArgumentException("示例只能用于新建项目");
+        }
+        PersistenceService persistence = factory.forProject(projectId);
+        var repository = new InMemoryModelRepository();
+        repository.load(snapshot);
+        var executor = new CommandExecutor(repository, new ValidationEngine(), broker.forProject(projectId),
+                new UndoStack(), persistence);
+        addWriteGuard(projectId, executor);
+        if (persistence.isEnabled()) persistence.save(snapshot);
+        runtimes.put(projectId, executor);
+    }
+
     private CommandExecutor create(String projectId) {
         PersistenceService persistence = factory.forProject(projectId);
         InMemoryModelRepository repository = new InMemoryModelRepository();

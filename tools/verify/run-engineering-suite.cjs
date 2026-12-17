@@ -33,6 +33,7 @@ async function run() {
   const database=process.env.SCOFEN_USE_TEST_MYSQL==='1'
   if(database&&!/^jdbc:mysql:\/\/127\.0\.0\.1:\d+\/scofen\?/.test(process.env.SCOFEN_TEST_MYSQL_URL||''))throw Error('Database acceptance requires the isolated local database runner.')
   const args = ['-jar', jar, '--server.port=' + port, '--server.servlet.context-path=/scofen/modelerStudio', '--scofen.persistence.mode='+(database?'mysql':'memory'), '--scofen.auth.admin-password=' + password]
+  if (!database && process.env.SCOFEN_TEST_SEED_DEMO !== '0') args.push('--scofen.workspace.seed-demo=true')
   if (process.env.SCOFEN_TEST_STATIC) args.push('--spring.web.resources.static-locations=' + pathToFileURL(path.resolve(process.env.SCOFEN_TEST_STATIC) + path.sep).href + ',classpath:/static/')
   const databaseEnv=database?{...process.env,SPRING_DATASOURCE_URL:process.env.SCOFEN_TEST_MYSQL_URL,SPRING_DATASOURCE_USERNAME:process.env.SCOFEN_TEST_MYSQL_USERNAME,SPRING_DATASOURCE_PASSWORD:process.env.SCOFEN_TEST_MYSQL_PASSWORD}:process.env
   java = launch(process.env.SCOFEN_JAVA || 'java', args, 'java.log',databaseEnv)

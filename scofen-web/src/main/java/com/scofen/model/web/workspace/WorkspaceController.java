@@ -102,8 +102,7 @@ public class WorkspaceController {
                 row.put("current", isActive);
                 row.put("editable", grant == null || grant.canEdit());
                 if (grant != null) row.put("grant", grant);
-                // 主示例项目是目录为空 / 当前项目失效时的回退目标，服务端拒绝删除；
-                // 由服务端下发 deletable，前端据此决定是否显示删除入口，避免「点了一定失败」。
+                // 旧版内置运行时仍受保护；从示例库创建的副本按普通项目管理。
                 row.put("deletable", !WorkspaceDirectory.CURRENT_PROJECT_ID.equals(project.id())
                         && (grant == null || grant.canManage()));
                 row.put("opened", runtime != null);
@@ -131,6 +130,39 @@ public class WorkspaceController {
         result.put("spaces", spaces);
         result.put("note", "仅显示有访问权限的项目");
         return result;
+    }
+
+    @GetMapping("/examples")
+    @RequiresPermission(Permission.MODEL_VIEW)
+    public List<SampleProjects.Example> examples() {
+        return SampleProjects.CATALOG;
+    }
+
+    private SampleProjects.Example example(String id) {
+        return examples().stream().filter(item -> item.id().equals(id)).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "示例项目不存在"));
+    }
+
+    @GetMapping("/examples/{id}")
+    @RequiresPermission(Permission.MODEL_VIEW)
+    public ModelSnapshot previewExample(@PathVariable("id") String id) {
+        var sample = example(id);
+        return SampleProjects.instantiate(sample, sample.name());
+    }
+
+    @PostMapping("/examples/{id}/projects")
+    @RequiresPermission({Permission.MODEL_VIEW, Permission.PROJECT_CREATE})
+    public Map<String, Object> copyExample(@PathVariable("id") String id, @RequestBody Map<String, Object> body,
+            @RequestAttribute(AuthController.PRINCIPAL_ATTRIBUTE) Principal principal) {
+        var sample = example(id);
+        try {
+            var project = directory.addProject(text(body.getOrDefault("spaceCode", WorkspaceDirectory.PERSONAL)),
+                    text(body.get("name")), text(body.get("description")), principal.username(),
+                    created -> projects.initializeSample(created.id(), SampleProjects.instantiate(sample, created.name())));
+            return Map.of("id", project.id(), "name", project.name(), "spaceCode", project.spaceCode());
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
     }
 
     /** 在空间下新建项目目录项；创建后前端会立即打开它。 */
@@ -185,7 +217,6 @@ public class WorkspaceController {
             result.put("runtimeDropped", runtimeDropped);
             return result;
         } catch (IllegalArgumentException ex) {
-            // 主示例项目受保护：它是目录为空 / 当前项目失效时的回退目标。
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
         }
     }

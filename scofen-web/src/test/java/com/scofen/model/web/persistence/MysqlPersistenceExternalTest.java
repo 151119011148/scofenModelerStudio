@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>覆盖四件事：整包回载一致、项目间快照隔离、目录落库（重启不丢）、
  * 以及快照保留窗口不会无限膨胀。</p>
  */
-@SpringBootTest(properties = "scofen.persistence.mode=mysql")
+@SpringBootTest(properties = {"scofen.persistence.mode=mysql", "scofen.workspace.seed-demo=true"})
 @EnabledIfEnvironmentVariable(named = "SCOFEN_TEST_MYSQL_URL", matches = ".+")
 class MysqlPersistenceExternalTest {
 

@@ -1,6 +1,7 @@
 package com.scofen.model.web.workspace;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -8,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -24,7 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p><b>落库模式</b>：目录本身也要持久化。模型快照按项目 id 落库，
  * 若目录只在内存里，重启后项目列表复位，先前落库的模型就再也回不来，
  * 「重启不丢」就成了空话。因此落库模式下目录从 {@link ProjectDirectoryStore} 读取，
- * 首次启动（库为空）时把内置默认目录写入库。</p>
+ * 空目录也是有效状态。内置示例在独立的示例库提供，创建副本才进入目录。</p>
  */
 @Component
 public final class WorkspaceDirectory {
@@ -49,28 +51,20 @@ public final class WorkspaceDirectory {
     private final ProjectDirectoryStore store;
 
     public WorkspaceDirectory() {
-        this(new NoopProjectDirectoryStore());
+        this(new NoopProjectDirectoryStore(), true);
     }
 
-    /**
-     * Spring 走这个构造器注入目录存储。
-     * <b>必须显式标 {@code @Autowired}</b>：本类有两个构造器时，Spring 默认选无参的那个，
-     * 于是目录存储会退化成内存实现——目录不落库，重启后目录复位、
-     * 先前落库的模型再也回不来。
-     */
-    @Autowired
     public WorkspaceDirectory(ProjectDirectoryStore store) {
+        this(store, false);
+    }
+
+    /** 仅显式开启的演示环境和旧版验收用例预装可写项目。 */
+    @Autowired
+    public WorkspaceDirectory(ProjectDirectoryStore store,
+                              @Value("${scofen.workspace.seed-demo:false}") boolean seedDemo) {
         this.store = store == null ? new NoopProjectDirectoryStore() : store;
-        if (this.store.enabled()) {
-            List<ProjectDirectoryStore.ProjectRow> rows = this.store.loadAll();
-            if (rows.isEmpty()) {
-                seedDefaults();
-            } else {
-                rows.forEach(row -> put(row, false));
-            }
-        } else {
-            seedDefaults();
-        }
+        if (this.store.enabled()) this.store.loadAll().forEach(row -> put(row, false));
+        if (seedDemo && projects.isEmpty()) seedDefaults();
     }
 
     /** 内置默认目录；落库模式下首次启动会写入库，之后由库接管。 */
@@ -121,8 +115,7 @@ public final class WorkspaceDirectory {
     /**
      * 删除项目目录项。
      *
-     * <p>主示例项目是「当前项目已被删 / 未知项目」时的回退目标，也是新目录为空时的种子，
-     * 所以不允许删除——否则目录接口会回退到一个不存在的项目上。</p>
+     * <p>保留旧版内置运行时的保护。用户创建的示例副本使用普通项目 ID。</p>
      *
      * <p>目录行删除后，落库模式下 {@code scofen_model_snapshot} 由外键
      * {@code ON DELETE CASCADE} 一并清掉，不会留下取不回来的孤儿快照。</p>
@@ -150,7 +143,12 @@ public final class WorkspaceDirectory {
         return addProject(spaceCode, name, description, PERSONAL.equals(spaceCode) ? "我" : "系统工程组");
     }
 
-    public synchronized Project addProject(String spaceCode, String name, String description, String owner) {
+    public Project addProject(String spaceCode, String name, String description, String owner) {
+        return addProject(spaceCode, name, description, owner, project -> {});
+    }
+
+    synchronized Project addProject(String spaceCode, String name, String description, String owner,
+                                    Consumer<Project> initialize) {
         if (spaces.stream().noneMatch(space -> space.code().equals(spaceCode))) {
             throw new IllegalArgumentException("未知空间：" + spaceCode);
         }
@@ -171,6 +169,13 @@ public final class WorkspaceDirectory {
         }
         Project project = new Project(id, trimmed, row.description(), owner,
                 LocalDate.now().toString(), "可打开", false, true, spaceCode);
+        // 完成首个快照后才对其他会话可见，避免打开到空白项目。
+        try {
+            initialize.accept(project);
+        } catch (RuntimeException failure) {
+            if (store.enabled()) store.delete(id);
+            throw failure;
+        }
         list.add(0, project);
         return project;
     }

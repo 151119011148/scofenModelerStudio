@@ -4,6 +4,8 @@
 
 ## 脚本
 
+示例项目验收从空工作空间开始。使用最新前端构建的 JAR，运行 `SCOFEN_TEST_SEED_DEMO=0 node tools/verify/run-engineering-suite.cjs tools/verify/sample-projects-e2e.mjs`。其他依赖旧示例数据的内存验收由运行器显式预装测试项目。手动启动旧用例时可加 `--scofen.workspace.seed-demo=true`。
+
 | 脚本 | 覆盖 |
 | --- | --- |
 | **model-clipboard-e2e.mjs** | 创建独立测试项目，实测元素/包及其子元素与所属图的深复制、内部引用、颜色尺寸和折线、连续粘贴命名和偏移、Ctrl+C/V/D、引用图形、一步撤销重做、原生文本复制粘贴与刷新保存。使用 APP_URL、CDP_PORT、SCOFEN_PASSWORD，截图目录可通过 SCOFEN_SHOTS 指定；运行于测试服务，不操作已有项目 |

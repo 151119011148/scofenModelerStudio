@@ -14,7 +14,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** 完整 Spring 上下文启动 + 三层模型树与九图示例数据注入。 */
-@SpringBootTest
+@SpringBootTest(properties = "scofen.workspace.seed-demo=true")
 class ScofenApplicationTests {
 
     @Autowired

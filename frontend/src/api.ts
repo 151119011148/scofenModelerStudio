@@ -221,8 +221,19 @@ export function publicModelApi(project: string) {
     specification: () => call<unknown>('openapi.json'),
     preview: (body: unknown) => call<{ revision: number; changes: Difference[] }>('transactions/preview', body), commit: (body: unknown) => call<Patch>('transactions', body) }
 }
-export const createProject = (payload: { spaceCode: string; name: string; description: string }) =>
-  request<{ id: string; name: string; spaceCode: string }>(`${BASE}api/workspaces/projects`, {
+export interface SampleProject {
+  id: string
+  name: string
+  description: string
+  language: string
+  diagrams: string[]
+}
+export const getSampleProjects = () => request<SampleProject[]>(`${BASE}api/workspaces/examples`)
+export const previewSample = (id: string, signal: AbortSignal) =>
+  request<ModelSnapshot>(`${BASE}api/workspaces/examples/${encodeURIComponent(id)}`, { signal })
+
+export const createProject = (payload: { spaceCode: string; name: string; description: string }, sampleId?: string) =>
+  request<{ id: string; name: string; spaceCode: string }>(`${BASE}api/workspaces/${sampleId ? 'examples/' + encodeURIComponent(sampleId) + '/' : ''}projects`, {
     method: 'POST',
     headers: { 'X-Scofen-Session': WEB_SESSION },
     body: JSON.stringify(payload),

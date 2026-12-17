@@ -303,7 +303,7 @@ export interface WorkspaceProject {
   current: boolean
   editable: boolean
   grant?: ProjectGrant
-  /** 是否允许删除；主示例项目是目录回退目标，服务端标记为不可删。 */
+  /** 示例副本和其他项目共用服务端下发的删除权限。 */
   deletable?: boolean
   /** 是否已在服务端建立内存态模型运行时。 */
   opened: boolean
