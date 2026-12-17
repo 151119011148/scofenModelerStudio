@@ -420,6 +420,84 @@ for (const [kind, type, relation] of [
   })
 }
 
+test('auto keeps an existing requirement column on either side, while explicit vertical direction wins', () => {
+  const elements = ['overall', 'first', 'last', 'note'].map(id =>
+    ({ id, type: id === 'note' ? 'Comment' : 'Requirement', name: id }))
+  const relationships = ['first', 'last'].map(id => ({ id, sourceId: id, targetId: 'overall', type: 'deriveReqt' }))
+  const input = { diagramKind: 'req', elements, relationships, bounds: { maxX: 3000, maxY: 3000 },
+    nodeSize: { width: 200, height: 96 }, direction: 'auto' }
+  for (const left of [true, false]) {
+    const column = left ? 10 : 710
+    const originals = new Map([
+      ['overall', { x: 360, y: 170, w: 200, h: 96 }],
+      ['first', { x: column, y: 100, w: 200, h: 96 }],
+      ['last', { x: column, y: 260, w: 200, h: 96 }],
+    ])
+    const [parent, first, last] = layoutRequirementHierarchy(input, originals)
+    assert.equal(first.x, last.x)
+    assert.equal(first.x < parent.x, left)
+    assert.equal(parent.y, (first.y + last.y) / 2)
+    const [top, ...peers] = layoutRequirementHierarchy({ ...input, direction: 'down' }, originals)
+    assert.ok(top.y < peers[0].y)
+    assert.equal(peers[0].y, peers[1].y)
+  }
+})
+
+test('derived requirements use ordered single elbows, a direct middle link and a clear note margin', () => {
+  for (const mirror of [false, true]) {
+    const place = (id, x, y) => box(id, mirror ? 1600 - x - 352 : x, y, 352, 192)
+    const parent = place('parent', 136, 734)
+    const siblings = Array.from({ length: 8 }, (_, i) => place('child-' + i, 1106, 76 + i * 236))
+    const note = place('note', 36, 76)
+    const nodes = [parent, note, ...siblings]
+    const lines = siblings.map(({ id }) => ({ id, sourceId: id, targetId: parent.id, type: 'deriveReqt' }))
+    const edges = diagramEdgesFor(lines.reverse(), 'req-test', nodes, 'req')
+    const { edges: input } = automaticRoutingInput({ nodes, edges })
+    const routes = routeDiagramEdges(nodes, input)
+    const reverse = routeDiagramEdges(nodes, [...input].reverse())
+    const paths = siblings.map(child => {
+      const route = routes.get(child.id)
+      assert.deepEqual(route, reverse.get(child.id))
+      assert.equal(route[0].x, mirror ? child.rect.x + child.rect.w : child.rect.x)
+      assert.equal(route[0].y, route[1].y)
+      assert.ok(routeClearsObstacles(route, child, parent, nodes))
+      return route
+    })
+    assert.equal(paths[3].length, 2)
+    const gap = (path) => mirror ? note.rect.x - path[1].x : path[1].x - note.rect.x - note.rect.w
+    assert.ok(gap(paths[0]) >= 26)
+    for (const [branches, y] of [[paths.slice(0, 3), 734], [paths.slice(4).reverse(), 926]]) {
+      branches.forEach((path, index) => {
+        assert.equal(path.length, 3)
+        assert.deepEqual(path[2], { x: path[1].x, y })
+        if (index) assert.ok(gap(path) > gap(branches[index - 1]), 'nested vertical legs never cross')
+      })
+    }
+  }
+})
+
+test('requirement elbows supersede old automatic detours, respect manual routes, and fall back around obstacles', () => {
+  const hub = box('hub', 100, 300, 200, 100)
+  const a = box('a', 665, 50)
+  const b = box('b', 665, 500)
+  const nodes = [a, b, hub]
+  const lines = [a, b].map(({ id }) => ({ id, sourceId: id, targetId: 'hub', type: 'deriveReqt' }))
+  const old = [{ x: 665, y: 89 }, { x: 440, y: 89 }, { x: 440, y: 340 }, { x: 300, y: 340 }]
+  lines[0].properties = { 'autoRoute:d': old }
+  const routes = items => routeDiagramEdges(items, diagramEdgesFor(lines, 'd', items, 'req'))
+  const preferred = routes(nodes).get('a')
+  assert.equal(preferred.length, 3)
+  assert.equal(preferred.at(-1).y, hub.rect.y)
+  const blocked = [...nodes, box('obstacle', 360, 45, 110, 95)]
+  const alternative = routes(blocked).get('a')
+  assert.notDeepEqual(alternative, preferred)
+  assert.ok(routeClearsObstacles(alternative, a, hub, blocked))
+  lines[0].properties = { 'route:d': old }
+  assert.deepEqual(routes(nodes).get('a'), old)
+  assert.ok(diagramEdgesFor(lines, 'd', nodes, 'bdd').every(edge => !edge.branch))
+  assert.ok(diagramEdgesFor(lines.map(line => ({ ...line, type: 'verify' })), 'd', nodes, 'req').every(edge => !edge.branch))
+})
+
 test('saved manual and cached paths reserve their endpoint and occupied segments', () => {
   const nodes = [box('origin', 100, 90, 100, 80), box('manual', 430, 90, 100, 80), box('next', 430, 225, 100, 80)]
   const manual = [{ x: 200, y: 130 }, { x: 430, y: 130 }]

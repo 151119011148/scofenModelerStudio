@@ -2,6 +2,7 @@ import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './
 import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, isRequirementHierarchyRelation, nearestRouteAnchor,
   normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
+import { requirementFanPaths } from './requirementFan'
 import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
 import { METRICS } from './shapeStyle'
@@ -217,6 +218,7 @@ export function usesDirectUseCaseDefault(kind: string, type: string) {
 
 export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramId: string, baseRoutingNodes: RoutingNode[], kind = ''): DiagramEdge[] {
   const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
+  const fanPaths = kind === 'req' ? requirementFanPaths(visibleRelations, byId) : undefined
   const neighbors = new Map<string, Set<string>>()
   const structural = (type: string) => ['association', 'containment', 'composition', 'aggregation', 'generalization'].includes(normalizeRelKey(type))
   const rankRelation = (type: string) => kind === 'bdd' ? structural(type) : isRequirementHierarchyRelation(type)
@@ -259,6 +261,7 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
       straight: lineRouting === 'straight',
       preferStraight: !lineRouting && usesDirectUseCaseDefault(kind, relation.type),
       preferredAxis,
+      branch: fanPaths?.get(relation.id),
       manual: adjusted ?? undefined,
       cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
       sourceAnchor, targetAnchor,

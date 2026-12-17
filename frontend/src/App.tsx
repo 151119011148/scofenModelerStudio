@@ -4278,7 +4278,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         }
         const layered = strategy === 'auto' || strategy === 'layered'
         const hierarchy = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input)
-          : layered && diagram.kind === 'req' ? layoutRequirementHierarchy(input) : null
+          : layered && diagram.kind === 'req' ? layoutRequirementHierarchy(input, originals) : null
         const specialized = hierarchy ?? (layered && diagram.kind === 'uc' ? layoutUseCases(input) : null)
         if (layered && !specialized && !hasSwimlanes && !engine) {
           const { createLayeredLayout } = await import('./elkLayout')

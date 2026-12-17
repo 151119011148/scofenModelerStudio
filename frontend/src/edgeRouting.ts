@@ -5,6 +5,7 @@ export type RoutingNode = { id: string; rect: RouteRect; avoid: boolean; footpri
 export type DiagramEdge = {
   id: string; sourceId: string; targetId: string
   fixed?: RoutePoint[]; manual?: RoutePoint[]; cached?: RoutePoint[]
+  branch?: RoutePoint[]
   sourceAnchor?: RouteAnchor; targetAnchor?: RouteAnchor
   straight?: boolean
   preferStraight?: boolean
@@ -353,8 +354,8 @@ function equalPath(a?: RoutePoint[], b?: RoutePoint[]): boolean {
 
 export function automaticRoutingInput({ nodes, edges }: RoutingInput): RoutingInput {
   // Each relationship keeps its place in automatic routing, even after its displayed path is edited.
-  return { nodes, edges: edges.map(({ id, sourceId, targetId, cached, straight, preferStraight, preferredAxis }) =>
-    ({ id, sourceId, targetId, cached, straight, preferStraight, preferredAxis })) }
+  return { nodes, edges: edges.map(({ id, sourceId, targetId, cached, branch, straight, preferStraight, preferredAxis }) =>
+    ({ id, sourceId, targetId, cached, branch, straight, preferStraight, preferredAxis })) }
 }
 
 function pinnedManualRoute(edge: DiagramEdge, source: Node, target: Node, footprints: RouteRect[]): RoutePoint[] | undefined {
@@ -419,7 +420,7 @@ export function previewDiagramRoutes(input: RoutingInput, reference?: RoutingRef
       edge.straight === before.straight && edge.preferStraight === before.preferStraight &&
       edge.preferredAxis === before.preferredAxis && equalAnchor(edge.sourceAnchor, before.sourceAnchor) &&
       equalAnchor(edge.targetAnchor, before.targetAnchor) && equalPath(edge.manual, before.manual) &&
-      equalPath(edge.cached, before.cached) && equalPath(edge.fixed, before.fixed))
+      equalPath(edge.branch, before.branch) && equalPath(edge.cached, before.cached) && equalPath(edge.fixed, before.fixed))
     if (previous && sameEdge && !changed.has(source.id) && !changed.has(target.id)) {
       routes.set(edge.id, previous)
       continue
@@ -473,7 +474,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
   const occupied: Segment[] = []
   const diagonals: Diagonal[] = []
   const anchors = new Map<string, RoutePoint[]>()
-  const pending: { id: string; from: End; to: End; cached?: RoutePoint[]; straight: boolean; preferStraight: boolean; alignBranches: boolean }[] = []
+  const pending: { id: string; from: End; to: End; cached?: RoutePoint[]; branch?: RoutePoint[]; straight: boolean; preferStraight: boolean; alignBranches: boolean }[] = []
   const obstacles = [...new Set(obstaclesFor(nodes))]
   const footprints = [...new Set(nodes.flatMap((node) => node.footprint ? [node.footprint] : []))]
   function record(id: string, source: Node, target: Node, route: RoutePoint[]) {
@@ -527,7 +528,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
       : useVertical ? (down ? 'top' : 'bottom') : useHorizontal ? (right ? 'left' : 'right') : side(baseline.at(-1)!, target.rect)
     const from = addEnd(source, target, sourceSide, id, startAnchor)
     const to = addEnd(target, source, targetSide, id, endAnchor)
-    pending.push({ id, from, to, cached, straight: direct, preferStraight, alignBranches: preferredAxis !== undefined })
+    pending.push({ id, from, to, cached, branch: edge.branch, straight: direct, preferStraight, alignBranches: preferredAxis !== undefined })
   }
   for (const ends of groups.values()) {
     const { node: { rect }, side } = ends[0]
@@ -544,7 +545,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
   // Reserve straight edges first so the orthogonal router can avoid their actual diagonals.
   const routingPriority = (edge: typeof pending[number]) => edge.straight ? 2 : edge.preferStraight ? 1 : 0
   pending.sort((a, b) => routingPriority(b) - routingPriority(a))
-  for (const { id, from, to, cached, straight, preferStraight, alignBranches } of pending) {
+  for (const { id, from, to, cached, branch, straight, preferStraight, alignBranches } of pending) {
     const s = from.node.rect
     const t = to.node.rect
     const boxes = routeObstacles(from.node, to.node, obstacles)
@@ -568,12 +569,15 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
         continue
       }
     }
-    if (cached && !from.anchor && !to.anchor && clearsBoxes(cached, from.node, to.node, boxes)
-      && anchorSpacing(cached[0], sourceAnchors) === ANCHOR_GAP
-      && anchorSpacing(cached[cached.length - 1], targetAnchors) === ANCHOR_GAP
-      && segments(cached).every((leg) => boxes.every(box => proximityCost(leg, box) === 0)
-        && occupied.every(used => !contact(leg, used)) && diagonals.every(diagonal => !diagonalContact(leg, diagonal)))) {
-      record(id, from.node, to.node, cached)
+    const usable = (path: RoutePoint[]) => !from.anchor && !to.anchor && clearsBoxes(path, from.node, to.node, boxes)
+      && anchorSpacing(path[0], sourceAnchors) === ANCHOR_GAP
+      && anchorSpacing(path[path.length - 1], targetAnchors) === ANCHOR_GAP
+      && segments(path).every(leg => boxes.every(box => proximityCost(leg, box) === 0)
+        && occupied.every(used => !contact(leg, used)) && diagonals.every(diagonal => !diagonalContact(leg, diagonal)))
+    // A clear sibling branch takes precedence over a stale ELK detour. Manual routes were reserved above.
+    const preferred = branch && usable(branch) ? branch : cached && usable(cached) ? cached : undefined
+    if (preferred) {
+      record(id, from.node, to.node, preferred)
       continue
     }
     const candidate = (sourceSide: Side, targetSide: Side, searchDepth: number, sourceShift = 0, targetShift = 0) => {

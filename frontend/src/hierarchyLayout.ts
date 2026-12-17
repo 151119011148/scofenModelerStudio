@@ -1,7 +1,7 @@
 import { LANE_GAP, ROUTE_SHAPE_CLEARANCE } from './edgeRouting'
 import { isBddFieldOwner } from './fieldStacks'
 import { compareLayoutNames, diagramLayoutEdges, type LayoutInput, type Placement } from './layout'
-import { isRequirementHierarchyRelation, normalizeRelKey, normalizeTypeKey, shapeOf } from './notation'
+import { isRequirementHierarchyRelation, normalizeRelKey, normalizeTypeKey, shapeOf, type RouteRect } from './notation'
 
 const MARGIN = 36
 const TOP = 76
@@ -39,8 +39,8 @@ export function layoutBddHierarchy(input: LayoutInput): Placement[] | null {
   return placeHierarchy(input, children, roots)
 }
 
-/** Arrange requirement trees by decomposition depth, with reading notes below the trees. */
-export function layoutRequirementHierarchy(input: LayoutInput): Placement[] | null {
+/** Keep an existing two-column decomposition horizontal. New trees still default to top-down. */
+export function layoutRequirementHierarchy(input: LayoutInput, originals?: ReadonlyMap<string, RouteRect>): Placement[] | null {
   const requirements = input.elements.filter(element => shapeOf(element.type) === 'requirement')
   const notes = input.elements.filter(element => shapeOf(element.type) === 'comment').map(element => element.id)
   if (requirements.length < 2 || requirements.length + notes.length !== input.elements.length) return null
@@ -57,6 +57,22 @@ export function layoutRequirementHierarchy(input: LayoutInput): Placement[] | nu
   if (!parents.size) return null
   const roots = [...children.keys()].filter(id => !parents.has(id))
   const nameOrder = input.nameOrder === 'desc' ? 'desc' : 'asc'
+  const parent = roots.length === 1 && originals?.get(roots[0])
+  const peers = children.get(roots[0])
+  if (parent && originals && peers && peers.size > 1 && peers.size === requirements.length - 1
+    && (!input.direction || input.direction === 'auto')) {
+    const column = [...peers].flatMap(id => originals.get(id) ?? [])
+    const left = Math.max(...column.map(box => box.x))
+    const right = Math.min(...column.map(box => box.x + box.w))
+    if (column.length === peers.size && left < right) {
+      const direction = column.every(box => box.x >= parent.x + parent.w) ? 'right'
+        : column.every(box => box.x + box.w <= parent.x) ? 'left' : null
+      if (direction) {
+        const kept = placeHierarchy({ ...input, nameOrder, direction }, children, roots, notes)
+        if (kept) return kept
+      }
+    }
+  }
   return placeHierarchy({ ...input, nameOrder }, children, roots, notes)
 }
 
@@ -104,7 +120,13 @@ function placeHierarchy(
     }
     const majorStart = horizontal ? MARGIN : TOP
     const crossStart = horizontal ? TOP : MARGIN
-    let cursor = majorStart
+    const treeWidth = groupWidth(orderedRoots, subtreeWidth)
+    const notesWidth = groupWidth(orderedNotes, cross)
+    const notesDepth = orderedNotes.reduce((largest, id) => Math.max(largest, major(id)), 0)
+    // In a horizontal tree, use the free corner above the parent, outside the elbow lanes.
+    const corner = horizontal && orderedNotes.length > 0 && orderedRoots.length === 1
+      && notesWidth + SIBLING_GAP <= (treeWidth - cross(orderedRoots[0])) / 2
+    let cursor = majorStart + (corner ? Math.max(0, notesDepth + SIBLING_GAP - major(orderedRoots[0]) / 2) : 0)
     const layers = layerExtents.map((extent, depth) => {
       const leading = cursor
       const branchGap = input.diagramKind === 'req'
@@ -112,11 +134,9 @@ function placeHierarchy(
       cursor += extent + (depth + 1 < layerExtents.length ? Math.max(MIN_LAYER_GAP, branchGap) : 0)
       return leading
     })
-    const treeWidth = groupWidth(orderedRoots, subtreeWidth)
-    const notesWidth = groupWidth(orderedNotes, cross)
     const totalWidth = Math.max(treeWidth, notesWidth)
-    const notesStart = cursor + MIN_LAYER_GAP
-    if (orderedNotes.length) cursor = notesStart + orderedNotes.reduce((largest, id) => Math.max(largest, major(id)), 0)
+    const notesStart = corner ? majorStart : cursor + MIN_LAYER_GAP
+    if (orderedNotes.length && !corner) cursor = notesStart + notesDepth
     if (cursor + MARGIN > (horizontal ? input.bounds.maxX : input.bounds.maxY)
       || crossStart + totalWidth + MARGIN > (horizontal ? input.bounds.maxY : input.bounds.maxX)) return null
 
@@ -139,7 +159,7 @@ function placeHierarchy(
       placeSubtrees(ordered.get(id)!, start + (width - childWidths.get(id)!) / 2)
       return placement(id, layers[rank.get(id)!], start + (width - cross(id)) / 2)
     })
-    let notesAcross = crossStart + (totalWidth - notesWidth) / 2
+    let notesAcross = corner ? crossStart : crossStart + (totalWidth - notesWidth) / 2
     for (const id of orderedNotes) {
       placements.push(placement(id, notesStart, notesAcross))
       notesAcross += cross(id) + SIBLING_GAP
