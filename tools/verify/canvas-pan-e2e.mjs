@@ -456,6 +456,8 @@ await fit()
 await sleep(300)
 
 const originNode = await pickNode(page)
+// 选中图形后快捷按钮可能挡住部分连线，此时再取可点击的线段坐标。
+await clickAt(page, originNode)
 const ctrlTarget = await page.evaluate(String.raw`(() => {
   const svg = document.querySelector('.canvas > svg')
   for (const line of svg.querySelectorAll('[data-edge-hit]')) {
@@ -470,7 +472,6 @@ const ctrlTarget = await page.evaluate(String.raw`(() => {
   return null
 })()`)
 if (!ctrlTarget) throw Error('找不到可用于 Ctrl 多选的连线')
-await clickAt(page, originNode)
 await clickAt(page, ctrlTarget, { modifiers: 2 })
 check('Ctrl+点选连线可保留已选图形', await page.evaluate(String.raw`(() => {
   const svg = document.querySelector('.canvas > svg')

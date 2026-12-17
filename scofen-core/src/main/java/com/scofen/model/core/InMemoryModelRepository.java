@@ -43,6 +43,13 @@ public final class InMemoryModelRepository {
     private final Map<String, Relationship> relationships = new LinkedHashMap<>();
     private final Map<String, Diagram> diagrams = new LinkedHashMap<>();
     private final Map<String, Notation> notations = new LinkedHashMap<>();
+    private final Map<NotationKey, String> primaryIds = new LinkedHashMap<>();
+
+    private record NotationKey(String diagramId, String elementId) {
+        NotationKey(Notation notation) {
+            this(notation.diagramId(), notation.elementId());
+        }
+    }
 
     public long revision() {
         synchronized (lock) {
@@ -65,7 +72,8 @@ public final class InMemoryModelRepository {
             this.diagrams.clear();
             snapshot.diagrams().forEach(diagram -> diagrams.put(diagram.id(), diagram));
             this.notations.clear();
-            snapshot.notations().forEach(notation -> notations.put(notation.id(), notation));
+            primaryIds.clear();
+            recoverMovedNotations(snapshot.notations()).forEach(this::putNotation);
         }
     }
 
@@ -141,9 +149,11 @@ public final class InMemoryModelRepository {
                     replaceObjects("element", elements, next.elements(), ModelElement::id, changes);
                     replaceObjects("relationship", relationships, next.relationships(), Relationship::id, changes);
                     replaceObjects("diagram", diagrams, next.diagrams(), Diagram::id, changes);
-                    replaceObjects("notation", notations, next.notations(), Notation::id, changes);
+                    replaceObjects("notation", notations, recoverMovedNotations(next.notations()), Notation::id, changes);
+                    primaryIds.clear();
+                    notations.values().forEach(this::indexPrimary);
                     changes.forEach(change -> affected.add(change.id()));
-                    inverse = CommandExecutor.snapshotCommand(revision, "snapshot:inverse", next, current);
+                    inverse = CommandExecutor.snapshotCommand(revision, "snapshot:inverse", snapshot(), current);
                 }
                 case "CREATE_ELEMENT" -> {
                     String id = cmd.str("id");
@@ -177,7 +187,7 @@ public final class InMemoryModelRepository {
                             notation = new Notation(notation.id(), diagramId, id, notation.x(), notation.y(),
                                     notation.width(), notation.height(), NotationStyle.merge(Map.of(), style, false));
                         }
-                        notations.put(notation.id(), notation);
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", notation.id(), null, notation));
                         affected.add(notation.id());
                     }
@@ -369,7 +379,7 @@ public final class InMemoryModelRepository {
                             String id = notationId(diagramId, elementId);
                             Notation notation = new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
                                     dbl(row, "width", NODE_WIDTH), dbl(row, "height", NODE_HEIGHT), Map.of());
-                            notations.put(id, notation);
+                            putNotation(notation);
                             changes.add(new Change("add", "notation", id, null, notation));
                             affected.add(id);
                             affected.add(elementId);
@@ -452,7 +462,7 @@ public final class InMemoryModelRepository {
                         affected.add(diagram.id());
                     }
                     for (Notation notation : new ArrayList<>(notations.values())) {
-                        notations.remove(notation.id());
+                        removeNotation(notation.id());
                         previousNotations.add(notationToMap(notation));
                         changes.add(new Change("remove", "notation", notation.id(), notation, null));
                         affected.add(notation.id());
@@ -491,15 +501,10 @@ public final class InMemoryModelRepository {
                         changes.add(new Change("add", "diagram", id, null, diagram));
                         affected.add(id);
                     }
-                    for (Map<String, Object> row : cmd.mapList("notations")) {
-                        String id = str(row, "id");
-                        Notation notation = new Notation(id, str(row, "diagramId"), str(row, "elementId"),
-                                dbl(row, "x"), dbl(row, "y"),
-                                dbl(row, "width", NODE_WIDTH), dbl(row, "height", NODE_HEIGHT),
-                                strMap(row, "style"));
-                        notations.put(id, notation);
-                        changes.add(new Change("add", "notation", id, null, notation));
-                        affected.add(id);
+                    for (Notation notation : importedNotations(cmd.mapList("notations"), null)) {
+                        putNotation(notation);
+                        changes.add(new Change("add", "notation", notation.id(), null, notation));
+                        affected.add(notation.id());
                     }
                     // 逆命令：把替换掉的内容原样写回去。
                     inverse = Command.of("RESTORE_IMPORTED", revision, "import-model:inverse", Map.of(
@@ -533,7 +538,7 @@ public final class InMemoryModelRepository {
                         affected.add(diagram.id());
                     }
                     for (Notation notation : new ArrayList<>(notations.values())) {
-                        notations.remove(notation.id());
+                        removeNotation(notation.id());
                         changes.add(new Change("remove", "notation", notation.id(), notation, null));
                         affected.add(notation.id());
                     }
@@ -572,12 +577,8 @@ public final class InMemoryModelRepository {
                         affected.add(diagram.id());
                         restoredDiagrams.add(diagramToMap(diagram));
                     }
-                    for (Map<String, Object> row : cmd.mapList("notations")) {
-                        Notation notation = new Notation(str(row, "id"), str(row, "diagramId"),
-                                str(row, "elementId"), dbl(row, "x"), dbl(row, "y"),
-                                dbl(row, "width", NODE_WIDTH), dbl(row, "height", NODE_HEIGHT),
-                                strMap(row, "style"));
-                        notations.put(notation.id(), notation);
+                    for (Notation notation : importedNotations(cmd.mapList("notations"), null)) {
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", notation.id(), null, notation));
                         affected.add(notation.id());
                         restoredNotations.add(notationToMap(notation));
@@ -616,7 +617,7 @@ public final class InMemoryModelRepository {
                                 str(row, "elementId"), dbl(row, "x"), dbl(row, "y"),
                                 dbl(row, "width", NODE_WIDTH), dbl(row, "height", NODE_HEIGHT),
                                 strMap(row, "style"));
-                        notations.put(notation.id(), notation);
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", notation.id(), null, notation));
                         affected.add(notation.id());
                     }
@@ -647,13 +648,13 @@ public final class InMemoryModelRepository {
                         } else if (cmd.payload().containsKey("style")) {
                             style = NotationStyle.merge(Map.of(), NotationStyle.fromPropertyValue(cmd.payload().get("style")), true);
                         } else {
-                            style = referenceStyle(notations.get(notationId(diagramId, elementId)));
+                            style = referenceStyle(findPrimaryNotation(diagramId, elementId).orElse(null));
                         }
                         after = new Notation(id, diagramId, elementId, cmd.decimal("x"), cmd.decimal("y"),
                                 cmd.decimal("width"), cmd.decimal("height"), style);
-                        notations.put(id, after);
+                        putNotation(after);
                     } else {
-                        notations.remove(id);
+                        removeNotation(id);
                     }
                     changes.add(new Change(before == null ? "add" : after == null ? "remove" : "update", "notation", id, before, after));
                     affected.add(id);
@@ -665,14 +666,14 @@ public final class InMemoryModelRepository {
                     String diagramId = cmd.str("diagramId");
                     String elementId = cmd.str("elementId");
                     requireDiagram(diagramId);
-                    String notationId = notationId(diagramId, elementId);
+                    String notationId = primaryNotationId(diagramId, elementId);
                     Notation before = notations.get(notationId);
                     Notation after = new Notation(notationId, diagramId, elementId,
                             cmd.decimal("x"), cmd.decimal("y"),
                             before == null ? NODE_WIDTH : before.width(),
                             before == null ? NODE_HEIGHT : before.height(),
                             before == null ? Map.of() : before.style());
-                    notations.put(notationId, after);
+                    putNotation(after);
                     changes.add(new Change(before == null ? "add" : "update", "notation", notationId, before, after));
                     affected.add(notationId);
                     affected.add(diagramId);
@@ -692,7 +693,7 @@ public final class InMemoryModelRepository {
                     for (Map<String, Object> row : cmd.mapList("items")) {
                         String diagramId = str(row, "diagramId");
                         String elementId = str(row, "elementId");
-                        String id = notationId(diagramId, elementId);
+                        String id = primaryNotationId(diagramId, elementId);
                         Notation before = notations.get(id);
                         if (before == null) {
                             inverseRemove.add(id);
@@ -707,7 +708,7 @@ public final class InMemoryModelRepository {
                                 : before == null ? Map.of() : before.style();
                         Notation after = new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
                                 width, height, style);
-                        notations.put(id, after);
+                        putNotation(after);
                         changes.add(new Change(before == null ? "add" : "update", "notation", id, before, after));
                         affected.add(id);
                         affected.add(diagramId);
@@ -715,7 +716,7 @@ public final class InMemoryModelRepository {
                     }
                     // 仅出现在逆命令里：正向排布新建的记法，撤销时要删掉。
                     for (String id : cmd.strList("removeIds")) {
-                        Notation before = notations.remove(id);
+                        Notation before = removeNotation(id);
                         if (before == null) {
                             continue;
                         }
@@ -779,7 +780,7 @@ public final class InMemoryModelRepository {
                         Map<String, String> merged = NotationStyle.merge(before.style(), patch, replace);
                         Notation after = new Notation(before.id(), before.diagramId(), before.elementId(),
                                 before.x(), before.y(), before.width(), before.height(), merged);
-                        notations.put(id, after);
+                        putNotation(after);
                         changes.add(new Change("update", "notation", id, before, after));
                         affected.add(id);
                         affected.add(before.diagramId());
@@ -828,7 +829,7 @@ public final class InMemoryModelRepository {
                 }
                 case "DELETE_NOTATION" -> {
                     String notationId = cmd.str("id");
-                    Notation before = notations.remove(notationId);
+                    Notation before = removeNotation(notationId);
                     if (before == null) {
                         throw new ValidationException("Unknown notation: " + notationId);
                     }
@@ -891,16 +892,13 @@ public final class InMemoryModelRepository {
                             ModelElement element = elements.get(ref);
                             String elementType = element == null ? "" : element.type();
                             Notation notation = defaultNotation(id, ref, kind, elementType, index++);
-                            notations.put(notation.id(), notation);
+                            putNotation(notation);
                             changes.add(new Change("add", "notation", notation.id(), null, notation));
                             affected.add(notation.id());
                         }
                     } else {
-                        for (Map<String, Object> row : restored) {
-                            Notation notation = new Notation(str(row, "id"), id, str(row, "elementId"),
-                                    dbl(row, "x"), dbl(row, "y"), dbl(row, "width", NODE_WIDTH),
-                                    dbl(row, "height", NODE_HEIGHT), strMap(row, "style"));
-                            notations.put(notation.id(), notation);
+                        for (Notation notation : importedNotations(restored, id)) {
+                            putNotation(notation);
                             changes.add(new Change("add", "notation", notation.id(), null, notation));
                             affected.add(notation.id());
                         }
@@ -929,7 +927,7 @@ public final class InMemoryModelRepository {
                     for (String notationId : List.copyOf(notations.keySet())) {
                         Notation notation = notations.get(notationId);
                         if (id.equals(notation.diagramId())) {
-                            notations.remove(notationId);
+                            removeNotation(notationId);
                             removed.add(notationToMap(notation));
                             changes.add(new Change("remove", "notation", notationId, notation, null));
                             affected.add(notationId);
@@ -961,7 +959,7 @@ public final class InMemoryModelRepository {
                     diagrams.put(diagramId, after);
                     changes.add(new Change("update", "diagram", diagramId, before, after));
                     affected.add(diagramId);
-                    String notationId = notationId(diagramId, elementId);
+                    String notationId = primaryNotationId(diagramId, elementId);
                     Notation current = notations.get(notationId);
                     if (current == null) {
                         ModelElement element = elements.get(elementId);
@@ -971,7 +969,7 @@ public final class InMemoryModelRepository {
                                         cmd.decimal("x"), cmd.decimal("y"))
                                 : defaultNotation(diagramId, elementId, before.kind(), elementType,
                                         refs.size() - 1);
-                        notations.put(notationId, notation);
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", notationId, null, notation));
                         affected.add(notationId);
                     } else if (hasPosition(cmd)) {
@@ -979,12 +977,15 @@ public final class InMemoryModelRepository {
                         Notation moved = new Notation(notationId, diagramId, elementId,
                                 cmd.decimal("x"), cmd.decimal("y"),
                                 current.width(), current.height(), current.style());
-                        notations.put(notationId, moved);
+                        putNotation(moved);
                         changes.add(new Change("update", "notation", notationId, current, moved));
                         affected.add(notationId);
                     }
-                    inverse = Command.of("REMOVE_FROM_DIAGRAM", revision, diagramId + ":inverse",
-                            Map.of("diagramId", diagramId, "elementId", elementId));
+                    inverse = current != null && before.elementIds().contains(elementId)
+                            ? Command.of("MOVE_NOTATION", revision, notationId + ":inverse",
+                                    Map.of("diagramId", diagramId, "elementId", elementId, "x", current.x(), "y", current.y()))
+                            : Command.of("REMOVE_FROM_DIAGRAM", revision, diagramId + ":inverse",
+                                    Map.of("diagramId", diagramId, "elementId", elementId));
                 }
                 case "SET_DIAGRAM_CONTENT" -> {
                     String diagramId = cmd.str("diagramId");
@@ -1000,7 +1001,7 @@ public final class InMemoryModelRepository {
                     Set<String> retained = Set.copyOf(after.elementIds());
                     for (Notation notation : notations.values().stream().filter(item ->
                             diagramId.equals(item.diagramId()) && !retained.contains(item.elementId())).toList()) {
-                        notations.remove(notation.id());
+                        removeNotation(notation.id());
                         removedNotations.add(notationToMap(notation));
                         changes.add(new Change("remove", "notation", notation.id(), notation, null));
                         affected.add(notation.id());
@@ -1009,13 +1010,14 @@ public final class InMemoryModelRepository {
                     for (int index = 0; index < after.elementIds().size(); index++) {
                         String elementId = after.elementIds().get(index);
                         if (previous.contains(elementId)) continue;
-                        String id = notationId(diagramId, elementId);
                         Map<String, Object> row = requestedNotations.get(elementId);
+                        String id = row == null ? null : blankToNull(str(row, "id"));
+                        if (id == null) id = notationId(diagramId, elementId);
                         Notation notation = row == null
                                 ? defaultNotation(diagramId, elementId, before.kind(), elements.get(elementId).type(), index)
                                 : new Notation(id, diagramId, elementId, dbl(row, "x"), dbl(row, "y"),
                                         dbl(row, "width"), dbl(row, "height"), strMap(row, "style"));
-                        notations.put(id, notation);
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", id, null, notation));
                         affected.add(id);
                     }
@@ -1023,7 +1025,7 @@ public final class InMemoryModelRepository {
                         String id = str(row, "id");
                         Notation notation = new Notation(id, diagramId, str(row, "elementId"), dbl(row, "x"), dbl(row, "y"),
                                 dbl(row, "width"), dbl(row, "height"), strMap(row, "style"));
-                        notations.put(id, notation);
+                        putNotation(notation);
                         changes.add(new Change("add", "notation", id, null, notation));
                         affected.add(id);
                     }
@@ -1050,7 +1052,7 @@ public final class InMemoryModelRepository {
                     List<Map<String, Object>> removedNotations = new ArrayList<>();
                     for (Notation notation : notations.values().stream().filter(item ->
                             diagramId.equals(item.diagramId()) && item.elementId().equals(elementId)).toList()) {
-                        notations.remove(notation.id());
+                        removeNotation(notation.id());
                         removedNotations.add(notationToMap(notation));
                         changes.add(new Change("remove", "notation", notation.id(), notation, null));
                         affected.add(notation.id());
@@ -1174,7 +1176,7 @@ public final class InMemoryModelRepository {
         for (String id : List.copyOf(notations.keySet())) {
             Notation notation = notations.get(id);
             if (subtree.contains(notation.elementId())) {
-                notations.remove(id);
+                removeNotation(id);
                 removedNotations.add(notationToMap(notation));
                 changes.add(new Change("remove", "notation", id, notation, null));
                 affected.add(id);
@@ -1196,6 +1198,77 @@ public final class InMemoryModelRepository {
 
     private static Diagram withRefs(Diagram diagram, List<String> refs) {
         return diagram.withRefs(refs);
+    }
+
+    // 导入和侧车文件保留自己的记法 ID。按图和元素定位主图形，独立引用只按实例 ID 操作。
+    Optional<Notation> findPrimaryNotation(String diagramId, String elementId) {
+        synchronized (lock) {
+            return Optional.ofNullable(notations.get(primaryIds.get(new NotationKey(diagramId, elementId))));
+        }
+    }
+
+    private String primaryNotationId(String diagramId, String elementId) {
+        return primaryIds.getOrDefault(new NotationKey(diagramId, elementId), notationId(diagramId, elementId));
+    }
+
+    private void indexPrimary(Notation notation) {
+        if (!Notation.isInstanceId(notation.id())) primaryIds.put(new NotationKey(notation), notation.id());
+    }
+
+    private void putNotation(Notation notation) {
+        Notation previous = notations.get(notation.id());
+        if (previous != null && (!previous.diagramId().equals(notation.diagramId())
+                || !previous.elementId().equals(notation.elementId()))) {
+            throw new ValidationException("Duplicate notation id: " + notation.id());
+        }
+        notations.put(notation.id(), notation);
+        if (previous == null) indexPrimary(notation);
+    }
+
+    private Notation removeNotation(String id) {
+        Notation previous = notations.remove(id);
+        if (previous != null) primaryIds.remove(new NotationKey(previous), id);
+        return previous;
+    }
+
+    private static List<Notation> importedNotations(List<Map<String, Object>> rows, String diagramId) {
+        return recoverMovedNotations(rows.stream().map(row ->
+                new Notation(str(row, "id"), diagramId == null ? str(row, "diagramId") : diagramId, str(row, "elementId"),
+                        dbl(row, "x"), dbl(row, "y"), dbl(row, "width", NODE_WIDTH),
+                        dbl(row, "height", NODE_HEIGHT), strMap(row, "style"))).toList());
+    }
+
+    // 旧版拖动会额外写入一个自动生成 ID 的记法。只合并可识别的成对记录，保留原 ID 和外观。
+    private static List<Notation> recoverMovedNotations(List<Notation> input) {
+        Map<NotationKey, Notation> originals = new LinkedHashMap<>();
+        Map<NotationKey, Notation> generated = new LinkedHashMap<>();
+        Set<NotationKey> ambiguous = new LinkedHashSet<>();
+        for (Notation n : input) {
+            if (Notation.isInstanceId(n.id())) continue;
+            NotationKey key = new NotationKey(n);
+            // 旧命令在已有图形之后追加记录。顺序相反或有多个候选时不猜测哪个位置更新。
+            if (n.id().equals(notationId(n.diagramId(), n.elementId()))) {
+                if (generated.put(key, n) != null) ambiguous.add(key);
+            } else if (generated.containsKey(key) || originals.put(key, n) != null) {
+                ambiguous.add(key);
+            }
+        }
+        if (originals.isEmpty() || generated.isEmpty()) return input;
+        Map<String, Notation> replacements = new LinkedHashMap<>();
+        Set<String> redundant = new LinkedHashSet<>();
+        originals.forEach((key, original) -> {
+            Notation moved = generated.get(key);
+            if (moved == null || ambiguous.contains(key)) return;
+            boolean defaultSymbol = moved.style().isEmpty() && moved.width() == NODE_WIDTH && moved.height() == NODE_HEIGHT;
+            boolean sameAppearance = moved.style().equals(original.style())
+                    && moved.width() == original.width() && moved.height() == original.height();
+            if (!defaultSymbol && !sameAppearance) return;
+            replacements.put(original.id(), new Notation(original.id(), original.diagramId(), original.elementId(),
+                    moved.x(), moved.y(), original.width(), original.height(), original.style()));
+            redundant.add(moved.id());
+        });
+        if (redundant.isEmpty()) return input;
+        return input.stream().filter(n -> !redundant.contains(n.id())).map(n -> replacements.getOrDefault(n.id(), n)).toList();
     }
 
     private static String notationId(String diagramId, String elementId) {

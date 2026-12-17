@@ -53,6 +53,8 @@
 .diagram-selection-tools {
   position: relative;
   z-index: 1;
+  /* 单行操作按钮连同内边距保持在信息栏原有高度内，选中时画布不下移。 */
+  padding-block: 3px;
   background: var(--surface-2);
   color: var(--text-2);
   font-size: var(--workbench-font);

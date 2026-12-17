@@ -734,10 +734,11 @@ interface RelationshipDialogState {
 interface DragState {
   elementId: string
   pointerId: number
+  viewport: RoutePoint
+  unitsPerPixel: number
   originX: number
   originY: number
-  startX: number
-  startY: number
+  clientStart: RoutePoint
   x: number
   y: number
   moved: boolean
@@ -6220,7 +6221,6 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       selectCanvasPicks([{ kind: 'element', id: element.id }])
       return
     }
-    const point = toSvgPoint(event.clientX, event.clientY)
     event.currentTarget.setPointerCapture(event.pointerId)
     // 按住已多选成员：保持整组选择并整体拖动；点普通图形则收敛为单选。
     const groupDrag = selectionSet.size > 1 && selectionSet.has(element.id)
@@ -6265,10 +6265,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setDrag({
       elementId: element.id,
       pointerId: event.pointerId,
+      viewport: clampedPan,
+      unitsPerPixel: pixelsToUnits(1),
       originX,
       originY,
-      startX: point.x,
-      startY: point.y,
+      clientStart: { x: event.clientX, y: event.clientY },
       x: originX,
       y: originY,
       moved: false,
@@ -6303,8 +6304,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     [drawingBounds, canvas.maxX, canvas.maxY, viewportWidth, viewportHeight, zoom],
   )
 
-  // Dragging a divider clips the viewport without recentering the diagram.
-  const clampedPan = pan.anchored ? pan : clampPan(pan.x, pan.y)
+  // 移动最外侧图形会改变图框边界。拖动期间沿用起手视口，避免平移量被重复算进鼠标位移。
+  const clampedPan = drag?.viewport ?? (pan.anchored ? pan : clampPan(pan.x, pan.y))
   const viewBox = edgeDrag?.viewBox ?? `${clampedPan.x} ${clampedPan.y} ${viewWidth} ${viewHeight}`
 
   const panFrom = useCallback((origin: typeof pan, dx: number, dy: number): typeof pan => {
@@ -6456,17 +6457,22 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return point
   }
 
-  const moveNodeTo = (gesture: DragState, point: RoutePoint): DragState => {
+  const moveNodeTo = (gesture: DragState, client: RoutePoint): DragState => {
     const members = gesture.group ?? []
     const min = { x: -Math.min(gesture.originX, ...members.map(item => item.originX)),
       y: -Math.min(gesture.originY, ...members.map(item => item.originY)) }
     const max = { x: canvas.maxX - Math.max(gesture.originX, ...members.map(item => item.originX)),
       y: canvas.maxY - Math.max(gesture.originY, ...members.map(item => item.originY)) }
-    const raw = { x: clamp(point.x - gesture.startX, min.x, max.x), y: clamp(point.y - gesture.startY, min.y, max.y) }
-    if (Math.hypot(raw.x, raw.y) <= pixelsToUnits(2)) {
+    // 选中后工具条可能换行。只将指针在屏幕上的位移换算到模型，忽略画布本身的偏移。
+    const { clientStart, unitsPerPixel } = gesture
+    const raw = {
+      x: clamp((client.x - clientStart.x) * unitsPerPixel, min.x, max.x),
+      y: clamp((client.y - clientStart.y) * unitsPerPixel, min.y, max.y),
+    }
+    if (Math.hypot(raw.x, raw.y) <= 2 * unitsPerPixel) {
       return { ...gesture, x: gesture.originX, y: gesture.originY, moved: false, guides: undefined }
     }
-    const snapped = authoring.showGuides && gesture.alignment ? alignDrag(gesture.alignment.bounds, gesture.alignment.references, raw, min, max, pixelsToUnits(6)) : undefined
+    const snapped = authoring.showGuides && gesture.alignment ? alignDrag(gesture.alignment.bounds, gesture.alignment.references, raw, min, max, 6 * unitsPerPixel) : undefined
     const offset = authoring.snapToGrid ? { x: clamp(Math.round((gesture.originX + raw.x) / authoring.gridSize) * authoring.gridSize - gesture.originX, min.x, max.x),
       y: clamp(Math.round((gesture.originY + raw.y) / authoring.gridSize) * authoring.gridSize - gesture.originY, min.y, max.y) }
       : snapped?.delta ?? { x: clamp(Math.round(raw.x), min.x, max.x), y: clamp(Math.round(raw.y), min.y, max.y) }
@@ -6592,10 +6598,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     gestureFrame.current = requestAnimationFrame(() => {
       const pointer = takePointer()
       if (!pointer) return
+      if (drag) {
+        setDrag(current => current && moveNodeTo(current, pointer))
+        return
+      }
       const point = toSvgPoint(pointer.x, pointer.y)
       if (shapeResize) setShapeResize(current => current && moveShapeResize(current, point, pointer.shift))
       else if (edgeDrag) setEdgeDrag(current => current && moveEdgeTo(current, point))
-      else setDrag(current => current && moveNodeTo(current, point))
     })
   }
 
@@ -6605,7 +6614,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (drag && event && event.pointerId !== drag.pointerId) return
     const pointer = takePointer()
     gestureRoutes.current = null
-    const finalPoint = event ? toSvgPoint(event.clientX, event.clientY) : pointer ? toSvgPoint(pointer.x, pointer.y) : null
+    const client = event ? { x: event.clientX, y: event.clientY } : pointer
+    const finalPoint = client && !drag ? toSvgPoint(client.x, client.y) : null
     if (shapeResize) {
       const finished = finalPoint ? moveShapeResize(shapeResize, finalPoint, event?.shiftKey ?? pointer?.shift ?? false) : shapeResize
       setShapeResize(null)
@@ -6701,9 +6711,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!drag) {
       return
     }
-    const finished = finalPoint ? moveNodeTo(drag, finalPoint) : drag
+    const finished = client ? moveNodeTo(drag, client) : drag
     setDrag(null)
     if (finished.moved && activeDiagramId) {
+      setPan({ ...finished.viewport, anchored: true })
       const glyph = controlSizeOf(elementById.get(finished.elementId)?.type ?? '')
       if (finished.group && finished.group.length > 0) {
         // 整体拖动：主图形与组员同一增量，一条 SET_NOTATIONS 落库 = 一步撤销。

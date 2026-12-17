@@ -854,7 +854,7 @@ public final class ValidationEngine {
                     String notationId = rowString(row, "id");
                     boolean instance = Notation.isInstanceId(notationId);
                     if (!elements.contains(id) || existing.contains(id) || !placed.add(instance ? notationId : id)
-                            || (instance && repository.findNotation(notationId).isPresent())) {
+                            || (notationId != null && repository.findNotation(notationId).isPresent())) {
                         throw new ValidationException("Invalid diagram notation: " + id);
                     }
                     assertPosition(rowDecimal(row, "x"), rowDecimal(row, "y"));
@@ -1295,7 +1295,7 @@ public final class ValidationEngine {
     }
 
     private static void assertPositionUnlocked(InMemoryModelRepository repository, String diagramId, String elementId) {
-        repository.findNotation("n-" + diagramId + "-" + elementId)
+        repository.findPrimaryNotation(diagramId, elementId)
                 .filter(notation -> "on".equals(notation.style().get("positionLocked"))).ifPresent(notation -> {
                     throw new ValidationException("图元位置已固定: " + elementId);
                 });
