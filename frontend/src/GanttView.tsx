@@ -3,12 +3,11 @@ import type { FormEvent } from 'react'
 import { useI18n } from './i18n'
 import { requestId } from './projectWorkflow'
 import type { Diagram, ModelElement, Relationship } from './types'
+import { barLabel, DAY, dayNumber, GANTT_PALETTE, readDates, SCHEDULE_DATES, type Dates, type Row } from './ganttSchedule'
 import './gantt.css'
 
-export const SCHEDULE_DATES = 'schedule:dates'
 const UAF_ROADMAP = 'ext-uaf-project-roadmap'
 const DODAF_TIMELINE = 'ext-dodaf-pv2'
-const DAY = 86_400_000
 const ROW = 42
 const ENDPOINT_PADDING = 32
 const DEPENDENCY_CLEARANCE = 22
@@ -17,60 +16,18 @@ export function isScheduleDiagram(diagram: Diagram | null | undefined) {
   return diagram?.customTypeId === UAF_ROADMAP || diagram?.customTypeId === DODAF_TIMELINE
 }
 
-type Dates = { startDate: string; endDate: string; actualStart?: string; actualEnd?: string }
-type Row = { element: ModelElement; dates: Dates; milestone: boolean; depth: number }
 type Draft = Dates & { id?: string; name: string; milestone: boolean; parent: string }
 type Command = (type: string, payload: Record<string, unknown>) => Promise<boolean>
 
 const dateText = (day: number) => new Date(day * DAY).toISOString().slice(0, 10)
-const dayNumber = (date: string) => Date.parse(date) / DAY
 const plannedAfter = (end: number) => dateText(end + 1)
+const cssColor = (value: string) => value === 'none' ? 'transparent' : value
 
-function readDates(element: ModelElement): Dates | undefined {
-  const value = element.properties?.[SCHEDULE_DATES] as Partial<Dates> | undefined
-  if (!value || typeof value.startDate !== 'string' || typeof value.endDate !== 'string') return
-  const start = dayNumber(value.startDate)
-  const end = dayNumber(value.endDate)
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return
-  const actualStart = typeof value.actualStart === 'string' && Number.isFinite(dayNumber(value.actualStart)) ? value.actualStart : undefined
-  const actualEnd = typeof value.actualEnd === 'string' && Number.isFinite(dayNumber(value.actualEnd)) ? value.actualEnd : undefined
-  return { startDate: value.startDate, endDate: value.endDate, actualStart, actualEnd }
-}
-
-function scheduleRows(diagram: Diagram, elements: ModelElement[]): Row[] {
-  const members = new Set(diagram.elementIds)
-  const entries = elements.flatMap(element => {
-    const dates = members.has(element.id) ? readDates(element) : undefined
-    return dates ? [{ element, dates, milestone: element.type.replace(/_/g, '').toUpperCase() === 'INSTANCESPECIFICATION' }] : []
-  })
-  const ids = new Set(entries.map(entry => entry.element.id))
-  const groups = new Map<string | null, typeof entries>()
-  for (const entry of entries) {
-    const owner = entry.element.ownerId
-    const parent = owner && ids.has(owner) ? owner : null
-    const group = groups.get(parent) ?? []
-    group.push(entry)
-    groups.set(parent, group)
-  }
-  for (const group of groups.values()) {
-    group.sort((a, b) => a.dates.startDate.localeCompare(b.dates.startDate)
-      || a.dates.endDate.localeCompare(b.dates.endDate) || a.element.id.localeCompare(b.element.id))
-  }
-  const rows: Row[] = []
-  const append = (parent: string | null, depth: number) => {
-    for (const row of groups.get(parent) ?? []) {
-      rows.push({ ...row, depth })
-      append(row.element.id, depth + 1)
-    }
-  }
-  append(null, 0)
-  return rows
-}
-
-export function GanttView({ diagram, elements, relationships, selectedId, canEdit = false, busy = false,
+export function GanttView({ diagram, elements, rows, relationships, selectedId, canEdit = false, busy = false,
   onSelect, command }: {
   diagram: Diagram
   elements: ModelElement[]
+  rows: Row[]
   relationships: Relationship[]
   selectedId?: string | null
   canEdit?: boolean
@@ -86,7 +43,6 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
   const [saving, setSaving] = useState(false)
   const [scale, setScale] = useState('auto')
   const [existing, setExisting] = useState('')
-  const rows = scheduleRows(diagram, elements)
   const rowById = new Map(rows.map((row, index) => [row.element.id, { ...row, index }]))
   const heading = diagram.customTypeId === UAF_ROADMAP
     ? pick('UAF Pj-Rm 项目路线图', 'UAF Pj-Rm Projects Roadmap')
@@ -296,11 +252,17 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
             <div className="gantt-list-heading"><span>{pick('任务 / 里程碑', 'Task / milestone')}</span>
               <span>{pick('开始 / 结束', 'Start / finish')}</span></div>
             {rows.map(row => <div className={`gantt-row${selectedId === row.element.id ? ' selected' : ''}`}
-              key={row.element.id} style={{ height: ROW }}>
+              key={row.element.id} style={{ height: ROW }} data-element-id={row.element.id}>
               <button type="button" className="gantt-task-name" onClick={() => onSelect?.(row.element.id)}
-                title={row.element.documentation || row.element.name} style={{ paddingInlineStart: 10 + row.depth * 15 }}>
-                <span aria-hidden="true">{row.milestone ? '◆' : row.depth ? '↳' : '■'}</span>
-                <span>{row.element.name}</span>
+                aria-label={row.element.name} title={row.element.documentation || row.element.name}
+                style={{ paddingInlineStart: 10 + row.depth * 15 }}>
+                {row.objective
+                  ? <span className="gantt-objective" style={{
+                    backgroundColor: GANTT_PALETTE.find(p => p.fill === row.style.fill)?.badge ?? cssColor(row.style.fill),
+                    color: cssColor(row.style.fontColor),
+                  }}>{row.objective}</span>
+                  : <span aria-hidden="true" style={{ color: cssColor(row.style.stroke) }}>{row.milestone ? '◆' : row.depth ? '↳' : '■'}</span>}
+                <span>{row.objective ? row.element.name.trim().slice(row.objective.length).trimStart() : row.element.name}</span>
               </button>
               <button type="button" className="gantt-date" disabled={!allowedToEdit || disabled}
                 onClick={() => openDraft(row.milestone, row)}
@@ -333,18 +295,25 @@ export function GanttView({ diagram, elements, relationships, selectedId, canEdi
               </svg>
               {rows.map((row, index) => row.dates.actualStart && row.dates.actualEnd && <div key={'actual-' + row.element.id}
                 className="gantt-actual" title={pick('实际', 'Actual') + ' ' + row.dates.actualStart + ' – ' + row.dates.actualEnd}
-                style={{ top: index * ROW + ROW / 2 + 9, left: dateX(row.dates.actualStart),
+                style={{ top: index * ROW + ROW / 2 + 15, left: dateX(row.dates.actualStart),
                   width: dateX(row.dates.actualEnd) - dateX(row.dates.actualStart) + dayWidth }} />)}
               {rows.map((row, index) => {
                 const left = dateX(row.dates.startDate)
                 const width = dateX(row.dates.endDate) - left + dayWidth
-                return <button type="button" key={row.element.id}
+                const { fill, stroke, fontColor, fillOpacity } = row.style
+                const background = cssColor(fill)
+                return <button type="button" key={row.element.id} data-element-id={row.element.id}
                   className={`gantt-bar${row.milestone ? ' milestone' : row.depth ? ' child' : ''}${selectedId === row.element.id ? ' selected' : ''}`}
                   style={{ top: index * ROW + ROW / 2,
+                    backgroundColor: Number(fillOpacity) === 1 ? background
+                      : `color-mix(in srgb, ${background} ${Number(fillOpacity) * 100}%, transparent)`,
+                    borderColor: cssColor(stroke), color: cssColor(fontColor),
                     left: row.milestone ? left + dayWidth / 2 : left, width: row.milestone ? undefined : width }}
                   onClick={() => onSelect?.(row.element.id)}
                   aria-label={row.element.name}
-                  title={`${row.element.name} · ${row.dates.startDate}${row.milestone ? '' : ` — ${row.dates.endDate}`}`} />
+                  title={`${row.element.name} · ${row.dates.startDate}${row.milestone ? '' : ` — ${row.dates.endDate}`}`}>
+                  {!row.milestone && width >= 56 && <span>{barLabel(row.element.name, width)}</span>}
+                </button>
               })}
             </div>
           </div>

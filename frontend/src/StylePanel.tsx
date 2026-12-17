@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { t, useLocale } from './i18n'
+import { pick, t, useLocale } from './i18n'
+import { GANTT_PALETTE, palettePatch, type Row as GanttRow } from './ganttSchedule'
 import {
   FRAME_STYLE_GROUPS,
   LINE_PRESETS,
@@ -24,6 +25,7 @@ export interface StylePanelProps {
   frameEnabled: boolean
   /** 序列图自带 sd 图框，「显示图框」开关对它没有意义，置灰并给出说明。 */
   frameToggleDisabled?: boolean
+  gantt?: { selected?: GanttRow; onGroupColors?: () => void }
   /** 当前选中对象的说明（元素名 / 关系名 / 多选数量）。 */
   selectionLabel: string
   selectionCount: number
@@ -57,7 +59,7 @@ const EMPTY: StyleMap = {}
 export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
-    selectionLabel, selectionCount, targetKind,
+    selectionLabel, selectionCount, targetKind, gantt,
     nodeStyle, lineStyle, lineRoutingDisabled, automaticDirectRouting, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
@@ -122,11 +124,12 @@ export function StylePanel(props: StylePanelProps) {
   const renderField = (scope: Scope, field: StyleField) => {
     const style = stylesByScope[scope] ?? EMPTY
     const current = style[field.key] ?? ''
+    const displayed = gantt?.selected?.style[field.key] ?? current
     const fieldDisabled = scopeDisabled(scope)
     const keyId = `sp-${scope}-${field.key}`
     if (field.kind === 'number') {
       const [min, max] = numberRange(catalog, field)
-      const value = numberValue(style, field.key, field.fallback ?? min)
+      const value = numberValue(gantt?.selected?.style ?? style, field.key, field.fallback ?? min)
       return (
         <div className="sp-row" key={field.key}>
           <label className="sp-label" htmlFor={keyId}>{t(field.label)}</label>
@@ -158,7 +161,8 @@ export function StylePanel(props: StylePanelProps) {
       )
     }
     if (field.kind === 'color') {
-      const hex = /^#[0-9a-fA-F]{6}$/.test(current) ? current : '#ffffff'
+      const hex = /^#[0-9a-f]{3}$/i.test(displayed) ? displayed.replace(/[0-9a-f]/gi, '$&$&')
+        : /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(displayed) ? displayed.slice(0, 7) : '#ffffff'
       return (
         <div className="sp-row" key={field.key}>
           <label className="sp-label" htmlFor={keyId}>{t(field.label)}</label>
@@ -178,13 +182,13 @@ export function StylePanel(props: StylePanelProps) {
                 <button
                   key={color}
                   type="button"
-                  className={`sp-swatch${current === color ? ' active' : ''}`}
+                  className={`sp-swatch${displayed === color ? ' active' : ''}`}
                   style={{ background: color }}
                   title={color}
                   data-style-swatch={color}
                   data-style-scope={scope}
                   disabled={fieldDisabled}
-                  onClick={() => schedule(scope, patchOf(field.key, color))}
+                  onClick={() => gantt ? onApplyNode(patchOf(field.key, color)) : schedule(scope, patchOf(field.key, color))}
                 />
               ))}
             </div>
@@ -270,6 +274,49 @@ export function StylePanel(props: StylePanelProps) {
             }}
           >×</button>
         </div>
+      </div>
+    )
+  }
+
+  if (gantt) {
+    const row = gantt.selected
+    const fields = NODE_STYLE_GROUPS.flatMap(group => group.fields)
+      .filter(field => ['fill', 'stroke', 'fillOpacity'].includes(field.key) || (!row?.milestone && field.key === 'fontColor'))
+    const labels = [pick('蓝', 'Blue'), pick('绿', 'Teal'), pick('橙', 'Orange'), pick('紫', 'Purple')]
+    return (
+      <div className="style-panel" data-testid="style-panel" onBlur={() => { if (timer.current !== null) flush() }}>
+        <section className="sp-section">
+          <div className="sp-section-head">
+            <h3>{pick('甘特图配色', 'Gantt colors')}</h3>
+            <button type="button" className="sp-preset" data-gantt-palette
+              disabled={readonly || !gantt.onGroupColors} onClick={gantt.onGroupColors}>
+              {pick('按组配色', 'Apply group colors')}
+            </button>
+          </div>
+          <p className="sp-note">{pick('按上级任务分组，替换本图任务条和里程碑的配色，可一步撤销。',
+            'Color by parent task. Replaces bar and milestone colors in this diagram in one undoable step.')}</p>
+        </section>
+        {row ? <section className="sp-section sp-node" data-style-section="node">
+          <div className="sp-target" data-style-target="selection">
+            <strong title={row.element.name}>{row.element.name}</strong>
+            {busy && <span className="sp-writing">{t('写入中…')}</span>}
+          </div>
+          <div className="sp-presets">
+            {GANTT_PALETTE.map((palette, index) => (
+              <button type="button" key={palette.fill} className="sp-preset"
+                data-gantt-color={palette.fill} disabled={scopeDisabled('node')}
+                style={{ backgroundColor: palette.fill, color: palette.fontColor, borderColor: palette.stroke }}
+                onClick={() => onApplyNode(palettePatch(palette))}>
+                {labels[index]}
+              </button>
+            ))}
+            <button type="button" className="sp-reset" data-style-reset="node"
+              disabled={scopeDisabled('node') || !fields.some(field => nodeStyle[field.key])}
+              onClick={() => onApplyNode({ fill: '', stroke: '', fontColor: '', fillOpacity: '' })}>{t('恢复默认')}</button>
+          </div>
+          <div className="sp-group">{fields.map(field => renderField('node', field))}</div>
+        </section> : <p className="sp-hint">{pick('选中任务条或里程碑后，可单独调整颜色。', 'Select a task or milestone to customize its colors.')}</p>}
+        {readonly && <p className="sp-hint">{t('当前角色为只读，样式不可修改。')}</p>}
       </div>
     )
   }

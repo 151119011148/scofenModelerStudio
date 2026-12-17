@@ -118,6 +118,7 @@ import { isExtensionId } from './extensionIds'
 import { isDiagramType, isTagDefinition, legacyPresetTreeIds } from './customTypes'
 import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { GanttView, isScheduleDiagram } from './GanttView'
+import { palettePatch, scheduleRows } from './ganttSchedule'
 import { DiagramNotationInstance } from './DiagramNotationInstance'
 import { DiagramBrowser } from './DiagramBrowser'
 import {
@@ -2248,6 +2249,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     ),
     [model.elements, extensionElementIds],
   )
+  const ganttRows = useMemo(() => activeDiagramObj && isScheduleDiagram(activeDiagramObj)
+    ? scheduleRows(activeDiagramObj, projectElements, model.notations.filter(item =>
+      item.diagramId === activeDiagramObj.id && !isNotationInstance(item.id)), projectStyles.nodes)
+    : undefined, [activeDiagramObj, projectElements, model.notations, projectStyles.nodes])
   const hiddenPresetTreeIds = useMemo(() => legacyPresetTreeIds(model), [model])
   const extensionElementById = useMemo(
     () => new Map(extensionElements.map((element) => [element.id, element])),
@@ -4660,6 +4665,15 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       }
     })
     if (ok) say('已应用图形样式')
+  }
+
+  const applyGanttPalette = async () => {
+    if (!canEditCanvas || !ganttRows) return
+    const items = ganttRows.flatMap(({ notation, palette }) =>
+      notation ? [{ notationId: notation.id, style: palettePatch(palette) }] : [])
+    if (items.length && await runCommand('SET_NOTATION_STYLE', { items })) {
+      say(pick('已按任务分组配色，可撤销', 'Applied group colors. Undo to revert.'))
+    }
   }
 
   const applyLineStyle = async (patch: StyleMap, replace = false): Promise<void> => {
@@ -10157,6 +10171,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 diagram={activeDiagramObj}
                 frameEnabled={frameEnabled}
                 frameToggleDisabled={!!seqLayout?.frame}
+                gantt={ganttRows && {
+                  selected: ganttRows.find(row => row.notation && row.element.id === selectedId),
+                  onGroupColors: ganttRows.some(row => row.notation) ? applyGanttPalette : undefined,
+                }}
                 targetKind={selectedRelationId ? 'relation' : styleTargetIds.length > 0 ? 'elements' : 'none'}
                 selectionLabel={selectedRelationId
                   ? `${t('关系')} · ${selectedRelation?.name || (selectedRelation ? relationLabel(selectedRelation.type) : '')}`
@@ -10322,8 +10340,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
               revision={model.revision}
               onRefresh={refresh}
             />
-          ) : activeDiagramObj && isScheduleDiagram(activeDiagramObj) ? (
+          ) : activeDiagramObj && ganttRows ? (
             <GanttView key={`${activeProjectId}/${activeDiagramObj.id}`}
+              rows={ganttRows}
               diagram={activeDiagramObj}
               elements={projectElements}
               relationships={model.relationships}
