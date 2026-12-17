@@ -1,4 +1,4 @@
-import { matchesRouteAnchor, nearestRouteAnchor, orthogonalRoute, routeAnchored, routeAnchorPoint, simplifyRoute, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
+import { actorParts, matchesRouteAnchor, nearestRouteAnchor, orthogonalRoute, routeAnchored, routeAnchorPoint, simplifyRoute, type RouteAnchor, type RoutePoint, type RouteRect } from './notation'
 
 type Side = RouteAnchor['side']
 export type RoutingNode = { id: string; rect: RouteRect; avoid: boolean; footprint?: RouteRect; caption?: RouteRect }
@@ -169,6 +169,12 @@ function sideSpan({ w, h }: RouteRect, side: Side) {
   return side === 'left' || side === 'right' ? h : w
 }
 
+/** Evenly distribute endpoints about the side's midpoint, in peer order. */
+export function sideAnchorOffset(span: number, count: number, index: number) {
+  const step = Math.min(LANE_GAP, span * 0.78 / Math.max(1, count - 1))
+  return span / 2 + (index - (count - 1) / 2) * step
+}
+
 function sideExposed({ rect, footprint }: RoutingNode, side: Side): boolean {
   return !footprint || (side !== 'top' && side !== 'bottom')
     || (side === 'top' ? rect.y <= footprint.y + 0.1 : rect.y + rect.h >= footprint.y + footprint.h - 0.1)
@@ -211,7 +217,8 @@ function placeOnSide(end: End, side: Side, taken: RoutePoint[], shift = 0) {
 }
 
 /** Try other open attachment sides before replacing a straight relationship with an elbow. */
-function automaticStraightPath(from: End, to: End, boxes: RouteRect[], sourceAnchors: RoutePoint[], targetAnchors: RoutePoint[]) {
+function automaticStraightPath(from: End, to: End, boxes: RouteRect[], sourceAnchors: RoutePoint[], targetAnchors: RoutePoint[],
+  axis?: DiagramEdge['preferredAxis']) {
   const points = (end: End, taken: RoutePoint[]) => {
     if (end.anchor) return []
     return SIDES.flatMap(side => {
@@ -222,6 +229,23 @@ function automaticStraightPath(from: End, to: End, boxes: RouteRect[], sourceAnc
   }
   const clear = (a: RoutePoint, b: RoutePoint) => (a.x !== b.x || a.y !== b.y)
     && boxes.every(box => !directEntersBox(a, b, box))
+  // A row of use cases should fan out from the actor's chest. Independent
+  // anchor shifts can make adjacent rays cross just outside the actor.
+  if (axis && !from.anchor && !to.anchor && !!from.node.caption !== !!to.node.caption) {
+    const [actor, peer] = from.node.caption ? [from.node.rect, to.node.rect] : [to.node.rect, from.node.rect]
+    const x = actor.x + actor.w / 2
+    const y = actorParts(actor).segments[1][0].y
+    const aim = axis === 'vertical'
+      ? { x: peer.x + peer.w / 2, y: peer.y > y ? peer.y : peer.y + peer.h }
+      : { x: peer.x > x ? peer.x : peer.x + peer.w, y: peer.y + peer.h / 2 }
+    const dx = aim.x - x, dy = aim.y - y
+    const sideX = dx > 0 ? actor.x + actor.w : actor.x
+    const sideY = dy > 0 ? actor.y + actor.h : actor.y
+    const tx = dx ? (sideX - x) / dx : Infinity
+    const ty = dy ? (sideY - y) / dy : Infinity
+    const hit = tx < ty ? { x: sideX, y: y + tx * dy } : { x: x + ty * dx, y: sideY }
+    if (Math.min(tx, ty) < 1 && clear(hit, aim)) return from.node.caption ? [hit, aim] : [aim, hit]
+  }
   const start = sideExposed(from.node, from.side) ? lead(placeOnSide(from, from.side, sourceAnchors).end, 0)[0] : null
   const end = sideExposed(to.node, to.side) ? lead(placeOnSide(to, to.side, targetAnchors).end, 0)[0] : null
   if (start && end && clear(start, end)) return [start, end]
@@ -453,7 +477,7 @@ export function previewDiagramRoutes(input: RoutingInput, reference?: RoutingRef
       continue
     }
     if (edge.preferStraight && source !== target && !manual) {
-      const path = automaticStraightPath(from, to, routeObstacles(source, target, obstacles), [], [])
+      const path = automaticStraightPath(from, to, routeObstacles(source, target, obstacles), [], [], edge.preferredAxis)
       if (path) {
         routes.set(edge.id, path)
         continue
@@ -474,7 +498,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
   const occupied: Segment[] = []
   const diagonals: Diagonal[] = []
   const anchors = new Map<string, RoutePoint[]>()
-  const pending: { id: string; from: End; to: End; cached?: RoutePoint[]; branch?: RoutePoint[]; straight: boolean; preferStraight: boolean; alignBranches: boolean }[] = []
+  const pending: { id: string; from: End; to: End; cached?: RoutePoint[]; branch?: RoutePoint[]; straight: boolean; preferStraight: boolean; preferredAxis?: DiagramEdge['preferredAxis'] }[] = []
   const obstacles = [...new Set(obstaclesFor(nodes))]
   const footprints = [...new Set(nodes.flatMap((node) => node.footprint ? [node.footprint] : []))]
   function record(id: string, source: Node, target: Node, route: RoutePoint[]) {
@@ -528,16 +552,15 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
       : useVertical ? (down ? 'top' : 'bottom') : useHorizontal ? (right ? 'left' : 'right') : side(baseline.at(-1)!, target.rect)
     const from = addEnd(source, target, sourceSide, id, startAnchor)
     const to = addEnd(target, source, targetSide, id, endAnchor)
-    pending.push({ id, from, to, cached, branch: edge.branch, straight: direct, preferStraight, alignBranches: preferredAxis !== undefined })
+    pending.push({ id, from, to, cached, branch: edge.branch, straight: direct, preferStraight, preferredAxis })
   }
   for (const ends of groups.values()) {
     const { node: { rect }, side } = ends[0]
     const vertical = side === 'left' || side === 'right'
     const peerCenter = ({ other }: End) => vertical ? other.rect.y + other.rect.h / 2 : other.rect.x + other.rect.w / 2
     const span = sideSpan(rect, side)
-    const step = Math.min(22, span * 0.78 / Math.max(1, ends.length - 1))
     ends.sort((a, b) => peerCenter(a) - peerCenter(b) || a.edgeId.localeCompare(b.edgeId))
-      .forEach((end, i) => { end.offset = span / 2 + (i - (ends.length - 1) / 2) * step })
+      .forEach((end, i) => { end.offset = sideAnchorOffset(span, ends.length, i) })
   }
   // 拖动时先快速预览，松手后按最终坐标做完整避让。大图限制多拐点搜索的候选数。
   const laneLimit = preview ? 4 : pending.length > 160 ? 8 : 12
@@ -545,7 +568,8 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
   // Reserve straight edges first so the orthogonal router can avoid their actual diagonals.
   const routingPriority = (edge: typeof pending[number]) => edge.straight ? 2 : edge.preferStraight ? 1 : 0
   pending.sort((a, b) => routingPriority(b) - routingPriority(a))
-  for (const { id, from, to, cached, branch, straight, preferStraight, alignBranches } of pending) {
+  for (const { id, from, to, cached, branch, straight, preferStraight, preferredAxis } of pending) {
+    const alignBranches = preferredAxis !== undefined
     const s = from.node.rect
     const t = to.node.rect
     const boxes = routeObstacles(from.node, to.node, obstacles)
@@ -563,7 +587,7 @@ export function routeDiagramEdges(nodes: Node[], edges: DiagramEdge[], preview =
       continue
     }
     if (preferStraight) {
-      const path = automaticStraightPath(from, to, boxes, sourceAnchors, targetAnchors)
+      const path = automaticStraightPath(from, to, boxes, sourceAnchors, targetAnchors, preferredAxis)
       if (path) {
         record(id, from.node, to.node, path)
         continue

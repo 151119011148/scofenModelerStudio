@@ -9,10 +9,11 @@ const source = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
     contents: `export { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, routeClearsObstacles } from './edgeRouting'
-      export { clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
+      export { clipDiagramEnd, compactBddFields, diagramEdgePath, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect, diagramRoutingNodes } from './diagramGeometry'
       export { fieldStacks, bddFieldText, movableFieldSelection } from './fieldStacks'
       export { layoutUseCases } from './useCaseLayout'
-      export { layoutBddHierarchy, layoutRequirementHierarchy } from './hierarchyLayout'
+      export { layoutBddHierarchy, layoutRequirementHierarchy, layoutSingleFan } from './hierarchyLayout'
+      export { layoutSequence } from './sequenceLayout'
       export { autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes } from './layout'
       export { solveParametricDiagram } from './parametricSolver'
       export { actorParts, interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } from './notation'`,
@@ -20,8 +21,9 @@ const source = await build({
   bundle: true, write: false, format: 'esm', platform: 'node',
 })
 const { applyManualRoutes, automaticRoutingInput, previewDiagramRoutes, routeDiagramEdges, routeClearsObstacles,
-  actorParts, clipDiagramEnd, compactBddFields, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
+  actorParts, clipDiagramEnd, compactBddFields, diagramEdgePath, diagramEdgesFor, diagramRelationshipMembership, diagramRouteRect,
   diagramRoutingNodes, fieldStacks, bddFieldText, movableFieldSelection, layoutUseCases, layoutBddHierarchy, layoutRequirementHierarchy,
+  layoutSingleFan, layoutSequence,
   autoLayout, diagramLayoutEdges, layoutSelectedSwimlanes, solveParametricDiagram,
   interfaceCircleBox, interfaceRoutePoint, moveRouteSegment, nearestRouteSegment, routeEndAnchor } =
   await import(`data:text/javascript;base64,${Buffer.from(source.outputFiles[0].text).toString('base64')}`)
@@ -54,6 +56,86 @@ test('package and requirement ranking distinguish ownership from dependency and 
   ]
   const pairs = diagramLayoutEdges({ diagramKind: 'req', elements, relationships }).map(({ from, to }) => [from, to])
   assert.deepEqual(pairs, [['parent', 'child'], ['child', 'proof'], ['group', 'parent']])
+})
+
+test('one-to-many and many-to-one layout preserve flow direction, while cycles and mixed flows use normal layering', () => {
+  const elements = ['hub','one','two','three'].map(id => ({ id, type: 'State', name: id }))
+  const input = { elements, diagramKind: 'stm', bounds: { maxX: 4000, maxY: 4000 }, nodeSize: { width: 188, height: 78 } }
+  const lines = elements.slice(1).map(({ id }) => ({ id, type: 'transition', sourceId: 'hub', targetId: id }))
+  const reverse = r => ({ ...r, sourceId: r.targetId, targetId: r.sourceId })
+  for (const direction of ['up', 'down', 'left', 'right']) {
+    const axis = ['up','down'].includes(direction) ? 'y' : 'x'
+    for (const relationships of [lines, lines.map(reverse)]) {
+      const positions = new Map(layoutSingleFan({ ...input, relationships, direction }).map(p => [p.elementId,p]))
+      for (const { sourceId, targetId } of relationships) {
+        assert.equal(positions.get(sourceId)[axis] < positions.get(targetId)[axis], ['right','down'].includes(direction))
+      }
+    }
+  }
+  for (const relationships of [[reverse(lines[0]), ...lines.slice(1)], [...lines, reverse(lines[0])],
+    [lines[0], lines[0], lines[2]], [lines[0], { ...lines[1], sourceId: 'one' }, lines[2]]]) {
+    assert.equal(layoutSingleFan({ ...input, relationships }), null)
+  }
+})
+
+test('vertical, horizontal and grid layouts keep actions inside the assigned swimlanes', () => {
+  for (const swimlaneLayout of ['vertical', 'horizontal', 'grid']) {
+    const grid = swimlaneLayout === 'grid'
+    const lanes = grid ? ['a','b','c','d'] : ['a','b']
+    const elements = [...lanes.map(id => ({ id, type: 'ActivityPartition', name: id })),
+      ...['first','second'].map((id,i) => ({ id, type: 'OpaqueAction', ownerId: lanes[i], name: id }))]
+    const relationships = [{ id: 'next', type: 'controlFlow', sourceId: 'first', targetId: 'second' }]
+    if (grid) for (const [sourceId, targetId] of [['c', 'first'], ['d', 'second']]) {
+      relationships.push({ id: sourceId, type: 'partition', sourceId, targetId })
+    }
+    const input = { elements, relationships, diagramKind: 'act', swimlaneLayout, swimlaneColumns: new Set(['c','d']),
+      bounds: { maxX: 4000, maxY: 4000 }, nodeSize: { width: 120, height: 54 } }
+    const result = autoLayout(input)
+    assert.equal(result.strategy, 'swimlane')
+    const positions = new Map(result.placements.map(p => [p.elementId, p]))
+    for (const [index, id] of ['first','second'].entries()) {
+      const p = positions.get(id), lane = positions.get(lanes[index])
+      const column = grid ? positions.get(lanes[index + 2]) : lane
+      assert.ok(p.x >= column.x && p.x + 120 <= column.x + column.w)
+      assert.ok(p.y >= lane.y && p.y + 54 <= lane.y + lane.h)
+    }
+    const across = swimlaneLayout === 'vertical' ? 'x' : 'y'
+    assert.ok(positions.get('b')[across] > positions.get('a')[across])
+  }
+})
+
+test('sequence messages retain time order and aligned lifelines independently of fan routing', () => {
+  const nodes = ['a','b','c'].map((id,i) => ({ element: { id, name:id, type:'Lifeline' }, x: 50+i*230, y: 100+i*30, w:160, h:80 }))
+  const messages = ['b','c'].map((id,i) => ({ id, name:id, type:'message', sourceId:'a', targetId:id, properties: { messageOrder: 2-i } }))
+  const seq = layoutSequence(nodes, messages)
+  assert.deepEqual(seq.messages.map(m => m.order), [1,2])
+  assert.ok(seq.messages[0].y < seq.messages[1].y)
+  assert.deepEqual(seq.lifelines.map(l => l.y), [100,100,100])
+  assert.equal(new Set(seq.lifelines.map(l => l.axisX)).size, 3)
+  assert.ok(diagramEdgesFor(messages, 'd', diagramRoutingNodes('seq', nodes), 'seq').every(edge => !edge.branch))
+})
+
+test('use-case fan retains eight direct links without crossing near the actor', () => {
+  const actor = { id: 'actor', type: 'Actor', name: 'UC 0' }
+  const cases = Array.from({length:8}, (_,i) => ({ id: 'u'+i, name: 'UC '+i, type: 'UseCase' }))
+  const elements = [actor, ...cases]
+  const relationships = [6,2,5,1,4,8,3,7].map(i => ({ id: 'rel-'+i, sourceId: actor.id, targetId: cases[i-1].id, type: 'association' }))
+  const orient = (a,b,c) => {
+    const cross = (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
+    return Math.abs(cross) < 1e-6 ? 0 : Math.sign(cross)
+  }
+  for (const direction of ['down','up','right','left']) {
+    const placed = layoutUseCases({ elements, relationships, direction, nodeSize: { width:200, height:100 }, bounds:{maxX:5000,maxY:5000} })
+    const nodes = diagramRoutingNodes('uc', placed.map(p => ({ ...p, element: elements.find(e=>e.id===p.elementId), w:200, h:100, style:{} })))
+    const edges = diagramEdgesFor(relationships,'d',nodes,'uc')
+    const paths = routeDiagramEdges(nodes,edges)
+    const rect = id => nodes.find(n=>n.id===id).rect
+    const shown = edges.map(e => diagramEdgePath(paths.get(e.id),'Actor',rect(e.sourceId),'UseCase',rect(e.targetId)))
+    assert.ok(shown.every(path=>path.length===2),direction)
+    for (const [i,[a,b]] of shown.entries()) for (const [c,d] of shown.slice(i+1)) {
+      assert.ok(orient(a,b,c)*orient(a,b,d)>=0 || orient(c,d,a)*orient(c,d,b)>=0, direction+' '+JSON.stringify([a,b,c,d]))
+    }
+  }
 })
 
 test('activity retry loops preserve forward order across swimlanes', () => {
@@ -121,6 +203,23 @@ test('shared endpoints do not pull in a relation explicitly listed on a differen
   assert.deepEqual(visible('physical'), ['physical-link', 'shared', 'second-physical-link', 'new-link'])
   assert.deepEqual(visible('logical'), ['logical-link', 'shared', 'new-link'])
   assert.deepEqual(visible('legacy'), relations)
+})
+
+test('orthogonal lines reach package tabs and action corners without altering saved points', () => {
+  const pos = { x: 10, y: 20, w: 200, h: 100, element: { name: 'A', type: 'Package', id: 'package' }, style: {} }
+  const pkg = diagramRoutingNodes('pkg', [pos])[0].rect
+  const above = x => clipDiagramEnd('Package', { x, y: 20 }, { x, y: 0 }, pkg)
+  assert.equal(above(30).y, 20)
+  assert.ok(Math.abs(above(68).y - 33) < 1e-6)
+  assert.equal(above(110).y, 46)
+  assert.equal(clipDiagramEnd('Package', { x: 110, y: 20 }, { x: 110, y: 0 },
+    { ...pkg, style: { shapeVariant: 'container' } }).y, 20)
+  const point = { x: 30, y: 120 }
+  const hit = clipDiagramEnd('OpaqueAction', point, { x: 30, y: 200 }, pos)
+  assert.deepEqual(point, { x: 30, y: 120 })
+  assert.equal(hit.x, 30)
+  assert.ok(Math.abs(Math.hypot(hit.x - 52, hit.y - 78) - 42) < 1e-6)
+  assert.equal(hit.y, clipDiagramEnd('OpaqueAction', { x: 190, y: 120 }, { x: 190, y: 200 }, pos).y)
 })
 
 test('actor leads reach the painted arms and use-case diagonals reach the ellipse', () => {
@@ -206,6 +305,62 @@ test('requirement fan-out centers the parent above all eight derived requirement
   assert([...routes.values()].every(route =>
     route[0].y === branches[0].y && route.at(-1).y === parent.y + sizeOf().h), JSON.stringify([...routes]))
   assert.equal(new Set([...routes.values()].map(route => route.at(-1).x)).size, 8)
+  const axis = parent.x + sizeOf().w / 2
+  for (let i = 0; i < children.length / 2; i++) {
+    const left = routes.get(children[i].id)
+    const right = routes.get(children.at(-1 - i).id)
+    assert.deepEqual(right, left.map(({ x, y }) => ({ x: 2 * axis - x, y })))
+  }
+})
+
+test('requirement rows use paired, nested lanes regardless of direction, edge order or previous layout', () => {
+  for (const count of [2, 5, 8, 9]) for (const up of [false, true]) {
+    const parent = box('hub', 1750, up ? 550 : 50, 352, 192)
+    const center = parent.rect.x + parent.rect.w / 2
+    const siblings = Array.from({ length: count }, (_, i) =>
+      box('c' + i, parent.rect.x + (i - (count - 1) / 2) * 392, up ? 50 : 550, 352, 192))
+    const nodes = [parent, ...siblings]
+    const lines = siblings.map(({ id }) => ({ id, type: 'deriveReqt',
+      sourceId: up ? 'hub' : id, targetId: up ? id : 'hub' }))
+    const edges = diagramEdgesFor(lines, 'd', nodes, 'req')
+    const old = [{ x: siblings[0].rect.x + 176, y: 550 }, { x: siblings[0].rect.x + 176, y: 280 },
+      { x: center - 60, y: 280 }, { x: center - 60, y: 242 }]
+    if (!up) edges[0].cached = old
+    const routes = routeDiagramEdges(nodes, automaticRoutingInput({ nodes, edges }).edges)
+    const reverse = routeDiagramEdges(nodes, diagramEdgesFor(lines.reverse(), 'd', nodes, 'req'))
+    const paths = siblings.map(child => {
+      const route = routes.get(child.id)
+      assert.deepEqual(route, reverse.get(child.id))
+      const towardParent = up ? [...route].reverse() : route
+      assert.ok(routeClearsObstacles(towardParent, child, parent, nodes))
+      return towardParent
+    })
+    if (count % 2) assert.equal(paths[Math.floor(count / 2)].length, 2)
+    for (let i = 0; i < Math.floor(count / 2); i++) {
+      const left = paths[i], right = paths[count - 1 - i]
+      assert.equal(left.length, 4)
+      assert.deepEqual(right, left.map(({ x, y }) => ({ x: 2 * center - x, y })))
+      assert.equal(left[0].x, siblings[i].rect.x + 176)
+      assert.equal(left[3].y, up ? 550 : 242)
+      if (i > 0) assert.equal((left[1].y - paths[i - 1][1].y) * (up ? -1 : 1), 22)
+    }
+  }
+})
+
+test('paired requirement lanes respect manual paths and detour around an intervening note', () => {
+  const parent = box('hub', 400, 50, 200, 100)
+  const left = box('left', 50, 450, 200, 100)
+  const right = box('right', 750, 450, 200, 100)
+  const lines = [left, right].map(({ id }) => ({ id, sourceId: id, targetId: parent.id, type: 'deriveReqt' }))
+  const nodes = [parent, left, right]
+  const edges = diagramEdgesFor(lines, 'd', nodes, 'req')
+  const automatic = routeDiagramEdges(nodes, edges).get('left')
+  const manual = automatic.map((point, i) => i === 1 || i === 2 ? { ...point, y: 210 } : point)
+  assert.deepEqual(routeDiagramEdges(nodes, [{ ...edges[0], manual }, edges[1]]).get('left'), manual)
+  const blocked = [...nodes, box('note', 275, 260, 110, 80)]
+  const detour = routeDiagramEdges(blocked, edges).get('left')
+  assert.notDeepEqual(detour, automatic)
+  assert.ok(routeClearsObstacles(detour, left, parent, blocked))
 })
 
 test('requirement trees use ownership and derivation levels, and respect explicit direction', () => {

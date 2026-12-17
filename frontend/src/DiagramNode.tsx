@@ -2,10 +2,11 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import type { ElementTypeInfo, ModelElement } from './types'
 import type { CanvasPosition, InterfaceNamePlacement } from './diagramGeometry'
 import type { SeqLifeline } from './sequenceLayout'
-import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, textWidth, wrapLabel } from './notation'
+import { actorBodyBox, actorCaption, controlGlyph, interfaceCircleBox, shapeOf, SWIMLANE_HEADER, wrapLabel } from './notation'
 import { alignAnchor, alignX, colorOr, dashArray, numberValue, shapeVariantOf } from './diagramStyle'
 import { appearanceOf, INTERACTIVE, INK, METRICS, nodeCaptionLayout } from './shapeStyle'
-import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, packageTabHeight, swimlaneGlyph } from './shapeGlyphs'
+import { classifierGlyph, databaseGlyph, glyphFor, packageGlyph, swimlaneGlyph } from './shapeGlyphs'
+import { packageTab } from './packageMembers'
 import { t } from './i18n'
 import { bddFieldText, blockMemberRows, compartmentAllows } from './fieldStacks'
 import { isGridColumn, SWIMLANE_SIDE_HEADER, type SwimlaneLayout } from './swimlanes'
@@ -125,7 +126,7 @@ export function renderDiagramNode(
   }
 
   // 包标签页：名字写进标签页（UML 规范），标签页高度跟着字号走。
-  const pkgTabH = packageMembers?.tabHeight ?? Math.max(packageTabHeight(bh), fontSize + 8)
+  const tab = shape === 'package' ? packageTab(bw, bh, element.name, fontSize, packageMembers) : undefined
 
   let shapeSvg: ReactNode = null
   if (compartmentRow) {
@@ -146,12 +147,8 @@ export function renderDiagramNode(
         fill={fill} stroke={stroke} strokeWidth={strokeW} />
       break
     case 'package': {
-      // 包名按 UML 规范写在标签页里：标签页宽度跟着名字长度走，
-      // 否则「«Package»」标签会从标签页里溢出来。
-      // 名字用主字号（跟随样式面板的字号设置），标签页高度随之长高。
-      const tabW = Math.min(Math.max(bw * 0.28, textWidth(element.name, fontSize) + 16), bw * 0.72)
       shapeSvg = packageGlyph({ x: bx, y: by, w: bw, h: bh },
-        { fill, stroke, strokeWidth: strokeW }, { tabWidth: tabW, tabHeight: pkgTabH })
+        { fill, stroke, strokeWidth: strokeW }, tab)
       break
     }
     case 'requirement':
@@ -474,8 +471,8 @@ export function renderDiagramNode(
         </text>
       )}
       {/* 包：名字写在文件夹的标签页里（UML 规范），用主字号（跟随样式面板设置）。 */}
-      {shape === 'package' && !shapeVariant && (
-        <text x={bx + METRICS.packageTabPadX} y={by + pkgTabH - 6} className="node-name" style={nameTextStyle} fillOpacity={1}>
+      {tab && !shapeVariant && (
+        <text x={bx + METRICS.packageTabPadX} y={by + tab.tabHeight - 6} className="node-name" style={nameTextStyle} fillOpacity={1}>
           {wrapLabel(element.name, Math.max(20, bw * 0.72 - 12), fontSize, 1)[0]}
         </text>
       )}

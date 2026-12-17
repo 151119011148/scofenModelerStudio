@@ -84,7 +84,7 @@ import {
 } from './sequenceLayout'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
 import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, layoutSelectedSwimlanes, type LayoutInput } from './layout'
-import { layoutBddHierarchy, layoutRequirementHierarchy } from './hierarchyLayout'
+import { layoutHierarchy } from './hierarchyLayout'
 import { layoutUseCases } from './useCaseLayout'
 import type { LayoutDirection, LayoutNameOrder } from './layout'
 import type { LayoutChoice as StandardLayoutChoice } from './layout'
@@ -803,8 +803,11 @@ interface CanvasEdgeGeometry {
 type CanvasEdgeRenderer = (geometry: CanvasEdgeGeometry) => ReactNode
 type CanvasEdgeProps = CanvasEdgeGeometry & { render: CanvasEdgeRenderer }
 
-const sameRect = (a?: RouteRect, b?: RouteRect): boolean => a === b
-  || (a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h)
+type EdgeBounds = RouteRect & Partial<Pick<CanvasPosition, 'style' | 'packageMembers'>>
+const sameRect = (a?: EdgeBounds, b?: EdgeBounds): boolean => a === b
+  || (a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+    && a.style?.shapeVariant === b.style?.shapeVariant && a.style?.fontSize === b.style?.fontSize
+    && a.packageMembers?.tabHeight === b.packageMembers?.tabHeight)
 
 const CanvasEdge = memo(function CanvasEdge({ render, ...geometry }: CanvasEdgeProps) {
   return render(geometry)
@@ -4229,8 +4232,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           continue
         }
         const layered = strategy === 'auto' || strategy === 'layered'
-        const hierarchy = layered && diagram.kind === 'bdd' ? layoutBddHierarchy(input)
-          : layered && diagram.kind === 'req' ? layoutRequirementHierarchy(input, originals) : null
+        const hierarchy = layered && !hasSwimlanes ? layoutHierarchy(input, originals) : null
         const specialized = hierarchy ?? (layered && diagram.kind === 'uc' ? layoutUseCases(input) : null)
         if (layered && !specialized && !hasSwimlanes && !engine) {
           const { createLayeredLayout } = await import('./elkLayout')

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { actorParts, interfaceCircleBox } from './notation'
-import { ACCENT, INK, METRICS } from './shapeStyle'
+import { ACCENT, cornerRadius, INK, METRICS } from './shapeStyle'
 
 /**
  * 参数化的 UML / SysML 图形符号生成器。
@@ -229,7 +229,7 @@ export function usecaseGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactN
 /** UML 状态：圆角矩形。 */
 export function stateGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode {
   const s = st(style)
-  const r = Math.min(METRICS.stateRadius, box.h / 3)
+  const r = cornerRadius('state', box.h)
   return (
     <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={r}
       fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
@@ -249,7 +249,7 @@ export function pseudostateGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): Re
 /** 活动图动作：胶囊（圆角取满）。 */
 export function actionGlyph(box: GlyphBox, style?: Partial<GlyphStyle>): ReactNode {
   const s = st(style)
-  const r = Math.min(box.h / 2, Math.max(box.h * METRICS.actionRadius, 6))
+  const r = cornerRadius('action', box.h)
   return (
     <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={r}
       fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
@@ -306,11 +306,6 @@ export function packageGlyph(
     <path d={d} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth}
       strokeLinejoin="round" />
   )
-}
-
-/** 包标签页高度（渲染与排布共用）。 */
-export function packageTabHeight(h: number): number {
-  return Math.max(6, h * METRICS.packageTabH)
 }
 
 /** SysML 端口：方口。 */

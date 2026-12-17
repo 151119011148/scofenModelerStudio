@@ -2,11 +2,11 @@ import type { Diagram, ModelElement, Notation, Relationship, StyleMap } from './
 import { actorBodyBox, actorCaption, actorRoutePoint, controlSizeOf, ellipseRoutePoint, interfaceCircleBox, interfaceRoutePoint, isBackdropShape, isRequirementHierarchyRelation, nearestRouteAnchor,
   normalizeRelKey, readLayoutRoute, readRoute, reattachRoute, routeAnchored, shapeOf, type RoutePoint, type RouteRect } from './notation'
 import type { DiagramEdge, RoutingNode } from './edgeRouting'
-import { requirementFanPaths } from './requirementFan'
+import { diagramFanPaths } from './fanRouting'
 import { nodeNotationStyle, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { bddCompartmentOf, compartmentAllows, fieldStackObstacles, fieldStacks, type FieldStack } from './fieldStacks'
-import { METRICS } from './shapeStyle'
-import type { PackageMemberLayout } from './packageMembers'
+import { cornerRadius, METRICS } from './shapeStyle'
+import { packageTab, type PackageMemberLayout } from './packageMembers'
 
 export type CanvasPosition = RouteRect & {
   element: ModelElement
@@ -218,11 +218,12 @@ export function usesDirectUseCaseDefault(kind: string, type: string) {
 
 export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramId: string, baseRoutingNodes: RoutingNode[], kind = ''): DiagramEdge[] {
   const byId = new Map(baseRoutingNodes.map(node => [node.id, node.rect]))
-  const fanPaths = kind === 'req' ? requirementFanPaths(visibleRelations, byId) : undefined
+  const fanPaths = diagramFanPaths(kind, visibleRelations, byId)
   const neighbors = new Map<string, Set<string>>()
   const structural = (type: string) => ['association', 'containment', 'composition', 'aggregation', 'generalization'].includes(normalizeRelKey(type))
-  const rankRelation = (type: string) => kind === 'bdd' ? structural(type) : isRequirementHierarchyRelation(type)
-  const hasRanks = kind === 'bdd' || kind === 'req'
+  const rankRelation = (type: string) => kind === 'bdd' ? structural(type)
+    : kind === 'uc' ? normalizeRelKey(type) === 'association' : isRequirementHierarchyRelation(type)
+  const hasRanks = kind === 'bdd' || kind === 'req' || kind === 'uc'
   if (hasRanks) for (const { sourceId, targetId, type } of visibleRelations) {
     if (sourceId === targetId || !rankRelation(type)) continue
     for (const [id, peer] of [[sourceId, targetId], [targetId, sourceId]]) {
@@ -261,7 +262,7 @@ export function diagramEdgesFor(visibleRelations: Relationship[], activeDiagramI
       straight: lineRouting === 'straight',
       preferStraight: !lineRouting && usesDirectUseCaseDefault(kind, relation.type),
       preferredAxis,
-      branch: fanPaths?.get(relation.id),
+      branch: fanPaths.get(relation.id),
       manual: adjusted ?? undefined,
       cached: readLayoutRoute(relation.properties, activeDiagramId) ?? undefined,
       sourceAnchor, targetAnchor,
@@ -301,11 +302,38 @@ export function interfaceNamePlacementsOf(basePositionById: ReadonlyMap<string, 
     : 'above']))
 }
 
-export function clipDiagramEnd(type: string, point: RoutePoint, next: RoutePoint, rect: RouteRect) {
+/** Project orthogonal leads onto the painted outline without changing the stored anchors. */
+export function clipDiagramEnd(type: string, point: RoutePoint, next: RoutePoint,
+  rect: RouteRect & Partial<Pick<CanvasPosition, 'element' | 'style' | 'packageMembers'>>) {
   const shape = shapeOf(type)
   if (shape === 'interface') return interfaceRoutePoint(point, next, rect)
   if (shape === 'actor') return actorRoutePoint(point, next, rect)
-  return shape === 'usecase' ? ellipseRoutePoint(point, next, rect) : point
+  if (shape === 'usecase') return ellipseRoutePoint(point, next, rect)
+  const vertical = point.x === next.x
+  if (!vertical && point.y !== next.y) return point
+  const { x, y, w, h } = rect
+  if (shape === 'package' && rect.element && !shapeVariantOf(type, rect.style ?? {})) {
+    const { tabWidth, tabHeight } = packageTab(w, h, rect.element.name, numberValue(rect.style ?? {}, 'fontSize', 12), rect.packageMembers)
+    // The tab ends in a four-unit slope, followed by the lower top edge.
+    if (vertical && point.y === y && next.y < y) {
+      const fraction = Math.max(0, Math.min(1, (point.x - x - tabWidth) / 4))
+      return { x: point.x, y: y + tabHeight * fraction }
+    }
+    if (!vertical && point.x === x + w && next.x > point.x && point.y < y + tabHeight) {
+      return { x: x + tabWidth + 4 * (point.y - y) / tabHeight, y: point.y }
+    }
+  }
+  if (shape === 'action' || shape === 'state') {
+    const radius = cornerRadius(shape, h)
+    const rx = Math.min(w / 2, radius), ry = Math.min(h / 2, radius)
+    const cx = x + w / 2, cy = y + h / 2
+    const offset = vertical ? Math.abs(point.x - cx) - w / 2 + rx : Math.abs(point.y - cy) - h / 2 + ry
+    if (offset <= 0 || !rx || !ry) return point
+    const inset = 1 - Math.sqrt(Math.max(0, 1 - (offset / (vertical ? rx : ry)) ** 2))
+    return vertical ? { x: point.x, y: point.y + Math.sign(cy - point.y) * ry * inset }
+      : { x: point.x + Math.sign(cx - point.x) * rx * inset, y: point.y }
+  }
+  return point
 }
 
 /** Use the same clipped line for painting and marquee hit testing. */

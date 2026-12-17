@@ -1,5 +1,6 @@
 import { LANE_GAP, ROUTE_SHAPE_CLEARANCE } from './edgeRouting'
 import { isBddFieldOwner } from './fieldStacks'
+import { isFanRelation } from './fanRouting'
 import { compareLayoutNames, diagramLayoutEdges, type LayoutInput, type Placement } from './layout'
 import { isRequirementHierarchyRelation, normalizeRelKey, normalizeTypeKey, shapeOf, type RouteRect } from './notation'
 
@@ -7,6 +8,12 @@ const MARGIN = 36
 const TOP = 76
 const SIBLING_GAP = 40
 const MIN_LAYER_GAP = 76
+
+export function layoutHierarchy(input: LayoutInput, originals: ReadonlyMap<string, RouteRect>): Placement[] | null {
+  if (input.diagramKind === 'req') return layoutRequirementHierarchy(input, originals)
+  if (input.diagramKind === 'bdd') return layoutBddHierarchy(input) ?? layoutSingleFan(input)
+  return layoutSingleFan(input)
+}
 
 /** A BDD tree keeps siblings on the same rank, even if that makes the diagram wide. */
 export function layoutBddHierarchy(input: LayoutInput): Placement[] | null {
@@ -74,6 +81,35 @@ export function layoutRequirementHierarchy(input: LayoutInput, originals?: Reado
     }
   }
   return placeHierarchy({ ...input, nameOrder }, children, roots, notes)
+}
+
+/** A single source or sink with independent peers can be centered exactly.
+ * Leave chains, cycles, shared peers and mixed directions to the layered engine. */
+export function layoutSingleFan(input: LayoutInput): Placement[] | null {
+  const kind = input.diagramKind ?? ''
+  if (kind === 'req' || kind === 'uc' || kind === 'seq') return null
+  const notes = input.elements.filter(e => shapeOf(e.type) === 'comment').map(e => e.id)
+  const children = new Map(input.elements.filter(e => shapeOf(e.type) !== 'comment').map(e => [e.id, new Set<string>()]))
+  if (children.size < 3) return null
+  const edges = diagramLayoutEdges(input)
+  if (edges.length !== children.size - 1 || edges.some(e => e.from === e.to || !isFanRelation(kind, e.type))) return null
+  const { from, to } = edges[0]
+  const incoming = edges.every(e => e.to === to)
+  if (!incoming && !edges.every(e => e.from === from)) return null
+  const hub = incoming ? to : from
+  const peers = children.get(hub)
+  if (!peers) return null
+  for (const edge of edges) {
+    const peer = incoming ? edge.from : edge.to
+    if (!children.has(peer) || peers.has(peer)) return null
+    peers.add(peer)
+  }
+  const reverse = { up: 'down', down: 'up', left: 'right', right: 'left' } as const
+  const direction = input.direction ?? 'auto'
+  const place = (dir: keyof typeof reverse) => placeHierarchy({
+    ...input, direction: incoming ? reverse[dir] : dir, nameOrder: input.nameOrder === 'desc' ? 'desc' : 'asc',
+  }, children, [hub], notes)
+  return direction === 'auto' ? place('right') ?? place('down') : place(direction)
 }
 
 function placeHierarchy(

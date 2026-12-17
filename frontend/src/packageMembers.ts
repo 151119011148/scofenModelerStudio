@@ -2,7 +2,16 @@ import type { CanvasPosition } from './diagramGeometry'
 import type { ModelElement } from './types'
 import { numberValue, shapeVariantOf } from './diagramStyle'
 import { packageMemberRows } from './fieldStacks'
-import { shapeOf, wrapLabel } from './notation'
+import { shapeOf, textWidth, wrapLabel } from './notation'
+import { METRICS } from './shapeStyle'
+
+/** Shared by the package outline and the point where a connector reaches its tab. */
+export function packageTab(w: number, h: number, name: string, fontSize: number, members?: PackageMemberLayout) {
+  return {
+    tabWidth: Math.min(Math.max(w * METRICS.packageTabW, textWidth(name, fontSize) + 16), w * 0.72, w - 6),
+    tabHeight: members?.tabHeight ?? Math.max(6, h * METRICS.packageTabH, fontSize + 8),
+  }
+}
 
 export interface PackageMemberLayout {
   tabHeight: number

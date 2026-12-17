@@ -116,6 +116,11 @@ export function appearanceOf(key: string): ShapeAppearance {
   return (APPEARANCE as Record<string, ShapeAppearance>)[key] ?? BASE_APPEARANCE
 }
 
+export function cornerRadius(shape: 'action' | 'state', height: number) {
+  return shape === 'action' ? Math.min(height / 2, Math.max(height * METRICS.actionRadius, 6))
+    : Math.min(METRICS.stateRadius, height / 3)
+}
+
 /**
  * 几何常量：形状的固定尺寸比例。
  *
