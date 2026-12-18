@@ -81,8 +81,9 @@ import { SwimlaneGrid } from './SwimlaneGrid'
 import { SWIMLANE_LAYOUTS, swimlaneLayoutOf, type SwimlaneLayout } from './swimlanes'
 import {
   layoutSequence, messageSortStyle, nextMessageOrder, reorderMessages, reorderMessagesTo,
-  SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT,
+  SEQ_MESSAGE_TOOLS, seqMessageToolOf, SEQ_ROW_PITCH, SEQ_SELF_BUMP, sequenceMessageGeometry,
 } from './sequenceLayout'
+import { SequenceFrameHeading } from './SequenceFrameHeading'
 import type { SeqActivation, SeqFragment, SeqMessage, SeqMessageToolDef } from './sequenceLayout'
 import { autoLayout, hasLayoutOverlap, isLayoutImmutable, placePartialLayout, layoutSelectedSwimlanes, type LayoutInput } from './layout'
 import { layoutHierarchy } from './hierarchyLayout'
@@ -696,19 +697,6 @@ const hasSelectionModifier = ({ ctrlKey, metaKey, shiftKey }: Pick<MouseEvent, '
 const messagePick = (message: SeqMessage): CanvasPick => message.virtual
   ? { kind: 'element', id: message.relation.id.slice('virtual:'.length) }
   : { kind: 'relation', id: message.relation.id }
-
-function sequenceMessageGeometry(message: SeqMessage) {
-  const { fromX: startX, y: rowY, activation: bar } = message
-  // 斜向新生命线表头的消息保留指定终点，其余消息停在激活条边缘。
-  const endX = message.endY === undefined && bar ? (message.toX >= startX ? bar.x : bar.x + bar.width) : message.toX
-  const endY = message.endY ?? rowY
-  const selfY = rowY + SEQ_SELF_HEIGHT
-  const path = message.self ? [
-    { x: startX, y: rowY }, { x: startX + SEQ_SELF_BUMP, y: rowY },
-    { x: startX + SEQ_SELF_BUMP, y: selfY }, { x: startX, y: selfY },
-  ] : [{ x: startX, y: rowY }, { x: endX, y: endY }]
-  return { startX, endX, rowY, endY, selfY, path }
-}
 
 interface DiagramDialogState {
   ownerId: string | null
@@ -3902,6 +3890,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const baseSequence = useMemo(() => sequenceFor(basePositions), [sequenceFor, basePositions])
   const seqLayout = useMemo(() => positions === basePositions ? baseSequence : sequenceFor(positions),
     [positions, basePositions, baseSequence, sequenceFor])
+  const seqMessageById = useMemo(() => new Map(seqLayout?.messages.map(message => [message.relation.id, message])),
+    [seqLayout])
 
   /** 已在图面上按时间槽铺开、不再走通用「对角连线」渲染的消息。 */
   const seqMessageIds = useMemo(
@@ -4039,7 +4029,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const nameSize = Math.min(18, numberValue(frameStyle, 'frameFontSize', 12.5))
     const kindSize = Math.max(8, nameSize - 2)
     const kindLabel = activeSpec ? pick(activeSpec.label, activeSpec.labelEn) : activeDiagramKind
-    const kindLine = `${activeDiagramKind}  ${kindLabel}`
+    const kindLine = `${activeDiagramKind === 'seq' ? 'sd' : activeDiagramKind}  ${kindLabel}`
     const host = activeDiagramObj.ownerId && activeDiagramObj.ownerId !== 'model-root'
       ? model.elements.find((element) => element.id === activeDiagramObj.ownerId)?.name
       : null
@@ -8168,8 +8158,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const renderSeqMessage = (message: SeqMessage): ReactNode => {
     const style = messageSortStyle(message.sort)
     const notation = message.virtual ? { ...style, color: '#8a97a8' } : style
-    const pick = messagePick(message)
-    const isSelected = (pick.kind === 'relation' ? relationSelectionSet : selectionSet).has(pick.id)
+    const selection = messagePick(message)
+    const isSelected = (selection.kind === 'relation' ? relationSelectionSet : selectionSet).has(selection.id)
       || seqDrag?.relationId === message.relation.id
     // 序列消息与通用连线共用同一份「按图的连线样式」。
     const lineStyle = { ...projectStyles.edges[message.relation.id], ...relationStyleOf(message.relation, activeDiagramId) }
@@ -8179,16 +8169,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const { startX, endX, rowY, endY, selfY, path } = sequenceMessageGeometry(message)
     const points = path.map(({ x, y }) => `${x},${y}`).join(' ')
     const arrow = message.self
-      ? arrowGeometry(startX + SEQ_SELF_BUMP, selfY, startX, selfY)
+      ? arrowGeometry(startX + SEQ_SELF_BUMP, selfY, endX, selfY)
       : arrowGeometry(startX, rowY, endX, endY)
     const name = message.label.trim()
     const caption = message.caption
     const sourceName = seqLifelineById.get(message.relation.sourceId)?.element.name ?? ''
     const targetName = seqLifelineById.get(message.relation.targetId)?.element.name ?? ''
+    const counterpart = message.counterpartId ? seqMessageById.get(message.counterpartId) : undefined
     const messageTip = (
       <title>
         {name || `«${message.relation.type}» ${relationLabel(message.relation.type)}`}
         {'：'}{sourceName} → {targetName}{t('｜点击查看 / 编辑关系属性')}
+        {counterpart && (message.sort === 'reply'
+          ? pick(` · 对应同步调用 ${counterpart.seqNo}`, ` · Answers synchronous call ${counterpart.seqNo}`)
+          : pick(` · 返回消息 ${counterpart.seqNo}`, ` · Reply ${counterpart.seqNo}`))}
+        {message.sort === 'reply' && !counterpart
+          && pick(' · 本图未找到对应的同步调用', ' · No matching synchronous call in this diagram')}
+        {message.sort === 'synchCall' && !counterpart
+          && pick(' · 本图未显示显式返回', ' · No explicit reply shown in this diagram')}
         {message.virtual ? t(' · 导入补全的只读消息') : t(' · 拖动或 Alt+↑/↓ 调整时间顺序')}
       </title>
     )
@@ -8197,10 +8195,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
       event.stopPropagation()
       if (hasSelectionModifier(event)) {
         event.preventDefault()
-        toggleCanvasPick(pick.kind, pick.id)
+        toggleCanvasPick(selection.kind, selection.id)
         return
       }
-      selectCanvasPicks([pick])
+      selectCanvasPicks([selection])
       if (message.virtual) {
         say('这条消息由导入的 Message 元素补全，没有对应关系，不能改顺序')
         return
@@ -8241,6 +8239,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         key={message.relation.id}
         className={`seq-message sort-${message.sort}${message.self ? ' self' : ''}${message.virtual ? ' virtual' : ''}`}
         data-seq-sort={message.sort}
+        data-seq-counterpart={message.counterpartId}
         data-canvas-selected={isSelected || undefined}
         pointerEvents="none"
       >
@@ -8267,7 +8266,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
         )}
         {notation.arrow === 'open' && (
           <polyline
-            points={`${arrow.v1} ${message.self ? startX : endX},${message.self ? selfY : endY} ${arrow.v2}`}
+            points={`${arrow.v1} ${endX},${message.self ? selfY : endY} ${arrow.v2}`}
             fill="none"
             stroke={lineColor}
             strokeWidth={strokeWidth}
@@ -8363,10 +8362,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     }
     const border = colorOr(frameStyle, 'frameBorder', '#9aa5b1')
     const borderW = numberValue(frameStyle, 'frameBorderWidth', 1.2)
-    const labelFill = colorOr(frameStyle, 'frameKindColor', 'var(--canvas-label-bg)')
+    const kindColor = colorOr(frameStyle, 'frameKindColor', '#2c7a7b')
     const labelColor = colorOr(frameStyle, 'frameText', 'var(--canvas-ink)')
-    const { title, titleSize, tabHeight } = frame
-    const tabWidth = Math.max(84, title.width + 34)
     const focused = selectionSet.has(frame.element.id)
     return (
       <g key="seq-frame" className="seq-frame" data-canvas-selected={focused || undefined} pointerEvents="none">
@@ -8380,20 +8377,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
           strokeWidth={focused ? 2 : borderW}
         />
         {framePanHandle({ x: frame.x, y: frame.y, w: frame.width, h: frame.height })}
-        <path
-          d={`M${frame.x},${frame.y} h${tabWidth - 12} l12,${tabHeight} h-${tabWidth} z`}
-          fill={labelFill}
-          stroke={focused ? '#1890ff' : border}
-          strokeWidth={1}
-          pointerEvents="auto"
-          style={{ cursor: 'pointer' }}
-          data-element-id={frame.element.id}
-          onPointerDown={(event) => pickSequenceShape(event, frame.element.id)}
-        />
-        <SvgTextLines lines={title.lines} step={title.step}
-          x={frame.x + 9} y={frame.y + (tabHeight - title.height + title.step) / 2} dominantBaseline="central"
-          className="seq-frame-label"
-          style={{ fill: labelColor, fontSize: titleSize }} />
+        <SequenceFrameHeading frame={frame} border={focused ? '#1890ff' : border} kindColor={kindColor}
+          titleColor={labelColor} onPointerDown={event => pickSequenceShape(event, frame.element.id)} />
       </g>
     )
   }

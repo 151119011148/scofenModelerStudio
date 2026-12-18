@@ -358,10 +358,8 @@ const loginSnippet = `(()=>{const u=document.querySelector('input[name="scofen-a
 async function ensureWorkbench() {
   await page.goto(APP_URL)
   await waitFor(page,
-    `!!document.querySelector('.props-dock') || !!document.querySelector('input[name="scofen-admin-username"]')`, 40, 250)
-  if (await page.evaluate(`!!document.querySelector('.props-dock')`)) {
-    await page.evaluate(`(()=>{document.querySelector('.project-switch')?.click();return 1})()`)
-    await sleep(400)
+    `!!document.querySelector('.user-chip') || !!document.querySelector('input[name="scofen-admin-username"]')`, 40, 250)
+  if (await page.evaluate(`!!document.querySelector('.user-chip')`)) {
     await page.evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='登出');if(b)b.click();return !!b})()`)
     await waitFor(page, `!!document.querySelector('input[name="scofen-admin-username"]')`, 40, 250)
   }
@@ -370,11 +368,7 @@ async function ensureWorkbench() {
     loggedIn = await page.evaluate(loginSnippet).catch(() => false)
     if (!loggedIn) await sleep(300)
   }
-  const workbench = await waitFor(page, `!!document.querySelector('.props-dock')`, 40, 250)
-  const directory = await waitFor(page,
-    `(()=>{const t=document.querySelector('.project-switch')?.textContent??''
-       return t.length > 0 && !t.includes('未命名项目')})()`, 40, 250)
-  return workbench && directory
+  return waitFor(page, `!!document.querySelector('.user-chip')`, 40, 250)
 }
 
 const axisOfName = (scene, name) => {
@@ -410,14 +404,20 @@ const waitForUiRevision = (expected, tries = 60, gap = 120) => waitFor(page,
 
 /**
  * 端点是否落在该列：允许停在列中心，或停在激活条的左/右边缘
- * （自消息从右侧折返，落在条的右边缘；反向消息落在左边缘）。
+ * （自消息从右侧折返，落在条的右边缘）。
  */
 const endsOnColumn = (message, axis) => {
   const end = messageEnd(message)
   const candidates = [axis.x]
-  if (message.bar) candidates.push(message.bar.x, message.bar.x + message.bar.w)
+  if (message.bar && Math.abs(axis.x - (message.bar.x + message.bar.w / 2)) < 1) {
+    candidates.push(message.bar.x, message.bar.x + message.bar.w)
+  }
   return candidates.some((value) => Math.abs(value - end) < 1)
 }
+const startsOnColumn = (message, axis) =>
+  Math.abs(axis.x - message.x1) < 1 || scene.bars.some((bar) =>
+    Math.abs(axis.x - (bar.x + bar.w / 2)) < 1 && bar.y <= message.y && bar.y + bar.h >= message.y
+    && (Math.abs(message.x1 - bar.x) < 1 || Math.abs(message.x1 - bar.x - bar.w) < 1))
 
 /** 轮询等 revision 走到期望值：写命令要等服务端返回 + 前端刷模型，固定 sleep 会读到中间态。 */
 async function waitForRevision(expected, tries = 40, gap = 200) {
@@ -433,6 +433,7 @@ console.log('[1] 本地沙箱灌数 + 登录打开序列图')
 check('登录成功进入工作台', await ensureWorkbench())
 await seed()
 check('灌数后回到工作台', await ensureWorkbench())
+await waitFor(page, `!!document.querySelector('.project-switch')`, 40, 250)
 await page.evaluate(`document.querySelector('.project-switch')?.click()`)
 check(`项目列表里有「${PROJECT_NAME}」`,
   await waitFor(page, clickByText('.pp-project', PROJECT_NAME), 40, 200))
@@ -442,6 +443,13 @@ await sleep(400)
 check(`打开图「${DIAGRAM_NAME}」`,
   await waitFor(page, clickByText('.chart-row', DIAGRAM_NAME), 40, 200))
 await sleep(900)
+check('sd 角标与交互名称分开显示', await page.evaluate(`(() => {
+  const heading=document.querySelector('.seq-frame [data-frame-kind="sd"]')
+  const corner=heading?.querySelector('path')?.getAttribute('d')
+  return heading?.getAttribute('data-frame-title') === 'sd 下单交互'
+    && heading.querySelector('[data-seq-frame-keyword]')?.textContent === 'sd'
+    && corner?.includes(' l-10,10 ')
+})()`))
 
 const scene = await page.evaluate(sceneExpr)
 if (scene.axes.length !== 3) {
@@ -500,9 +508,9 @@ check('消息源端贴生命线列、目标端贴该列的激活条边缘',
 check('反向消息从右往左画（库存结果 服务→界面）', await page.evaluate(`(()=>{const g=[...document.querySelectorAll('.seq-message')]
   .find(x=>x.textContent.includes('库存结果'));const l=g.querySelector('.seq-line')
   return Number(l.getAttribute('x1'))>Number(l.getAttribute('x2'))})()`))
-check('每条消息的两端都落在生命线列上（目标端算上激活条边缘）',
-  scene.messages.every((m) => scene.axes.some((a) => Math.abs(a.x - m.x1) < 1)
-    && scene.axes.some((a) => endsOnColumn(m, a))),
+check('消息两端落在生命线或执行规格的边缘',
+  scene.messages.every((m) => scene.axes.some((a) => startsOnColumn(m, a))
+    && (m.self || scene.axes.some((a) => endsOnColumn(m, a)))),
   scene.messages.map((m) => `${Math.round(m.x1)}→${Math.round(messageEnd(m))}`).join(' '))
 check('每条消息都有箭头', scene.messages.every((m) => m.arrow === 'filled' || m.arrow === 'open'))
 
@@ -515,11 +523,11 @@ check('异步调用：实线 + 开放箭头', !mAsync.dash && mAsync.arrow === '
 check('回复：虚线 + 开放箭头 + «reply» 构造型', !!mReply.dash && mReply.arrow === 'open'
   && mReply.texts.includes('«reply»'), `dash=${mReply.dash || '无'} arrow=${mReply.arrow} texts=${mReply.texts.join('/')}`)
 check('自消息折成四段折线并回到同一条生命线', mSelf.self
-  && Math.abs(mSelf.x1 - axisOfName(scene, '前端界面').x) < 1
+  && startsOnColumn(mSelf, axisOfName(scene, '前端界面'))
   && (await page.evaluate(`(()=>{const g=[...document.querySelectorAll('.seq-message')]
       .find(x=>x.textContent.includes('刷新角标'));const p=g.querySelector('.seq-line')
       const pts=p.getAttribute('points').trim().split(/\\s+/).map(s=>s.split(',').map(Number))
-      return pts.length===4&&pts[0][0]===pts[3][0]&&pts[0][1]!==pts[3][1]&&pts[1][0]>pts[0][0]})()`)))
+      return pts.length===4&&pts[0][1]<pts[3][1]&&pts[1][0]>Math.max(pts[0][0],pts[3][0])})()`)))
 check('消息标签压在行上方且带白色底块（不被虚线糊住）',
   scene.messages.every((m) => m.labelBg && m.texts.length > 0))
 
@@ -531,32 +539,20 @@ check('激活条居中压在目标生命线上', bars.every((m) =>
 check('激活条覆盖消息所在行、且不越过生命线底边', bars.every((m) =>
   m.bar.y <= m.y + 0.5 && m.y <= m.bar.y + m.bar.h + 0.5 && m.bar.y + m.bar.h <= scene.axes[0].bottom + 1),
   bars.map((m) => `${Math.round(m.bar.y)}+${Math.round(m.bar.h)}`).join(' '))
-/*
- * 调用栈规则（这次修掉的老毛病）：收到调用才压一层、本线发出 reply 才收口，
- * 中间「往下游发请求」不算结束。老实现是「收到后发下一条消息即收口」，
- * 于是 前端界面 收下 提交订单 之后转手发 扣减库存，自己的激活条就被截断了。
- */
-check('激活条按调用栈收口：本线发出 reply 才结束，否则一直执行到生命线底边',
-  bars.every((m) => {
-    const center = m.bar.x + m.bar.w / 2
-    const end = m.bar.y + m.bar.h
-    const reply = scene.messages.find((other) => other.y > m.bar.y + 0.5
-      && Math.abs(other.x1 - center) < 1 && other.texts.includes('«reply»'))
-    const bottom = scene.axes.find((a) => Math.abs(a.x - center) < 1)?.bottom ?? 0
-    return reply ? Math.abs(end - reply.y) < 1 : Math.abs(end - bottom) < 1
-  }),
-  bars.map((m) => `${Math.round(m.bar.y)}..${Math.round(m.bar.y + m.bar.h)}`).join(' '))
+check('异步调用的执行规格独立结束，未配对的返回可识别',
+  mAsync.bar && mAsync.bar.y + mAsync.bar.h < mReply.y && await page.evaluate(
+    `document.querySelector('.seq-message.sort-reply title')?.textContent.includes('未找到对应的同步调用')`))
 check('中转调用不截断自己的激活条（前端界面：收下提交订单后继续执行到最后一行）',
   (() => {
     const front = axisOfName(scene, '前端界面')
     const own = scene.bars.filter((b) => Math.abs((b.x + b.w / 2) - front.x) < 1)
-    return own.length === 1 && Math.abs(own[0].y + own[0].h - front.bottom) < 1
+    return own.length === 1 && own[0].y + own[0].h > mSelf.y && own[0].y + own[0].h < front.bottom
   })(),
   scene.bars.map((b) => `${Math.round(b.y)}..${Math.round(b.y + b.h)}`).join(' '))
 check('自消息在自己的生命线上叠一条短激活条（UML 的套层）',
   (() => {
     const self = scene.messages.find((m) => m.self)
-    const nested = scene.bars.filter((b) => b.y >= self.y - 0.5 && b.y <= self.y + 0.5
+    const nested = scene.bars.filter((b) => b.y > self.y && b.y < self.y + ROW_PITCH
       && b.w < ACTIVATION_WIDTH)
     return nested.length === 1 && nested[0].h <= 18
   })(),
@@ -759,8 +755,10 @@ check('组合片段画成 alt [充足] 框，而不是普通方块',
 check('alt 两个操作数之间有分隔虚线并标 [不足]',
   frags[0]?.lines === 1 && frags[0]?.guard.includes('[不足]'), JSON.stringify(frags[0]))
 check('片段框住第 2–3 条消息所在的时间槽',
-  !!frags[0]?.rect && Math.abs(frags[0].rect.y - (fragScene.messages[1].y - 22)) < 2
-    && frags[0].rect.y + frags[0].rect.h > fragScene.messages[2].y,
+  !!frags[0]?.rect && frags[0].rect.y > fragScene.messages[0].y
+    && frags[0].rect.y < fragScene.messages[1].y
+    && frags[0].rect.y + frags[0].rect.h > fragScene.messages[2].y
+    && frags[0].rect.y + frags[0].rect.h < fragScene.messages[3].y,
   `框 ${JSON.stringify(frags[0]?.rect)} · 行 ${fragScene.messages.map((m) => m.y).join(',')}`)
 const revBeforeFragEdit = (await snapshot()).revision
 await cmd('UPDATE_PROPERTY', { id: 'sq-frag', key: 'coveredTo', value: 4 })
@@ -1093,7 +1091,10 @@ check('给自己的消息：图面折成四段回环回到本列', await waitFor
   `(()=>{const g=[...document.querySelectorAll('.seq-message.self')].pop();if(!g)return false
      const l=g.querySelector('.seq-line');if(l.tagName.toLowerCase()!=='polyline')return false
      const p=l.getAttribute('points').trim().split(/\\s+/).map(s=>s.split(',').map(Number))
-     return p.length===4 && p[0][0]===p[3][0] && p[0][1]!==p[3][1] && p[1][0]>p[0][0]})()`, 30, 150))
+     if(p.length!==4 || p[0][1]>=p[3][1] || p[1][0]<=Math.max(p[0][0],p[3][0]))return false
+     return [...g.ownerSVGElement.querySelectorAll('.seq-bar')].some(bar=>
+       Math.abs(Number(bar.getAttribute('x'))+Number(bar.getAttribute('width'))-p[3][0])<1
+       && Math.abs(Number(bar.getAttribute('y'))-p[3][1])<1)})()`, 30, 150))
 
 // 异步信号：短点虚线（3 3）+ 开放箭头，与回复的长虚线区分开。
 before = await beforeIds()

@@ -15,8 +15,7 @@
 //   · 组合片段 = CombinedFragment 元素。`interactionOperator`（alt/opt/loop/…）+ `coveredFrom`
 //     / `coveredTo`（消息排位区间）+ `guards`（分支守卫）都是规范/扩展元属性，落库；
 //     图面按区间现算框的位置，不再画成普通方块。
-//   · 激活条 = 由消息推导的纯图面元素（不落库），按调用栈推进：
-//     收到一次同步/异步调用 = 在接收端压一层激活；从该生命线发出 reply = 弹一层。
+//   · 激活条由消息推导。显式返回结束对应同步调用，省略返回则按后续活动推定执行边界。
 //   · 销毁 = deleteMessage 打到的那条生命线在该行终止，虚线到此为止并画 X。
 //
 // 没有生命线时返回 null，调用方回落到通用「方块 + 连线」渲染。
@@ -117,8 +116,9 @@ export interface SeqMessage {
   label: string
   /** 自消息（源与目标同一条生命线）。 */
   self: boolean
-  /** 该消息到达时压在接收端的那条激活条（决定箭头停在哪个边缘）。 */
-  activation?: { x: number; width: number; y: number; height: number }
+  sourceActivation?: SeqActivation
+  activation?: SeqActivation
+  counterpartId?: string
   /** 由 Message 元素补出来的只读消息：没有真实关系，不能改序 / 不能进属性面板。 */
   virtual?: boolean
   caption?: ReturnType<typeof layoutRelationshipLabel> & RouteRect & { textX: number; fontSize: number }
@@ -135,6 +135,27 @@ export interface SeqFrame {
   titleSize: number
   tabHeight: number
   fit: RouteRect
+}
+
+/** The diagram kind is rendered exactly once, including for imported titles that already contain it. */
+export function sequenceFrameName(interactionName: string, customTitle?: string): string {
+  const stripKind = (name: string) => name.trim().replace(/^sd(?:\s+|$)/i, '')
+  return (customTitle && stripKind(customTitle)) || stripKind(interactionName)
+}
+
+export function sequenceMessageGeometry(message: SeqMessage) {
+  const { fromX, toX, y: rowY, sourceActivation, activation } = message
+  const rightward = toX >= fromX
+  const startX = sourceActivation ? sourceActivation.x + (rightward ? sourceActivation.width : 0) : fromX
+  const endX = message.endY === undefined && activation
+    ? activation.x + (message.self || !rightward ? activation.width : 0) : toX
+  const endY = message.endY ?? rowY
+  const selfY = rowY + SEQ_SELF_HEIGHT
+  const path = message.self ? [
+    { x: startX, y: rowY }, { x: startX + SEQ_SELF_BUMP, y: rowY },
+    { x: startX + SEQ_SELF_BUMP, y: selfY }, { x: endX, y: selfY },
+  ] : [{ x: startX, y: rowY }, { x: endX, y: endY }]
+  return { startX, endX, rowY, endY, selfY, path }
 }
 
 /** 组合片段：alt / opt / loop … 的框与操作数。 */
@@ -541,7 +562,8 @@ export function layoutSequence(
     const style = { ...context.edgeStyles?.[entry.relation.id], ...relationStyleOf(entry.relation, context.diagramId ?? null) }
     const fontSize = numberValue(style, 'labelFontSize', 10.5)
     const stereotype = messageSortStyle(sort).stereotype
-    const content = [stereotype && `«${stereotype}»`, label && `${index + 1}: ${label}`].filter(Boolean).join('\n')
+    const captionName = label ? `${index + 1}: ${label}` : sort === 'reply' ? String(index + 1) : ''
+    const content = [stereotype && `«${stereotype}»`, captionName].filter(Boolean).join('\n')
     const measured = content ? layoutRelationshipLabel(content, fontSize, 480) : undefined
     const y = nextRow + Math.max(0, (measured?.height ?? 0) + SEQ_SELF_HEIGHT + 4 - SEQ_ROW_PITCH)
     nextRow = y + SEQ_ROW_PITCH
@@ -614,112 +636,6 @@ export function layoutSequence(
     }
   }
 
-  // ── 激活条：按调用栈推进 ──────────────────────────────────────────────
-  const activations: SeqActivation[] = []
-  const stacks = new Map<string, SeqActivation[]>()
-  const stackOf = (id: string) => {
-    const existing = stacks.get(id)
-    if (existing) {
-      return existing
-    }
-    const created: SeqActivation[] = []
-    stacks.set(id, created)
-    return created
-  }
-  const openActivation = (lifelineId: string, y: number): SeqActivation | null => {
-    const lifeline = lifelineById.get(lifelineId)
-    if (!lifeline) {
-      return null
-    }
-    const stack = stackOf(lifelineId)
-    const depth = stack.length
-    const width = Math.max(4, SEQ_ACTIVATION_WIDTH - depth * 4)
-    const activation: SeqActivation = {
-      lifelineId,
-      x: lifeline.axisX - SEQ_ACTIVATION_WIDTH / 2 + depth * 4,
-      y,
-      width,
-      height: 0,
-      depth,
-    }
-    stack.push(activation)
-    activations.push(activation)
-    return activation
-  }
-  const closeActivation = (lifelineId: string, y: number) => {
-    const stack = stacks.get(lifelineId)
-    if (!stack || stack.length === 0) {
-      return
-    }
-    const activation = stack.pop()!
-    activation.height = Math.max(6, y - activation.y)
-  }
-  const closeAll = (lifelineId: string, y: number) => {
-    while ((stacks.get(lifelineId)?.length ?? 0) > 0) {
-      closeActivation(lifelineId, y)
-    }
-  }
-
-  for (const message of messages) {
-    if (message.self) {
-      // 自消息：在自己的栈里压一层短线，行内收口，栈深不变。
-      const nested = openActivation(message.relation.sourceId, message.y)
-      if (nested) {
-        nested.height = 16
-        const stack = stacks.get(message.relation.sourceId)
-        stack?.pop()
-      }
-      continue
-    }
-    if (message.sort === 'reply') {
-      closeActivation(message.relation.sourceId, message.y)
-      continue
-    }
-    if (message.sort === 'deleteMessage') {
-      closeAll(message.relation.targetId, message.y)
-      continue
-    }
-    // createMessage 的箭头指向新生命线的表头：这条消息本身不压激活条，
-    // 新生命线的执行由后续对它的调用产生，否则激活条会从表头上方凭空长出来。
-    if (message.sort === 'createMessage') {
-      continue
-    }
-    openActivation(message.relation.targetId, message.y)
-  }
-  for (const lifeline of lifelines) {
-    const stack = stacks.get(lifeline.element.id)
-    while (stack && stack.length > 0) {
-      closeActivation(lifeline.element.id, lifeline.bottom)
-    }
-  }
-
-  /** 某个 y 上、某条生命线最深的那条激活条：箭头要停在这条的边缘。 */
-  const barAt = (lifelineId: string, y: number): SeqActivation | null => {
-    let best: SeqActivation | null = null
-    for (const activation of activations) {
-      if (activation.lifelineId !== lifelineId) {
-        continue
-      }
-      const end = activation.y + activation.height
-      if (y < activation.y || y > end) {
-        continue
-      }
-      if (!best || activation.depth >= best.depth) {
-        best = activation
-      }
-    }
-    return best
-  }
-  for (const message of messages) {
-    if (message.self) {
-      continue
-    }
-    const bar = barAt(message.relation.targetId, message.y)
-    if (bar) {
-      message.activation = { x: bar.x, width: bar.width, y: bar.y, height: bar.height }
-    }
-  }
-
   // ── 组合片段：区间是模型数据（消息排位），图面现算 ─────────────────────
   const fragmentElements = [
     ...items.filter((item) => isFragment(item.element.type)).map((item) => item.element),
@@ -768,6 +684,94 @@ export function layoutSequence(
     }
   }).sort((a, b) => a.fromSeq - b.fromSeq || a.y - b.y)
 
+  const fragmentBranches = fragments.filter(({ operator, operandLines }) =>
+    (operator === 'alt' || operator === 'par') && operandLines.length > 0)
+
+  // 回复匹配端点相反且尚未返回的同步调用。同一个片段内的互斥或并行操作数彼此独立。
+  const pending = new Map<string, { message: SeqMessage; branch: Map<string, number> }[]>()
+  const messageById = new Map(messages.map((message) => [message.relation.id, message]))
+  for (const message of messages) {
+    if (message.sort !== 'synchCall' && message.sort !== 'reply') continue
+    const branch = new Map(fragmentBranches
+      .filter(({ fromSeq, toSeq }) => message.seqNo >= fromSeq && message.seqNo <= toSeq)
+      .map(({ element, operandLines }) => [element.id, operandLines.filter(y => y <= message.y).length]))
+    const { sourceId, targetId } = message.relation
+    const key = JSON.stringify(message.sort === 'reply' ? [targetId, sourceId] : [sourceId, targetId])
+    const calls = pending.get(key) ?? []
+    if (message.sort === 'synchCall') {
+      calls.push({ message, branch })
+      pending.set(key, calls)
+    } else {
+      for (let index = calls.length - 1; index >= 0; index -= 1) {
+        const { message: call, branch: callBranch } = calls[index]
+        if ([...branch].some(([id, operand]) => callBranch.has(id) && callBranch.get(id) !== operand)) continue
+        calls.splice(index, 1)
+        call.counterpartId = message.relation.id
+        message.counterpartId = call.relation.id
+        break
+      }
+    }
+  }
+
+  // 记录省略返回时的时间边界。调用方恢复发送消息时，上一条无显式返回的同步调用已结束。
+  const callerContinuesAt = new Map<string, number>()
+  const lastLifelineEvent = new Map<string, number>()
+  const nextSendByLifeline = new Map<string, number>()
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    const { id, sourceId, targetId } = message.relation
+    const nextSend = nextSendByLifeline.get(sourceId)
+    if (nextSend !== undefined) callerContinuesAt.set(id, nextSend)
+    nextSendByLifeline.set(sourceId, message.y)
+    if (!lastLifelineEvent.has(sourceId)) lastLifelineEvent.set(sourceId, message.y)
+    if (!lastLifelineEvent.has(targetId)) lastLifelineEvent.set(targetId, message.y)
+  }
+
+  // ── 激活条 ────────────────────────────────────────────────────────────
+  const activations: SeqActivation[] = []
+  const openByLifeline = new Map<string, SeqActivation[]>()
+  for (const message of messages) {
+    const { id, sourceId, targetId } = message.relation
+    const end = (bar: SeqActivation) => bar.y + bar.height
+    const sourceBars = (openByLifeline.get(sourceId) ?? []).filter((bar) => end(bar) >= message.y)
+    openByLifeline.set(sourceId, sourceBars)
+    const targetBars = message.self ? sourceBars
+      : (openByLifeline.get(targetId) ?? []).filter((bar) => end(bar) >= message.y)
+    openByLifeline.set(targetId, targetBars)
+    message.sourceActivation = sourceBars.at(-1)
+    message.activation = targetBars.at(-1)
+    if (message.sort === 'reply') {
+      const call = message.counterpartId ? messageById.get(message.counterpartId) : undefined
+      if (call?.activation) {
+        message.sourceActivation = call.activation
+        message.activation = call.sourceActivation && end(call.sourceActivation) >= message.y
+          ? call.sourceActivation : undefined
+      }
+      continue
+    }
+    if (message.sort === 'createMessage' || message.sort === 'deleteMessage') continue
+
+    const lifeline = lifelineById.get(targetId)!
+    const y = message.y + (message.self ? SEQ_SELF_HEIGHT : 0)
+    const reply = message.counterpartId ? messageById.get(message.counterpartId) : undefined
+    const implicitEnd = message.sort === 'synchCall' && !message.self
+      ? Math.min((callerContinuesAt.get(id) ?? Infinity) - SEQ_ROW_PITCH / 2,
+        (lastLifelineEvent.get(targetId) ?? y) + SEQ_ROW_PITCH / 2)
+      : y + SEQ_SELF_HEIGHT
+    const depth = targetBars.length === 0 ? 0 : targetBars.at(-1)!.depth + 1
+    const activation: SeqActivation = {
+      lifelineId: targetId,
+      x: lifeline.axisX - SEQ_ACTIVATION_WIDTH / 2 + depth * 4,
+      y,
+      width: Math.max(4, SEQ_ACTIVATION_WIDTH - depth * 4),
+      height: Math.max(6, Math.min(lifeline.bottom, reply?.y ?? implicitEnd) - y),
+      depth,
+    }
+    targetBars.push(activation)
+    activations.push(activation)
+    message.activation = activation
+  }
+
   // ── 图框：Interaction 进图时按 UML 的 sd 框画，不再当普通方块 ──────────
   // 外部导入常把 Interaction 只作为图的 ownerId（不放进 elementIds），这时按 ownerId
   // 回查模型元素补一个虚拟 item —— 图依然应该有 sd 框，而不是光秃秃几条生命线。
@@ -798,13 +802,23 @@ export function layoutSequence(
     ...fragments.map((fragment) => fragment.y), ...messages.map(message => message.caption?.y ?? Infinity))
   const contentBottom = Math.max(axisBottom, ...others.map(item => item.y + item.h),
     ...fragments.map(fragment => fragment.y + fragment.height), ...messages.map(message => message.caption ? message.caption.y + message.caption.h : 0))
-  const label = context.frameStyle?.frameTitle?.trim() || (frameItem ? `sd ${frameItem.element.name}` : '')
+  const content = { left: contentLeft, top: contentTop, right: contentRight, bottom: contentBottom }
+  for (const message of messages) {
+    for (const point of sequenceMessageGeometry(message).path) {
+      content.left = Math.min(content.left, point.x)
+      content.right = Math.max(content.right, point.x)
+      content.bottom = Math.max(content.bottom, point.y)
+    }
+  }
+  const name = sequenceFrameName(frameItem?.element.name ?? '', context.frameStyle?.frameTitle)
+  const label = name ? `sd ${name}` : 'sd'
   const titleSize = Math.min(18, numberValue(context.frameStyle ?? {}, 'frameFontSize', 12))
-  const fittedTitle = layoutLabel(label, Math.max(220, Math.min(600, contentRight - contentLeft)), titleSize)
+  const width = content.right - content.left
+  const fittedTitle = layoutLabel(label, Math.max(220, Math.min(600, width)), titleSize)
   const fittedTabHeight = Math.max(SEQ_FRAME_LABEL, fittedTitle.height + 8)
-  const fit = { x: contentLeft - SEQ_FRAME_PAD, y: contentTop - SEQ_FRAME_PAD - fittedTabHeight,
-    w: Math.max(contentRight - contentLeft + SEQ_FRAME_PAD * 2, fittedTitle.width + 34),
-    h: contentBottom - contentTop + SEQ_FRAME_PAD * 2 + fittedTabHeight }
+  const fit = { x: content.left - SEQ_FRAME_PAD, y: content.top - SEQ_FRAME_PAD - fittedTabHeight,
+    w: Math.max(width + SEQ_FRAME_PAD * 2, fittedTitle.width + 34),
+    h: content.bottom - content.top + SEQ_FRAME_PAD * 2 + fittedTabHeight }
   const fixed = fixedFrameOf(context.frameStyle ?? {})
   const rect = fixed ?? fit
   const title = fixed ? layoutLabel(label, Math.min(600, fixed.w - 34), titleSize) : fittedTitle
@@ -814,7 +828,6 @@ export function layoutSequence(
     label, title, titleSize, tabHeight, fit,
   } : null
 
-  const content = { left: contentLeft, top: contentTop, right: contentRight, bottom: contentBottom }
   const box = frame ? includeFrame(content, rect, tabHeight) : content
 
   return { lifelines, messages, activations, frame, fragments, fallbackRelations, bottom: axisBottom, box }
@@ -846,11 +859,11 @@ const TWO_END_HINT = '在画布上依次点击起点、终点生命线（Esc 退
 const SELF_HINT = '点击一条生命线，即可建出给自己的消息'
 
 export const SEQ_MESSAGE_TOOLS: SeqMessageToolDef[] = [
-  { key: 'synchCall', label: '同步消息', labelEn: 'Synchronous call',
+  { key: 'synchCall', label: '同步调用', labelEn: 'Synchronous call',
     sort: 'synchCall', self: false, hint: TWO_END_HINT },
-  { key: 'asynchCall', label: '异步消息', labelEn: 'Asynchronous call',
+  { key: 'asynchCall', label: '异步调用', labelEn: 'Asynchronous call',
     sort: 'asynchCall', self: false, hint: TWO_END_HINT },
-  { key: 'asynchSignal', label: '异步信号', labelEn: 'Asynchronous signal',
+  { key: 'asynchSignal', label: '发送信号', labelEn: 'Send signal',
     sort: 'asynchSignal', self: false, hint: TWO_END_HINT },
   { key: 'reply', label: '返回消息', labelEn: 'Reply message',
     sort: 'reply', self: false, hint: TWO_END_HINT },

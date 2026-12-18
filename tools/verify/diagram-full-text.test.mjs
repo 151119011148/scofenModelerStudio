@@ -154,6 +154,9 @@ test('sequence captions, frames and guards stay complete within the export bound
   assert(caption.x >= view.box.left && caption.x + caption.w <= view.box.right)
   const text = visibleText(exportMarkup('seq', positions, [owner], relations, owner.id, { frameTitle: title }))
   for (const expected of [narrative.repeat(3), title, `[${longName}]`, `[${narrative}]`]) assert(text.includes(expected))
+  const heading = exportMarkup('seq', positions, [owner], relations, owner.id, { frameTitle: 'sd ' + longName })
+  assert.match(heading, /data-frame-kind="sd" data-frame-title="sd entity/)
+  assert.match(heading, /data-seq-frame-keyword="true">sd<\/tspan>/)
 })
 
 test('reserves space for wrapped swimlane headings without covering lane actions', () => {

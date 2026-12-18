@@ -17,7 +17,8 @@ import { AssociationEndLabels, associationEnds } from './AssociationEndLabels'
 import { associationLabelKey, layoutDiagramRelationLabels } from './diagramRelationLabels'
 import { colorOr, dashArray, frameEnabledOf, frameStyleOf, numberValue, relationStyleOf, shapeVariantOf } from './diagramStyle'
 import { arrowGeometry, isLaneMembershipRelation, layoutLabel, layoutRelationshipLabel, relationshipCaption, relationshipStyle, routeMidpoint, type RoutePoint } from './notation'
-import { layoutSequence, messageSortStyle, SEQ_SELF_BUMP, SEQ_SELF_HEIGHT, type SeqMessage } from './sequenceLayout'
+import { layoutSequence, messageSortStyle, sequenceMessageGeometry, type SeqMessage } from './sequenceLayout'
+import { SequenceFrameHeading } from './SequenceFrameHeading'
 import { CANVAS_GRADIENTS } from './shapeStyle'
 import { useDiagramRoutes } from './useDiagramRoutes'
 import { routeDiagramEdges } from './edgeRouting'
@@ -97,11 +98,7 @@ function withRoutes(data: ReturnType<typeof buildScene>, routes: Map<string, Rou
 }
 
 function pathForMessage(message: SeqMessage): RoutePoint[] {
-  const { fromX, toX, y, endY = y } = message
-  return message.self
-    ? [{ x: fromX, y }, { x: fromX + SEQ_SELF_BUMP, y },
-        { x: fromX + SEQ_SELF_BUMP, y: y + SEQ_SELF_HEIGHT }, { x: toX, y: y + SEQ_SELF_HEIGHT }]
-    : [{ x: fromX, y }, { x: toX, y: endY }]
+  return sequenceMessageGeometry(message).path
 }
 
 const styleKey = (style: Record<string, string>) => JSON.stringify(Object.entries(style).sort(([a], [b]) => a.localeCompare(b)))
@@ -322,9 +319,9 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
     </g>}
     {sequence?.frame && <g>
       <rect x={sequence.frame.x} y={sequence.frame.y} width={sequence.frame.width} height={sequence.frame.height} fill="none" stroke={frameBorder} />
-      <SvgTextLines lines={sequence.frame.title.lines} step={sequence.frame.title.step}
-        x={sequence.frame.x + 9} y={sequence.frame.y + 5 + sequence.frame.title.step / 2}
-        dominantBaseline="central" fontSize={sequence.frame.titleSize} />
+      <SequenceFrameHeading frame={sequence.frame} border={frameBorder}
+        kindColor={colorOr(scene.frameStyle, 'frameKindColor', '#2c7a7b')}
+        titleColor={colorOr(scene.frameStyle, 'frameText', '#27364c')} />
     </g>}
     {sequence?.fragments.map(fragment => <g key={fragment.element.id}>
       <rect x={fragment.x} y={fragment.y} width={fragment.width} height={fragment.height} fill="none" stroke={frameBorder} />
