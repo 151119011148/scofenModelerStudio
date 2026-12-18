@@ -2835,6 +2835,11 @@ body.col-resizing * { cursor: col-resize !important; }
 .sp-switch { display: flex; align-items: center; gap: 4px; font-size: var(--workbench-small); color: var(--text-2); cursor: pointer; }
 .sp-switch input { accent-color: var(--accent); }
 .sp-frame-foot { justify-content: flex-end; margin-top: 6px; }
+.sp-frame-size { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.sp-frame-size label { display: grid; gap: 4px; }
+.sp-frame-size input { width: 100%; min-width: 0; }
+.sp-frame-size > .sp-note, .sp-frame-size-actions { grid-column: 1 / -1; }
+.sp-frame-size-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 @media (max-width: 1180px) {
   .sp-label { width: 50px; }
 }

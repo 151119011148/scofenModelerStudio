@@ -24,6 +24,7 @@
 import type { ModelElement, Relationship, StyleMap } from './types'
 import { layoutLabel, layoutRelationshipLabel, normalizeRelKey, normalizeTypeKey, type RouteRect } from './notation'
 import { numberValue, relationStyleOf } from './diagramStyle'
+import { fixedFrameOf, includeFrame } from './diagramFrame'
 
 /** 表头框高度：所有生命线一致，比通用节点矮。 */
 export const SEQ_HEADER_HEIGHT = 44
@@ -133,6 +134,7 @@ export interface SeqFrame {
   title: ReturnType<typeof layoutLabel>
   titleSize: number
   tabHeight: number
+  fit: RouteRect
 }
 
 /** 组合片段：alt / opt / loop … 的框与操作数。 */
@@ -798,30 +800,22 @@ export function layoutSequence(
     ...fragments.map(fragment => fragment.y + fragment.height), ...messages.map(message => message.caption ? message.caption.y + message.caption.h : 0))
   const label = context.frameStyle?.frameTitle?.trim() || (frameItem ? `sd ${frameItem.element.name}` : '')
   const titleSize = Math.min(18, numberValue(context.frameStyle ?? {}, 'frameFontSize', 12))
-  const title = layoutLabel(label, Math.max(220, Math.min(600, contentRight - contentLeft)), titleSize)
+  const fittedTitle = layoutLabel(label, Math.max(220, Math.min(600, contentRight - contentLeft)), titleSize)
+  const fittedTabHeight = Math.max(SEQ_FRAME_LABEL, fittedTitle.height + 8)
+  const fit = { x: contentLeft - SEQ_FRAME_PAD, y: contentTop - SEQ_FRAME_PAD - fittedTabHeight,
+    w: Math.max(contentRight - contentLeft + SEQ_FRAME_PAD * 2, fittedTitle.width + 34),
+    h: contentBottom - contentTop + SEQ_FRAME_PAD * 2 + fittedTabHeight }
+  const fixed = fixedFrameOf(context.frameStyle ?? {})
+  const rect = fixed ?? fit
+  const title = fixed ? layoutLabel(label, Math.min(600, fixed.w - 34), titleSize) : fittedTitle
   const tabHeight = Math.max(SEQ_FRAME_LABEL, title.height + 8)
-  const frameY = contentTop - SEQ_FRAME_PAD - tabHeight
-  const frame: SeqFrame | null = frameItem
-    ? {
-        element: frameItem.element,
-        x: contentLeft - SEQ_FRAME_PAD,
-        y: frameY,
-        width: Math.max(contentRight - contentLeft + SEQ_FRAME_PAD * 2, title.width + 34),
-        height: contentBottom - frameY + SEQ_FRAME_PAD,
-        label,
-        title,
-        titleSize,
-        tabHeight,
-      }
-    : null
+  const frame: SeqFrame | null = frameItem ? {
+    element: frameItem.element, x: rect.x, y: rect.y, width: rect.w, height: rect.h,
+    label, title, titleSize, tabHeight, fit,
+  } : null
 
-  const box = {
-    left: Math.min(contentLeft, ...others.map((item) => item.x), frame?.x ?? Number.POSITIVE_INFINITY),
-    top: Math.min(contentTop, ...others.map((item) => item.y), frame?.y ?? Number.POSITIVE_INFINITY),
-    right: Math.max(contentRight, ...others.map((item) => item.x + item.w), frame ? frame.x + frame.width : 0),
-    bottom: Math.max(axisBottom, ...others.map((item) => item.y + item.h),
-      ...fragments.map((fragment) => fragment.y + fragment.height), frame ? frame.y + frame.height : 0),
-  }
+  const content = { left: contentLeft, top: contentTop, right: contentRight, bottom: contentBottom }
+  const box = frame ? includeFrame(content, rect, tabHeight) : content
 
   return { lifelines, messages, activations, frame, fragments, fallbackRelations, bottom: axisBottom, box }
 }

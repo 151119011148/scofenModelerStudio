@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pick, t, useLocale } from './i18n'
 import { GANTT_PALETTE, palettePatch, type Row as GanttRow } from './ganttSchedule'
+import { frameBoundsPatch, MAX_FRAME_SIZE, MIN_FRAME_SIZE } from './diagramFrame'
+import type { RouteRect } from './notation'
 import {
   FRAME_STYLE_GROUPS,
   LINE_PRESETS,
@@ -37,6 +39,7 @@ export interface StylePanelProps {
   lineStyleOverridden: boolean
   routing?: { mode: string | null; overridden: boolean }
   frameStyle: StyleMap
+  frameSizing?: { fixed?: RouteRect; overflow: boolean; onFixed: (fixed: boolean) => void }
   onApplyNode: (patch: StyleMap, replace?: boolean, keepShape?: boolean) => void | Promise<void>
   onApplyLine: (patch: StyleMap, replace?: boolean) => void | Promise<void>
   onApplyFrame: (patch: StyleMap, replace?: boolean) => void | Promise<void>
@@ -165,12 +168,13 @@ export function StylePanel(props: StylePanelProps) {
   const {
     catalog, canEdit, busy, diagram, frameEnabled, frameToggleDisabled = false,
     selectionLabel, selectionCount, numberTargetKey, hasNodes, hasLines, gantt,
-    nodeStyle, lineStyle = EMPTY, lineStyleOverridden, routing, frameStyle, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
+    nodeStyle, lineStyle = EMPTY, lineStyleOverridden, routing, frameStyle, frameSizing, onApplyNode, onApplyLine, onApplyFrame, onToggleFrame,
   } = props
   const locale = useLocale()
   void locale
   /** 硬禁用：只读角色。与 busy 无关——busy 只是「正在写」，不是「不能写」。 */
   const readonly = !canEdit
+  const fixedFrame = frameSizing?.fixed
   /** 该分区与当前选中对象不匹配时不可调（选了连线却在调图形样式）。 */
   const scopeMismatch = (scope: Scope): boolean =>
     (scope === 'node' && !hasNodes) || (scope === 'line' && !hasLines)
@@ -496,8 +500,35 @@ export function StylePanel(props: StylePanelProps) {
           </label>
         </div>
         <p className="sp-note">{t(frameToggleDisabled
-          ? '序列图用自带的 sd 图框，这里只调它的框线与标签样式。'
+          ? '序列图使用自带的 sd 图框。'
           : '图框按每张图单独保存，标题默认按「图种 [宿主 [图名]]」生成。')}</p>
+        {frameSizing && <div className="sp-group">
+          <label className="sp-switch">
+            <input type="checkbox" data-style-toggle="fixed-frame" checked={!!fixedFrame} disabled={readonly}
+              onChange={event => frameSizing.onFixed(event.target.checked)} />
+            <span>{t('固定图框')}</span>
+          </label>
+          {fixedFrame && <form className="sp-frame-size" key={diagram?.id + ':' + frameStyle.frameBounds}
+            onSubmit={event => {
+              event.preventDefault()
+              const fields = new FormData(event.currentTarget)
+              const w = Number(fields.get('width'))
+              const h = Number(fields.get('height'))
+              if (readonly || ![w, h].every(size => Number.isInteger(size) && size >= MIN_FRAME_SIZE && size <= MAX_FRAME_SIZE)) return
+              void onApplyFrame(frameBoundsPatch({ ...fixedFrame, w, h }))
+            }}>
+            <label>{t('宽度')} <input type="number" name="width" className="sp-text" min={MIN_FRAME_SIZE} max={MAX_FRAME_SIZE}
+              required defaultValue={fixedFrame.w} disabled={readonly} /></label>
+            <label>{t('高度')} <input type="number" name="height" className="sp-text" min={MIN_FRAME_SIZE} max={MAX_FRAME_SIZE}
+              required defaultValue={fixedFrame.h} disabled={readonly} /></label>
+            {frameSizing.overflow && <p className="sp-note" role="status">{t('部分内容超出图框')}</p>}
+            <div className="sp-frame-size-actions">
+              <button type="submit" className="sp-reset" disabled={readonly}>{t('保存尺寸')}</button>
+              <button type="button" className="sp-reset" disabled={readonly}
+                onClick={() => frameSizing.onFixed(true)}>{t('按内容重新定框')}</button>
+            </div>
+          </form>}
+        </div>}
         {FRAME_STYLE_GROUPS.map((group) => (
           <div className="sp-group" key={group.label}>
             <div className="sp-group-title">{t(group.label)}</div>
@@ -509,7 +540,7 @@ export function StylePanel(props: StylePanelProps) {
             type="button"
             className="sp-reset"
             data-style-reset="frame"
-            disabled={readonly || Object.keys(frameStyle).length === 0}
+            disabled={readonly || !Object.keys(frameStyle).some(key => key !== 'frameBounds')}
             onClick={() => replaceAll('frame', {})}
           >{t('重置全部')}</button>
         </div>

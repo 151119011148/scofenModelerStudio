@@ -108,7 +108,8 @@ class NotationStyleCommandTest {
     @Test
     void diagramFrameStyleSurvivesMembershipAndNameChanges() {
         cmd("SET_DIAGRAM_STYLE", Map.of("diagramId", "d-ibd", "style", Map.of(
-                "frame", "off", "frameBorder", "#123456", "frameTitle", "内部块图 · 控制器")));
+                "frame", "off", "frameBorder", "#123456", "frameTitle", "内部块图 · 控制器",
+                "frameBounds", "-15,-30,900,720")));
         assertThat(diagram().style()).containsEntry("frame", "off")
                 .containsEntry("frameBorder", "#123456");
 
@@ -118,7 +119,8 @@ class NotationStyleCommandTest {
         assertThat(diagram().style()).containsEntry("frame", "off");
 
         cmd("RENAME_DIAGRAM", Map.of("id", "d-ibd", "name", "控制器内部块图"));
-        assertThat(diagram().style()).containsEntry("frame", "off");
+        assertThat(diagram().style()).containsEntry("frame", "off")
+                .containsEntry("frameBounds", "-15,-30,900,720");
 
         // replace=true 是撤销 / 重置通道：整包替换
         cmd("SET_DIAGRAM_STYLE", Map.of("diagramId", "d-ibd", "style", Map.of("frame", "on"),
@@ -127,7 +129,23 @@ class NotationStyleCommandTest {
 
         executor.undo(SESSION);
         assertThat(diagram().style()).containsEntry("frame", "off")
-                .containsEntry("frameTitle", "内部块图 · 控制器");
+                .containsEntry("frameTitle", "内部块图 · 控制器")
+                .containsEntry("frameBounds", "-15,-30,900,720");
+    }
+
+    @Test
+    void rejectsInvalidFrameBoundsAndCanClearSavedGeometry() {
+        for (String invalid : List.of("0,0,120", "0,0,119,120", "0,0,120,1000001", "0,NaN,900,720")) {
+            assertThatThrownBy(() -> cmd("SET_DIAGRAM_STYLE", Map.of("diagramId", "d-ibd",
+                    "style", Map.of("frameBounds", invalid))))
+                    .isInstanceOf(ValidationException.class).hasMessageContaining("图框");
+        }
+        cmd("SET_DIAGRAM_STYLE", Map.of("diagramId", "d-ibd", "style", Map.of(
+                "frameBounds", "-15,-30,900,720", "frameTitle", "控制器")));
+        cmd("SET_DIAGRAM_STYLE", Map.of("diagramId", "d-ibd", "style", Map.of("frameBounds", "")));
+        assertThat(diagram().style()).containsEntry("frameTitle", "控制器").doesNotContainKey("frameBounds");
+        executor.undo(SESSION);
+        assertThat(diagram().style()).containsEntry("frameBounds", "-15,-30,900,720");
     }
 
     @Test

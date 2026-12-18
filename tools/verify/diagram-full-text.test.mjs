@@ -16,6 +16,7 @@ const { outputFiles } = await build({
       "export { layoutDiagramRelationLabels } from './diagramRelationLabels'",
       "export { wrapLabel } from './notation'",
       "export { layoutSequence } from './sequenceLayout'",
+      "export { fixedFrameOf, frameBoundsPatch, includeFrame } from './diagramFrame'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('../../frontend/src/', import.meta.url)),
   },
@@ -24,7 +25,7 @@ const { outputFiles } = await build({
 const bundle = { exports: {} }
 new Function('require', 'module', 'localStorage', outputFiles[0].text)(require, bundle, { getItem: () => 'zh' })
 const { ExportDiagram, fitDiagramText, layoutDiagramText, layoutNodeHeading, layoutAssociationEnds, layoutDiagramRelationLabels,
-  layoutSequence, wrapLabel } = bundle.exports
+  layoutSequence, wrapLabel, fixedFrameOf, frameBoundsPatch, includeFrame } = bundle.exports
 
 const element = (id, type, name, ownerId = null, properties = {}) => ({
   id, type, name, ownerId, properties, stereotypes: [], taggedValues: {}, documentation: '', xmiId: null,
@@ -168,4 +169,42 @@ test('reserves space for wrapped swimlane headings without covering lane actions
   const fittedColumn = fitDiagramText('act', column, gridContext)
   assert.equal(fittedColumn.y + fittedColumn.h, column.y + column.h)
   assert(visibleText(exportMarkup('act', [lane, action])).includes(longName))
+})
+
+test('fixed diagram frame keeps its saved rectangle while export includes content outside it', () => {
+  const fixed = { x: -15, y: 20, w: 600, h: 400 }
+  const style = frameBoundsPatch(fixed)
+  assert.deepEqual(fixedFrameOf(style), fixed)
+  assert.equal(fixedFrameOf({ frameBounds: '0,0,119,400' }), undefined)
+  const pkg = pos(element('pkg', 'Package', longName), 790, 520, 140, 64)
+  const frame = /data-frame-fixed="true"><rect x="-15" y="20" width="600" height="400"/
+  for (const positions of [[], [pos(pkg.element)], [pkg]]) {
+    const markup = exportMarkup('pkg', positions, [], [], null, style)
+    assert.match(markup, frame)
+    if (!positions.length) continue
+    assert(visibleText(markup).includes(longName))
+  }
+  const markup = exportMarkup('pkg', [pkg], [], [], null, style)
+  const [x, y, w, h] = markup.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number)
+  assert(x + w >= pkg.x + pkg.w && y + h >= pkg.y + pkg.h)
+  assert.deepEqual(includeFrame({ left: 790, top: 520, right: 930, bottom: 584 }, fixed),
+    { left: -15, top: 20, right: 930, bottom: 584 })
+})
+
+test('sequence messages extend the usable drawing area without resizing a fixed sd frame', () => {
+  const interaction = element('i', 'Interaction', longName)
+  const a = pos(element('a', 'Lifeline', 'Caller', interaction.id))
+  const b = pos(element('b', 'Lifeline', 'Receiver', interaction.id), 330)
+  const fixed = { x: 5, y: 8, w: 220, h: 130 }
+  const options = { interactionId: interaction.id, elements: [interaction], frameStyle: frameBoundsPatch(fixed) }
+  const messages = Array.from({ length: 6 }, (_, index) => ({
+    id: 'm-' + index, type: 'message', name: 'Call ' + index, sourceId: 'a', targetId: 'b',
+    properties: { messageSort: 'synchCall', messageOrder: index + 1 },
+  }))
+  for (const relations of [[], messages]) {
+    const { frame, box } = layoutSequence([a, b], relations, options)
+    assert.deepEqual([frame.x, frame.y, frame.width, frame.height], [fixed.x, fixed.y, fixed.w, fixed.h])
+    assert(box.right > fixed.x + fixed.w && box.bottom > fixed.y + fixed.h)
+    assert(frame.fit.w > fixed.w)
+  }
 })

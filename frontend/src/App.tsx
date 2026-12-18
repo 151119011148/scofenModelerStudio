@@ -128,6 +128,7 @@ import { palettePatch, scheduleRows } from './ganttSchedule'
 import { DiagramNotationInstance } from './DiagramNotationInstance'
 import { DiagramBrowser } from './DiagramBrowser'
 import { fitDiagramText, layoutDiagramText, layoutOuterNodeCaption } from './diagramText'
+import { contentOutsideFrame, fixedFrameOf, frameBoundsPatch, includeFrame, type FrameBox } from './diagramFrame'
 import { EdgeTextLeader, SvgTextLines } from './SvgTextLines'
 import {
   compactBddFields, detachedDiagramPorts, diagramEdgePath, diagramEdgesFor, diagramNotationInstances, diagramPositions, diagramRelationshipMembership, isNotationInstance,
@@ -194,7 +195,6 @@ function nameMatches(name: string, needle: string): boolean {
 const FRAME_MARGIN = 28
 const FRAME_HEADER_H = 40
 const FRAME_NOTCH = 16
-type FrameBox = { left: number; top: number; right: number; bottom: number }
 /**
  * 没有打开任何图时，画布把整个模型铺开成一张总览。一个元素约 6 个 SVG 节点，
  * 5159 个（含标准库）就是 2.8 万节点，左侧任意一次折叠/选中都要为它重排一轮布局
@@ -3973,7 +3973,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
   const interfaceNamePlacements = useMemo(() => interfaceNamePlacementsOf(basePositionById, baseRoutes.routes, visibleRelations),
     [basePositionById, baseRoutes.routes, visibleRelations])
 
-  /** 图框和适应窗口一起包住记法、折线以及序列图派生的图元。 */
+  /** 适应窗口与导出都需要记法、折线和序列图派生图元的完整范围。 */
   const contentBox = useMemo(() => {
     const symbols = [...positions, ...notationInstances.map(item => fitSymbol(item.position))]
     if (!seqLayout && symbols.length === 0) {
@@ -4015,11 +4015,9 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     return box
   }, [positions, notationInstances, fitSymbol, renderedRoutes, seqLayout, edgeLabels, labelPositions, libraryTraceTargets, interfaceNamePlacements])
 
-  /**
-   * SysML 标准图框几何：矩形边框包住内容包围盒，左上角首页标签（home plate）按
-   * 「图种 [宿主 [图名]]」显示（与 Cameo / M-Design 一致），可在样式面板改标题、
-   * 边框色、标签色与字号。空图退回名义画布内的默认框，随 SVG 一起导出。
-   */
+  const savedFrame = useMemo(() => fixedFrameOf(frameStyle), [frameStyle])
+
+  /** 图框使用作者保存的边界，旧图沿用按内容计算的边界。 */
   const diagramFrame = useMemo(() => {
     // 序列图的 sd 图框本身就是图框（UML 只画一层），再套一层通用框会变成双层嵌套。
     if (!frameEnabled || !activeDiagramObj || seqLayout?.frame) {
@@ -4062,20 +4060,24 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     const name = frameStyle.frameTitle?.trim()
       ? frameStyle.frameTitle
       : templated || defaultTitle
-    const labelWidth = Math.max(240, Math.min(720, w - 24 - notch))
-    const kindCaption = layoutLabel(kindLine, labelWidth, kindSize)
-    const caption = layoutLabel(name, labelWidth, nameSize)
-    const headerH = Math.max(FRAME_HEADER_H, kindCaption.height + caption.height + 12)
-    const headerW = Math.ceil(Math.max(160, kindCaption.width + 24 + notch, caption.width + 24 + notch))
-    const y = Math.round(box.top - margin - headerH)
-    const h = Math.round(box.bottom - box.top + margin * 2 + headerH)
-    return { x, y, w: Math.max(w, headerW), h, headerH, headerW, notch, kindColor, kindCaption, caption, name, border, borderW, titleColor, kindSize, nameSize }
-  }, [frameEnabled, activeDiagramObj, activeDiagramKind, activeSpec, contentBox, canvas.width, canvas.height, frameStyle, model.elements, locale, seqLayout, customization])
+    const headingFor = (width: number) => {
+      const labelWidth = Math.min(720, width - 24 - notch)
+      const kindCaption = layoutLabel(kindLine, labelWidth, kindSize)
+      const caption = layoutLabel(name, labelWidth, nameSize)
+      return { kindCaption, caption, headerH: Math.max(FRAME_HEADER_H, kindCaption.height + caption.height + 12),
+        headerW: Math.min(width, Math.ceil(Math.max(160, kindCaption.width + 24 + notch, caption.width + 24 + notch))) }
+    }
+    const fittedHeading = headingFor(Math.max(240 + 24 + notch, w))
+    const fit = { x, y: Math.round(box.top - margin - fittedHeading.headerH), w: Math.max(w, fittedHeading.headerW),
+      h: Math.round(box.bottom - box.top + margin * 2 + fittedHeading.headerH) }
+    const heading = savedFrame ? headingFor(savedFrame.w) : fittedHeading
+    return { ...(savedFrame ?? fit), fit, ...heading, notch, name, kindColor, border, borderW, titleColor, kindSize, nameSize }
+  }, [frameEnabled, activeDiagramObj, activeDiagramKind, activeSpec, contentBox, canvas.width, canvas.height, frameStyle, savedFrame, model.elements, locale, seqLayout, customization])
 
-  const drawingBounds: FrameBox | null = useMemo(() => diagramFrame ? {
-    left: diagramFrame.x, top: diagramFrame.y,
-    right: diagramFrame.x + diagramFrame.w, bottom: diagramFrame.y + diagramFrame.h,
-  } : contentBox, [diagramFrame, contentBox])
+  const fittedFrame = seqLayout?.frame?.fit ?? diagramFrame?.fit
+  const drawingBounds: FrameBox | null = useMemo(() => diagramFrame
+    ? includeFrame(contentBox, diagramFrame, diagramFrame.headerH) : contentBox, [diagramFrame, contentBox])
+  const frameOverflow = !!(contentBox && savedFrame && contentOutsideFrame(contentBox, savedFrame))
 
   /**
    * 适应窗口：把当前图的内容包围盒整体缩进视口。
@@ -4704,9 +4706,13 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     if (!activeDiagramObj) return
     const diagramId = activeDiagramObj.id
     const ok = await runCommandDeferred('SET_DIAGRAM_STYLE', () => {
-      const layout = modelRef.current.diagrams.find(diagram => diagram.id === diagramId)?.style?.swimlaneLayout
+      const style = modelRef.current.diagrams.find(diagram => diagram.id === diagramId)?.style
       return { diagramId,
-        style: replace && layout ? { ...patch, swimlaneLayout: layout } : patch,
+        style: replace ? {
+          ...(style?.swimlaneLayout && { swimlaneLayout: style.swimlaneLayout }),
+          ...(style?.frameBounds && { frameBounds: style.frameBounds }),
+          ...patch,
+        } : patch,
         ...(replace ? { replace: true } : {}),
       }
     })
@@ -4718,6 +4724,11 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
     setFrameDefaultOpen(visible)
     if (!activeDiagramObj) return
     void applyFrameStyle({ frame: visible ? 'on' : 'off' })
+  }
+
+  const setFrameFixed = (fixed: boolean) => {
+    if (!canEditCanvas || !fittedFrame) return
+    void applyFrameStyle(fixed ? frameBoundsPatch(fittedFrame) : { frameBounds: '' })
   }
 
   const openMenu = (event: ReactMouseEvent, target: MenuTarget) => {
@@ -10226,6 +10237,8 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 lineStyleOverridden={selectedLines.some(({ style }) => Object.keys(style).length > 0)}
                 routing={lineRouting}
                 frameStyle={frameStyle}
+                frameSizing={fittedFrame && { fixed: savedFrame, overflow: frameOverflow,
+                  onFixed: setFrameFixed }}
                 onApplyNode={applyNodeStyle}
                 onApplyLine={applyLineStyle}
                 onApplyFrame={applyFrameStyle}
@@ -10458,6 +10471,10 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                       onClick={() => setFrameVisible(!frameEnabled)} disabled={!canChangeDiagram || !!seqLayout?.frame}>
                       {t('SysML 图框')}
                     </button>
+                    <button type="button" data-diagram-action="fix-frame" aria-pressed={!!savedFrame}
+                      disabled={!canChangeDiagram || !fittedFrame} onClick={() => setFrameFixed(!savedFrame)}>
+                      {t('固定图框')}
+                    </button>
                     <button type="button" aria-expanded={legendOpen} aria-controls="diagram-legend"
                       disabled={!legendEntries.size} onClick={() => setLegendOpen(previous => !previous)}>{t('图例')}</button>
                     {activeDiagramKind !== 'seq' && <button type="button" aria-pressed={showLibraryTraces}
@@ -10631,6 +10648,7 @@ function StudioApp({ session, onLogout }: { session: Session; onLogout: () => vo
                 className={`diagram-frame${toolboxTab === 'styles' && !selectedId && !selectedRelationId ? ' frame-focused' : ''}`}
                 pointerEvents="none"
                 data-frame="true"
+                data-frame-fixed={savedFrame ? 'true' : undefined}
                 data-frame-title={diagramFrame.name}
               >
                 <rect

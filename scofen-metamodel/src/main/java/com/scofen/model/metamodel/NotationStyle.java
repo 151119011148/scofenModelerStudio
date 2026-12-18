@@ -32,6 +32,9 @@ public final class NotationStyle {
     /** 图框标题自定义文本；留空走规范默认「图种 [宿主 [图名]]」。 */
     public static final String FRAME_TITLE = "frameTitle";
     public static final int FRAME_TITLE_MAX = 160;
+    public static final String FRAME_BOUNDS = "frameBounds";
+    private static final int FRAME_COORDINATE_LIMIT = 1_000_000;
+    private static final int MIN_FRAME_SIZE = 120;
 
     /** 颜色键：允许 #RGB / #RRGGBB / #RRGGBBAA / none / transparent。 */
     public static final Set<String> COLOR_KEYS = Set.of(
@@ -64,6 +67,7 @@ public final class NotationStyle {
             "frozen", Set.of("on", "off"));
 
     private static final Pattern COLOR = Pattern.compile("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");
+    private static final Pattern FRAME_RECTANGLE = Pattern.compile("-?\\d{1,7},-?\\d{1,7},\\d{1,7},\\d{1,7}");
     private static final Set<String> COLOR_LITERALS = Set.of("none", "transparent");
 
     private static final Set<String> ALL_KEYS;
@@ -74,6 +78,7 @@ public final class NotationStyle {
         keys.addAll(NUMBER_KEYS.keySet());
         keys.addAll(ENUM_KEYS.keySet());
         keys.add(FRAME_TITLE);
+        keys.add(FRAME_BOUNDS);
         keys.add("positionLocked");
         keys.add("compartments");
         ALL_KEYS = Set.copyOf(keys);
@@ -164,6 +169,23 @@ public final class NotationStyle {
             if (FRAME_TITLE.equals(key)
                     && (value.length() > FRAME_TITLE_MAX || value.chars().anyMatch(ch -> Character.isISOControl(ch)))) {
                 throw new IllegalArgumentException("图框标题过长或含控制字符");
+            }
+            if (FRAME_BOUNDS.equals(key)) {
+                validateFrameBounds(value);
+            }
+        }
+    }
+
+    private static void validateFrameBounds(String value) {
+        if (!FRAME_RECTANGLE.matcher(value).matches()) {
+            throw new IllegalArgumentException("图框边界须为 x,y,宽,高 四个整数");
+        }
+        String[] bounds = value.split(",");
+        for (int i = 0; i < bounds.length; i++) {
+            int coordinate = Integer.parseInt(bounds[i]);
+            int minimum = i < 2 ? -FRAME_COORDINATE_LIMIT : MIN_FRAME_SIZE;
+            if (coordinate < minimum || coordinate > FRAME_COORDINATE_LIMIT) {
+                throw new IllegalArgumentException("图框坐标或尺寸超出范围");
             }
         }
     }

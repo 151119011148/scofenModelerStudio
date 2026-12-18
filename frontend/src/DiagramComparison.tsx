@@ -7,6 +7,7 @@ import {
 import type { CanvasPosition } from './diagramGeometry'
 import { renderDiagramNode } from './DiagramNode'
 import { fitDiagramText, layoutDiagramText, layoutOuterNodeCaption } from './diagramText'
+import { fixedFrameOf, includeFrame } from './diagramFrame'
 import { EdgeTextLeader, SvgTextLines } from './SvgTextLines'
 import { isExtensionId } from './extensionIds'
 import { SwimlaneGrid } from './SwimlaneGrid'
@@ -162,7 +163,7 @@ function changesBetween(before: Scene, after: Scene, id: string) {
   return { nodes, lines, counts, frame }
 }
 
-function boundsOf(scene: Scene) {
+function boundsOf(scene: Scene, defaultFrame: boolean) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   const point = (x: number, y: number) => {
     left = Math.min(left, x)
@@ -195,16 +196,24 @@ function boundsOf(scene: Scene) {
     point(sequence.box.right, sequence.box.bottom)
     sequence.messages.forEach(message => pathForMessage(message).forEach(({ x, y }) => point(x, y)))
   }
-  if (!Number.isFinite(left)) return null
+  const fixedFrame = frameEnabledOf(scene.diagram, defaultFrame) && !sequence?.frame
+    ? fixedFrameOf(scene.frameStyle) : undefined
+  const hasContent = Number.isFinite(left)
+  if (fixedFrame) {
+    const title = snapshotTitle(scene, fixedFrame.w)
+    const box = includeFrame(hasContent ? { left, top, right, bottom } : null, fixedFrame, title.label.height + 34)
+    return { left: box.left - 6, top: box.top - 6, right: box.right + 6, bottom: box.bottom + 6 }
+  }
+  if (!hasContent) return null
   const title = snapshotTitle(scene)
   return { left: left - 32, top: top - Math.max(55, title.label.height + 42),
     right: Math.max(right + 32, left + title.label.width + 6), bottom: bottom + 42 }
 }
 
-function snapshotTitle(scene: Scene) {
+function snapshotTitle(scene: Scene, frameWidth = 640) {
   const name = scene.frameStyle.frameTitle?.trim() || scene.diagram?.name || ''
   const fontSize = Math.min(18, numberValue(scene.frameStyle, 'frameFontSize', 12.5))
-  return { label: layoutLabel(name, 600, fontSize), fontSize }
+  return { label: layoutLabel(name, Math.min(600, frameWidth - 40), fontSize), fontSize }
 }
 
 function Stroke({ relation, path, diagramId, diagramKind, change, message, sharedStyle, labelPositions }: {
@@ -260,15 +269,17 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
 }) {
   const gradientPrefix = 'snapshot-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const gesture = useRef<{ x: number; y: number; scale: number } | null>(null)
-  const bounds = boundsOf(scene)
+  const bounds = boundsOf(scene, context.frameDefaultOpen)
   const placements = useMemo(() => interfaceNamePlacementsOf(scene.byId, scene.routes, scene.relations), [scene])
   const routingById = new Map(scene.routing.nodes.map(node => [node.id, node.rect]))
   const { diagram, sequence } = scene
   if (!diagram) return <div className="project-diagram-empty">{t('此版本没有这张图')}</div>
   if (!bounds) return <div className="project-diagram-empty">{t('当前图暂无元素')}</div>
   const frame = frameEnabledOf(diagram, context.frameDefaultOpen)
-  const { label: frameTitle, fontSize: frameSize } = snapshotTitle(scene)
-  const frameBorder = colorOr(diagram.style ?? {}, 'frameBorder', '#727f8d')
+  const fixedFrame = frame ? fixedFrameOf(scene.frameStyle) : undefined
+  const frameRect = fixedFrame ?? { x: bounds.left, y: bounds.top, w: bounds.right - bounds.left, h: bounds.bottom - bounds.top }
+  const { label: frameTitle, fontSize: frameSize } = snapshotTitle(scene, fixedFrame?.w)
+  const frameBorder = colorOr(scene.frameStyle, 'frameBorder', '#727f8d')
   const changeOnSide = (map: ReadonlyMap<string, Change> | undefined, id: string) => {
     const change = map?.get(id)
     return (side === 'before' && change === 'added') || (side === 'after' && change === 'removed') ? undefined : change
@@ -302,11 +313,11 @@ function DiagramSnapshot({ scene, context, viewBox, changes, side, onPan }: {
       x1="0" y1="0" x2={g.vertical ? '0' : '1'} y2={g.vertical ? '1' : '0'}>
       <stop offset="0%" stopColor={g.from} /><stop offset="100%" stopColor={g.to} />
     </linearGradient>)}</defs>
-    {frame && !sequence?.frame && <g>
-      <rect x={bounds.left} y={bounds.top} width={bounds.right - bounds.left} height={bounds.bottom - bounds.top}
-        fill={PAPER} stroke={frameBorder} strokeWidth={numberValue(diagram.style ?? {}, 'frameBorderWidth', 1)} />
-      <text x={bounds.left + 10} y={bounds.top + 16} fontSize={frameSize} fill={colorOr(diagram.style ?? {}, 'frameKindColor', '#2c7a7b')}>{diagram.kind}</text>
-      <SvgTextLines lines={frameTitle.lines} step={frameTitle.step} x={bounds.left + 10} y={bounds.top + 34}
+    {frame && !sequence?.frame && <g data-frame="true" data-frame-fixed={fixedFrame ? 'true' : undefined}>
+      <rect x={frameRect.x} y={frameRect.y} width={frameRect.w} height={frameRect.h}
+        fill={PAPER} stroke={frameBorder} strokeWidth={numberValue(scene.frameStyle, 'frameBorderWidth', 1)} />
+      <text x={frameRect.x + 10} y={frameRect.y + 16} fontSize={frameSize} fill={colorOr(scene.frameStyle, 'frameKindColor', '#2c7a7b')}>{diagram.kind}</text>
+      <SvgTextLines lines={frameTitle.lines} step={frameTitle.step} x={frameRect.x + 10} y={frameRect.y + 34}
         fontSize={frameSize} fill={colorOr(scene.frameStyle, 'frameText', '#27364c')} />
     </g>}
     {sequence?.frame && <g>
@@ -374,7 +385,7 @@ export function ExportDiagram({ snapshot, id, context }: {
   const data = buildScene(snapshot, id, context)
   const { nodes, edges } = data.routing
   const scene = withRoutes(data, routeDiagramEdges(nodes, edges))
-  const box = boundsOf(scene)
+  const box = boundsOf(scene, context.frameDefaultOpen)
   if (!box) return null
   const viewBox = [box.left, box.top, box.right - box.left, box.bottom - box.top].join(' ')
   return <DiagramSnapshot scene={scene}
@@ -387,7 +398,7 @@ export function DiagramComparison({ id, before, after, context }: { id: string; 
   const changes = useMemo(() => before ? changesBetween(previous, current, id) : undefined, [before, previous, current, id])
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
-  const frames = [boundsOf(previous), boundsOf(current)].filter(frame => frame !== null)
+  const frames = [boundsOf(previous, context.frameDefaultOpen), boundsOf(current, context.frameDefaultOpen)].filter(frame => frame !== null)
   const left = Math.min(...frames.map(frame => frame.left), frames.length ? Infinity : 0)
   const top = Math.min(...frames.map(frame => frame.top), frames.length ? Infinity : 0)
   const width = Math.max(...frames.map(frame => frame.right), frames.length ? -Infinity : 640) - left
